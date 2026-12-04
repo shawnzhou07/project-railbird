@@ -328,8 +328,16 @@ def _corner_boxes(win: np.ndarray):
     return sorted(out, key=lambda b: (b[1], b[0]))
 
 
-def read_cards(frame: np.ndarray, window: TableWindow) -> list[Card]:
-    """Every readable card face in one window, ordered top-left first."""
+def read_cards(frame: np.ndarray, window: TableWindow,
+               stray: list[tuple[float, float]] | None = None) -> list[Card]:
+    """Every readable card face in one window, ordered top-left first.
+
+    `stray` collects rank-shaped glyphs that had no card behind them. They are
+    not cards and are never returned as such, but they are not nothing either:
+    something is painting rank-like text over the felt, which is what an
+    overlay or a dialog looks like from here. The caller records it as a cause
+    rather than letting it vanish.
+    """
     if window.bbox is None:
         return []
     wx, wy, ww, wh = window.bbox
@@ -346,7 +354,9 @@ def read_cards(frame: np.ndarray, window: TableWindow) -> list[Card]:
         cx, cy = (x + w / 2) / ww, (y + h / 2) / wh
         if not any(abs(cx - ox) < PARTNER_MAX_DX and 0.0 < cy - oy < PARTNER_MAX_DY
                    for ox, oy in corner_at):
-            continue                     # no corner rank above it: not a card
+            if stray is not None:        # no corner rank above it: not a card
+                stray.append((round(cx, 4), round(cy, 4)))
+            continue
         if len(members) == 2:
             rank, conf = "T", 1.0        # only a ten is drawn as two glyphs
         else:

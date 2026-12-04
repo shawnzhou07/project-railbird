@@ -396,11 +396,11 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
             frame_start=gap.frame_start, frame_end=gap.frame_end,
             region="actions", cause=gap.reason,
             cost="actions are a lower bound, not a transcript"))
-    hand.validity, missing = _validity(hand, truncated_start, truncated_end)
-    for what in missing:
+    hand.validity, faults = _validity(hand, truncated_start, truncated_end)
+    for cause, cost in faults:
         hand.occlusions.append(Occlusion(
             frame_start=start, frame_end=end, region="hand",
-            cause="incomplete record", cost=what))
+            cause=cause, cost=cost))
     return hand
 
 
@@ -423,7 +423,12 @@ def _occlusions(g: list[Observation]) -> list[Occlusion]:
     return occ
 
 
-def _validity(hand: Hand, truncated_start: bool, truncated_end: bool) -> tuple[str, list[str]]:
+INCOMPLETE = "incomplete record"
+CONTRADICTION = "contradictory record"
+
+
+def _validity(hand: Hand, truncated_start: bool,
+              truncated_end: bool) -> tuple[str, list[tuple[str, str]]]:
     """Judge the finished record, not the frames that produced it.
 
     `partial` is not `invalid`, and neither follows from the mere presence of an
@@ -431,30 +436,56 @@ def _validity(hand: Hand, truncated_start: bool, truncated_end: bool) -> tuple[s
     frame of thirty, costs nothing if the field was read anyway. Validity asks
     what is actually MISSING from the record, so that `WHERE validity = 'ok'`
     means something. Everything blocked is still listed in `occlusions`.
+
+    Two kinds of fault are reported, and they are not the same thing. An
+    INCOMPLETE record is missing something and says so. A CONTRADICTORY one
+    holds a field that cannot be true, which means some read is wrong without
+    saying which. Both make a hand `partial` -- the hand is still real evidence
+    and is never dropped -- but they want different repairs, so they are
+    labelled differently rather than pooled.
     """
-    missing: list[str] = []
+    faults: list[tuple[str, str]] = []
     if truncated_start:
-        missing.append("hand begins before the observed span")
+        faults.append((INCOMPLETE, "hand begins before the observed span"))
     if truncated_end:
-        missing.append("hand ends after the observed span")
+        faults.append((INCOMPLETE, "hand ends after the observed span"))
     if hand.button_seat is None:
-        missing.append("button seat never read")
+        faults.append((INCOMPLETE, "button seat never read"))
     if hand.hero_seat is None:
-        missing.append("hero seat never read")
+        faults.append((INCOMPLETE, "hero seat never read"))
     unread = [s.seat for s in hand.seats if s.name_raw is None]
     if unread:
-        missing.append("seats present but unreadable: "
-                       + ", ".join(str(i) for i in unread))
+        faults.append((INCOMPLETE, "seats present but unreadable: "
+                       + ", ".join(str(i) for i in unread)))
     # One card of a two-card hand is not a hand. It is kept -- it is real
     # evidence of what was exposed -- but it must not read as complete.
     half = [s.seat for s in hand.seats if s.hole_cards and len(s.hole_cards) < 2]
     if half:
-        missing.append("only one of two hole cards read at seats: "
-                       + ", ".join(str(i) for i in half))
+        faults.append((INCOMPLETE, "only one of two hole cards read at seats: "
+                       + ", ".join(str(i) for i in half)))
+    # A board is dealt 3 then 1 then 1, so it is 0, 3, 4 or 5 cards and never
+    # anything else. The board kept is the FULLEST seen across the hand, so a
+    # count of 1 or 2 does not mean a street was caught mid-deal -- it means
+    # cards were there and were never read. Measured: the two hands this
+    # catches are the one a tournament overlay sat across, and one of them was
+    # being reported `ok` with a third of its flop missing.
+    if len(hand.board) in (1, 2):
+        faults.append((INCOMPLETE,
+                       f"board shows {len(hand.board)} cards, which no street deals"))
+    # The same card cannot be in two places at once. This does not say WHICH
+    # read is wrong, only that one of them is, so the hand must stop reading
+    # as complete.
+    seen = collections.Counter(hand.board)
+    for s in hand.seats:
+        seen.update(s.hole_cards or [])
+    twice = sorted(c for c, n in seen.items() if n > 1 and "?" not in c)
+    if twice:
+        faults.append((CONTRADICTION,
+                       "card read in two places at once: " + ", ".join(twice)))
 
     if not hand.seats or hand.table is None:
-        return "invalid", missing or ["no seats read"]
-    return ("partial" if missing else "ok"), missing
+        return "invalid", faults or [(INCOMPLETE, "no seats read")]
+    return ("partial" if faults else "ok"), faults
 
 
 def track(states: list[FrameState], video_id: str) -> tuple[list[TableSession], list[Hand]]:

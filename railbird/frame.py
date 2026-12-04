@@ -412,7 +412,26 @@ def read_table(frame: np.ndarray, window: windows_mod.TableWindow, slot: int) ->
             if i not in taken:
                 chairs.append((i, anchor))
 
-    board_cards, hole = split_cards(cards_mod.read_cards(frame, window), chairs)
+    stray: list[tuple[float, float]] = []
+    board_cards, hole = split_cards(
+        cards_mod.read_cards(frame, window, stray), chairs)
+    # Rank-shaped text with no card under it. Measured on a tournament
+    # leaderboard panel whose countdown read as 'Ts', '9s', '8s'... as the
+    # clock ticked. The cards are already refused; this records WHY the felt
+    # was unreadable, so a hand missing a board card can say what covered it.
+    #
+    # Only glyphs over OPEN felt count. Most strays sit ON a seat -- a badge or
+    # a seat number over two face-down cards -- and mean nothing beyond that
+    # seat. Over 552 window reads, 196 strays were found but only 34 were clear
+    # of every chair, and restricting the note to those takes it from 98
+    # windows to 20, which is the stretch the overlay was actually up for.
+    anchors = [a for _, a in chairs]
+    open_felt = [p for p in stray
+                 if anchors and min(math.dist(p, a) for a in anchors) > HOLE_RADIUS]
+    if open_felt:
+        state.notes.append(
+            f"felt: rank-shaped text over open felt with no card behind it "
+            f"({len(open_felt)} glyphs); something is painted over the table")
     board_cards.sort(key=lambda c: c.rel[0])
     if len(board_cards) > BOARD_MAX:
         state.notes.append(f"{len(board_cards)} board cards read; kept {BOARD_MAX}")

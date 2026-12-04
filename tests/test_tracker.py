@@ -224,3 +224,57 @@ def test_dealt_in_is_unknown_when_the_deal_was_not_seen():
     s = table_sessions(_states(rows), "vid")[0]
     hand = build_hands(s)[0]
     assert hand.seats[0].dealt_in is None
+
+
+def _hero(hole=None):
+    s = _seat(4, "Hero", 48.0, hero=True)
+    if hole:
+        s.hole_cards = list(hole)
+    return s
+
+
+def _three_hands(board, hole=None):
+    """Three hands at one table; the middle one is the one under test, so it
+    is bounded on both sides and cannot be flagged merely for truncation."""
+    rows = [_table(T1, pot=9.9, dealer=1, board=FLOP, seats=[_hero()])] * 5
+    rows += [_table(T1, pot=3.3, dealer=2, board=list(board),
+                    seats=[_hero(hole)])] * 5
+    rows += [_table(T1, pot=2.9, dealer=3, board=[], seats=[_hero()])] * 5
+    built = build_hands(table_sessions(_states(rows), "vid")[0])
+    assert len(built) == 3, [(h.frame_start, h.frame_end) for h in built]
+    return built[1]
+
+
+def test_a_two_card_board_is_not_a_board():
+    """A board is dealt 3 then 1 then 1, so it is 0, 3, 4 or 5 cards. The board
+    kept is the FULLEST seen across the hand, so 1 or 2 is not a street caught
+    mid-deal -- it is cards that were there and never read. A tournament
+    overlay sat across the felt and cost a third of a flop, and the hand was
+    being reported `ok`."""
+    from railbird.tracker import INCOMPLETE
+
+    for board, legal in ((["Ah", "Kd"], False), (["Ah"], False),
+                         (FLOP, True), ([], True),
+                         (FLOP + ["2d"], True), (FLOP + ["2d", "9s"], True)):
+        h = _three_hands(board)
+        costs = [o.cost for o in h.occlusions if o.cause == INCOMPLETE]
+        said = any("no street deals" in c for c in costs)
+        assert said != legal, (board, h.validity, costs)
+        assert (h.validity == "ok") == legal, (board, h.validity, costs)
+    print("board legality           ok (1 and 2 card boards flagged)")
+
+
+def test_a_card_cannot_be_in_two_places():
+    """A duplicate does not say WHICH read is wrong, only that one of them is,
+    so the hand must stop reading as complete -- but it is still kept."""
+    from railbird.tracker import CONTRADICTION
+
+    h = _three_hands(FLOP, hole=["Ah", "2s"])        # Ah is also on the flop
+    assert h.validity == "partial", h.validity
+    costs = [o.cost for o in h.occlusions if o.cause == CONTRADICTION]
+    assert any("two places at once" in c and "Ah" in c for c in costs), costs
+    assert h.seats[0].hole_cards == ["Ah", "2s"]     # kept, not scrubbed
+
+    clean = _three_hands(FLOP, hole=["Qs", "2s"])
+    assert clean.validity == "ok", [o.cost for o in clean.occlusions]
+    print("duplicate card           ok (contradiction, not omission)")
