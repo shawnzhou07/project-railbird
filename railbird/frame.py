@@ -1,0 +1,336 @@
+"""One frame -> FrameState: the four readers composed into a single state.
+
+This module does no pixel work of its own except the pot pill. Its job is to
+run windows -> title -> seats -> cards over a frame and resolve the three
+things that only make sense once all four have run:
+
+  * which ring position each detected seat occupies,
+  * which cards are the board and which are somebody's hole cards,
+  * which seat has the dealer button.
+
+None of those belong to a single reader, and all three are what tracker.py
+needs in order to find hand boundaries.
+
+Nothing here invents data. A field that could not be read is None and the
+reason is appended to `notes`; an unreadable region is not the same as an
+absent one, and CLAUDE.md requires the difference survive into the record.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from dataclasses import dataclass, field
+
+import cv2
+import numpy as np
+
+from . import cards as cards_mod
+from . import seats as seats_mod
+from . import title as title_mod
+from . import windows as windows_mod
+from .model import TableId
+
+# --- Pot pill ----------------------------------------------------------------
+# "Total Pot : 13.5 BB", centred, in a band that does not move. Measured across
+# all four windows: H 20-23, S 102-255, V 137-239, and the band holds nothing
+# else -- the board cards sit below it.
+#
+# An earlier attempt read this band with the grayscale+Otsu recipe used for
+# titles and got nothing. That was a crop bug, not a hidden pill: the wider crop
+# also caught the bright tops of the board cards, so Otsu chose a threshold for
+# the cards and erased the dimmer amber text. Masking on the pill's own colour
+# instead of thresholding brightness removes the dependency on what else is in
+# the crop.
+POT_BAND = (0.370, 0.420)        # fraction of window height
+POT_X = (0.30, 0.70)             # fraction of window width
+POT_AMBER = (((18, 90, 120), (26, 255, 255)),)
+POT_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*[B8]{2}\s*$", re.I)
+
+# --- Board vs hole cards ------------------------------------------------------
+# Measured on frames with known cards, including a showdown with two opponents'
+# hands exposed: a hole card sits 0.145-0.164 from its seat anchor, a board card
+# 0.231-0.289 from the nearest seat. The threshold sits in that empty gap.
+# Distance is used rather than a board band because it needs no layout table.
+HOLE_RADIUS = 0.20
+MAX_HOLE_CARDS = 2
+BOARD_MAX = 5
+
+# --- Seat ring ----------------------------------------------------------------
+# Seat index is the ring position, counted clockwise from the bottom-centre
+# chair, which in the GG client is always the hero's. It is derived from the
+# angle about a fixed table centre, so it needs no per-layout coordinates and
+# works for any ring size -- important, since only the 9-max ring is calibrated.
+#
+# It is a WITHIN-session anchor only (CLAUDE.md): it says where someone sat in
+# this window, not who they are, and it is discarded once identities resolve.
+RING_CENTRE = (0.50, 0.55)
+# How far a detected anchor may sit from its calibrated chair and still snap to
+# it. seats.py measures the ring stable to about +/-0.01; this is three times
+# that, and still a third of the ~0.09 gap between neighbouring chairs.
+SNAP_TOL = 0.03
+
+
+@dataclass
+class SeatState:
+    seat: int
+    anchor: tuple[float, float]
+    name: str | None
+    name_text: str
+    stack: float | None
+    stack_text: str
+    is_hero: bool
+    is_dealer: bool
+    action: str | None
+    hole_cards: list[str] = field(default_factory=list)
+    hole_confidence: float | None = None
+
+
+@dataclass
+class TableState:
+    slot: int                           # which window in the frame
+    bbox: tuple[int, int, int, int] | None
+    clipped: tuple[str, ...]
+    title_text: str
+    table: TableId | None
+    max_seats: int
+    layout: str                         # how max_seats was decided
+    seats: list[SeatState] = field(default_factory=list)
+    board: list[str] = field(default_factory=list)
+    board_confidence: float | None = None
+    pot: float | None = None
+    pot_text: str = ""
+    dealer_seat: int | None = None
+    notes: list[str] = field(default_factory=list)
+
+    @property
+    def hero_seat(self) -> int | None:
+        return next((s.seat for s in self.seats if s.is_hero), None)
+
+
+@dataclass
+class FrameState:
+    frame_index: int
+    width: int
+    height: int
+    tables: list[TableState] = field(default_factory=list)
+
+
+def ring_angle(rel: tuple[float, float]) -> float:
+    """Angle about the table centre, 0 at the bottom-centre chair, clockwise."""
+    cx, cy = RING_CENTRE
+    return math.atan2(cx - rel[0], rel[1] - cy) % (2 * math.pi)
+
+
+def ring_positions(layout: tuple[tuple[float, float], ...]) -> list[tuple[float, float]]:
+    """A calibrated layout's chairs, clockwise from the bottom-centre one."""
+    chairs = list(layout)
+    angles = [ring_angle(c) for c in chairs]
+    origin = min(range(len(chairs)),
+                 key=lambda i: min(angles[i], 2 * math.pi - angles[i]))
+    return sorted(chairs, key=lambda c: (ring_angle(c) - angles[origin]) % (2 * math.pi))
+
+
+def assign_seat_indices(anchors: list[tuple[float, float]],
+                        layout: tuple[tuple[float, float], ...] | None = None) -> list[int]:
+    """Ring positions for the anchors given, in the order they were passed.
+
+    Indexed from the bottom-centre chair, clockwise -- in the GG client that
+    chair is always the hero's, so the hero is seat 0.
+
+    With a calibrated layout, each anchor is SNAPPED to its chair, so the index
+    names a chair and not a rank. That distinction matters: ranking the detected
+    seats makes every index after a missed seat shift by one, which silently
+    renames everybody at the table for that frame. Measured over 240 window
+    reads, rank-based indexing put the hero somewhere other than seat 0 in 7% of
+    one table's frames purely because a seat went unread.
+
+    Without a calibrated layout, rank is the only option and is used, so an
+    uncalibrated table degrades rather than failing.
+    """
+    if not anchors:
+        return []
+    if layout is not None:
+        chairs = ring_positions(layout)
+        snapped = []
+        for a in anchors:
+            best = min(range(len(chairs)), key=lambda i: math.dist(a, chairs[i]))
+            snapped.append(best if math.dist(a, chairs[best]) <= SNAP_TOL else None)
+        if all(i is not None for i in snapped) and len(set(snapped)) == len(snapped):
+            return snapped  # type: ignore[return-value]
+    angles = [ring_angle(a) for a in anchors]
+    # The chair nearest bottom-centre: smallest angle to 0 measured either way.
+    # It is found first and the others measured relative to IT, rather than
+    # sorting on the raw angle: the bottom-centre chair sits exactly on the
+    # 0/2*pi branch cut, so an anchor a thousandth to the right of centre wraps
+    # to 359.9 deg and sorts last instead of first.
+    origin = min(range(len(anchors)),
+                 key=lambda i: min(angles[i], 2 * math.pi - angles[i]))
+    rel = [(angles[i] - angles[origin]) % (2 * math.pi) for i in range(len(anchors))]
+    order = sorted(range(len(anchors)), key=lambda i: rel[i])
+    idx = [0] * len(anchors)
+    for rank, i in enumerate(order):
+        idx[i] = rank
+    return idx
+
+
+def read_pot(win: np.ndarray) -> tuple[float | None, str]:
+    """Read the Total Pot pill. Returns (value in BB, raw text)."""
+    wh, ww = win.shape[:2]
+    y0, y1 = int(POT_BAND[0] * wh), int(POT_BAND[1] * wh)
+    x0, x1 = int(POT_X[0] * ww), int(POT_X[1] * ww)
+    band = win[y0:y1, x0:x1]
+    if band.size == 0:
+        return None, ""
+    hsv = cv2.cvtColor(band, cv2.COLOR_BGR2HSV)
+    mask = seats_mod._mask_any(hsv, POT_AMBER)
+    if not mask.any():
+        return None, ""
+    ink = cv2.bitwise_not(mask)
+    ink = cv2.resize(ink, None, fx=4, fy=4, interpolation=cv2.INTER_CUBIC)
+    ink = cv2.copyMakeBorder(ink, 12, 12, 12, 12, cv2.BORDER_CONSTANT, value=255)
+    text = seats_mod._ocr(ink, psm="7")
+    m = POT_RE.search(text)
+    if not m:
+        return None, text
+    try:
+        return float(m.group(1).replace(",", ".")), text
+    except ValueError:
+        return None, text
+
+
+def split_cards(card_list, chairs: list[tuple[int, tuple[float, float]]]):
+    """Split cards into (board, {seat index: cards}) by nearest chair.
+
+    `chairs` is every chair the table HAS, not only the seats that read. A seat
+    whose stack failed OCR is absent from the detected set, and splitting on
+    that set alone sends its exposed hole cards into the board -- measured, that
+    turned 8 window-reads into six-card boards. Cards at a chair are evidence
+    somebody is sitting there even when nothing else about the seat was legible.
+    """
+    board = []
+    hole: dict[int, list] = {}
+    for card in card_list:
+        best, best_d = None, HOLE_RADIUS
+        for idx, anchor in chairs:
+            d = math.dist(card.rel, anchor)
+            if d < best_d:
+                best, best_d = idx, d
+        if best is None:
+            board.append(card)
+        else:
+            hole.setdefault(best, []).append(card)
+    return board, hole
+
+
+def read_table(frame: np.ndarray, window: windows_mod.TableWindow, slot: int) -> TableState:
+    title = title_mod.read_title(frame, window)
+    state = TableState(
+        slot=slot,
+        bbox=window.bbox,
+        clipped=window.clipped,
+        title_text=title.text,
+        table=title.table_id,
+        max_seats=0,
+        layout="",
+    )
+    if window.clipped:
+        state.notes.append("window clipped: " + ",".join(window.clipped))
+    if title.table_id is None:
+        state.notes.append("title unreadable")
+    if window.bbox is None:
+        state.notes.append("no window extents; seats and cards not attempted")
+        return state
+
+    seat_reads = seats_mod.read_seats(frame, window)
+    state.max_seats, state.layout = seats_mod.classify_layout(
+        [s.anchor for s in seat_reads]
+    )
+    indices = assign_seat_indices(
+        [s.anchor for s in seat_reads],
+        seats_mod.KNOWN_LAYOUTS.get(state.max_seats),
+    )
+    tmp = []
+    for i, sr in zip(indices, seat_reads):
+        tmp.append(SeatState(
+            seat=i, anchor=sr.anchor, name=sr.name, name_text=sr.name_text,
+            stack=sr.stack, stack_text=sr.stack_text, is_hero=sr.is_hero,
+            is_dealer=False, action=sr.action,
+        ))
+    state.seats = sorted(tmp, key=lambda s: s.seat)
+
+    x, y, w, h = window.bbox
+    win = frame[y:y + h, x:x + w]
+
+    # Every chair the layout has, so that cards at an unread seat are still
+    # attributed to that seat rather than leaking into the board.
+    chairs = [(st.seat, st.anchor) for st in state.seats]
+    layout = seats_mod.KNOWN_LAYOUTS.get(state.max_seats)
+    if layout is not None:
+        taken = {st.seat for st in state.seats}
+        for i, anchor in enumerate(ring_positions(layout)):
+            if i not in taken:
+                chairs.append((i, anchor))
+
+    board_cards, hole = split_cards(cards_mod.read_cards(frame, window), chairs)
+    board_cards.sort(key=lambda c: c.rel[0])
+    if len(board_cards) > BOARD_MAX:
+        state.notes.append(f"{len(board_cards)} board cards read; kept {BOARD_MAX}")
+    board_cards = board_cards[:BOARD_MAX]
+    state.board = [str(c) for c in board_cards]
+    if board_cards:
+        state.board_confidence = min(c.confidence for c in board_cards)
+
+    # Cards at a chair with no readable seat: record the seat as present but
+    # unread rather than discarding the only thing that WAS legible about it.
+    known = {st.seat for st in state.seats}
+    for idx in sorted(set(hole) - known):
+        anchor = next(a for i, a in chairs if i == idx)
+        state.seats.append(SeatState(
+            seat=idx, anchor=anchor, name=None, name_text="", stack=None,
+            stack_text="", is_hero=False, is_dealer=False, action=None,
+        ))
+        state.notes.append(f"seat {idx}: cards visible but seat unreadable")
+    state.seats.sort(key=lambda st: st.seat)
+
+    for st in state.seats:
+        got = sorted(hole.get(st.seat, []), key=lambda c: c.rel[0])
+        if len(got) > MAX_HOLE_CARDS:
+            state.notes.append(f"seat {st.seat}: {len(got)} hole cards read")
+            got = got[:MAX_HOLE_CARDS]
+        st.hole_confidence = min((c.confidence for c in got), default=None)
+        st.hole_cards = [str(c) for c in got]
+
+    state.pot, state.pot_text = read_pot(win)
+    if state.pot is None:
+        state.notes.append("pot unreadable")
+
+    found = seats_mod.find_dealer(win)
+    if found is None:
+        # The dealing animation slides a card back over the disc. That is an
+        # occlusion, not an absent button, and it is recorded as one.
+        state.notes.append("dealer button not visible")
+    elif not state.seats:
+        state.notes.append("dealer button found but no seats to attach it to")
+    else:
+        rel, _ = found
+        near = min(state.seats, key=lambda s: math.dist(rel, s.anchor))
+        near.is_dealer = True
+        state.dealer_seat = near.seat
+    return state
+
+
+def read_frame(frame: np.ndarray, frame_index: int, *,
+               green_v_min: int = 80) -> FrameState:
+    """Read every table window visible in one frame."""
+    h, w = frame.shape[:2]
+    state = FrameState(frame_index=frame_index, width=w, height=h)
+    found = windows_mod.detect_windows(frame, green_v_min=green_v_min)
+    # Reading order, top row then bottom. Banded on y because two windows in the
+    # same row sit a few pixels apart vertically and a raw y sort interleaves
+    # them, which would make the slot number jump between frames.
+    band = max(1, int(0.05 * h))
+    found.sort(key=lambda win: (win.lights[0][1] // band, win.lights[0][0]))
+    for slot, win in enumerate(found):
+        state.tables.append(read_table(frame, win, slot))
+    return state

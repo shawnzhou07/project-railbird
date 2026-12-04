@@ -25,6 +25,7 @@ import re
 import subprocess
 import tempfile
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 import cv2
@@ -90,6 +91,25 @@ ACTIONS = {
     "raise": "raise", "allin": "allin", "all in": "allin", "all-in": "allin",
     "post": "post", "ante": "ante", "straddle": "post",
 }
+
+# --- Dealer button -----------------------------------------------------------
+# A small yellow disc with a dark "D", parked just inside the seat ring next to
+# whoever has the button. Colour and roundness alone are NOT enough: the hero's
+# avatar is a yellow cartoon face of the same size and roundness, and it sits in
+# every window of every frame. So the disc is only accepted once the dark ink
+# inside it matches a "D" harvested from a real frame -- the same
+# self-validating pattern as the stack "BB" suffix and the action badge.
+#
+# Measured over 240 window-frames, 465 candidate blobs: a D scores 0.000-0.084
+# and everything else 0.214-0.299, so the threshold sits in a wide empty gap.
+DEALER_TEMPLATE_PATH = Path(__file__).parent / "data" / "dealer_template.npz"
+DEALER_YELLOW = (((20, 120, 140), (35, 255, 255)),)
+DEALER_W_MIN, DEALER_W_MAX = 0.012, 0.035    # fraction of window width
+DEALER_ASPECT_MIN, DEALER_ASPECT_MAX = 0.6, 1.6
+DEALER_FILL_MIN = 0.5
+DEALER_INK_MAX = 90          # grayscale level below which a pixel is "ink"
+DEALER_GLYPH = 24            # template is DEALER_GLYPH square
+DEALER_ACCEPT = 0.15
 
 # --- Seat layouts -------------------------------------------------------------
 # Calibrated from this corpus: every table observed (Purple 01/08/17/27/31) uses
@@ -305,6 +325,45 @@ def _read_badge(win: np.ndarray, cx: float, by: int, bh: int) -> tuple[str | Non
     # picks the badge out ("f29[ Fold am" -> fold).
     text = _ocr(_prep(crop), psm="8")
     return parse_action(text), text
+
+
+@lru_cache(maxsize=1)
+def dealer_template() -> np.ndarray:
+    return np.load(DEALER_TEMPLATE_PATH)["D"].astype(np.float32) / 255.0
+
+
+def _disc_ink(win: np.ndarray, box: tuple[int, int, int, int]) -> np.ndarray:
+    x, y, bw, bh = box
+    gray = cv2.cvtColor(win[y:y + bh, x:x + bw], cv2.COLOR_BGR2GRAY)
+    ink = (gray < DEALER_INK_MAX).astype(np.uint8) * 255
+    return cv2.resize(ink, (DEALER_GLYPH, DEALER_GLYPH), interpolation=cv2.INTER_AREA)
+
+
+def find_dealer(win: np.ndarray) -> tuple[tuple[float, float], float] | None:
+    """Locate the dealer button. Returns (rel centre, distance) or None.
+
+    None means "could not see it", not "there is no button" -- the dealing
+    animation slides a card back over the disc, which is a genuine occlusion and
+    is reported as such rather than guessed around.
+    """
+    wh, ww = win.shape[:2]
+    hsv = cv2.cvtColor(win, cv2.COLOR_BGR2HSV)
+    mask = _mask_any(hsv, DEALER_YELLOW)
+    n, _, stats, cents = cv2.connectedComponentsWithStats(mask, 8)
+    tpl = dealer_template()
+    best: tuple[tuple[float, float], float] | None = None
+    for i in range(1, n):
+        x, y, bw, bh, area = stats[i]
+        if not (DEALER_W_MIN * ww <= bw <= DEALER_W_MAX * ww):
+            continue
+        if not (DEALER_ASPECT_MIN <= bw / max(bh, 1) <= DEALER_ASPECT_MAX):
+            continue
+        if area < DEALER_FILL_MIN * bw * bh:
+            continue
+        d = float(np.abs(_disc_ink(win, (x, y, bw, bh)) / 255.0 - tpl).mean())
+        if d < DEALER_ACCEPT and (best is None or d < best[1]):
+            best = ((float(cents[i][0] / ww), float(cents[i][1] / wh)), d)
+    return best
 
 
 def classify_layout(anchors) -> tuple[int, str]:

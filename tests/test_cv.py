@@ -20,6 +20,8 @@ from railbird.title import parse_title
 ROOT = Path(__file__).resolve().parents[1]
 FRAME = ROOT / "frames" / "pv_001.png"
 FRAME_565 = ROOT / "frames" / "survey20" / "s565.png"
+# Five seconds later: the same hand, now at showdown with two hands face up.
+FRAME_SHOWDOWN = ROOT / "frames" / "pv_006.png"
 
 
 def test_title_parsing():
@@ -146,6 +148,94 @@ def test_on_real_frame():
     print("pixel stages             ok (4 windows, 4 titles, 7 seats, 9-max)")
 
 
+def test_seat_indexing():
+    """The bottom-centre chair is seat 0, and the ring runs clockwise.
+
+    Regression: that chair sits exactly on the 0/2*pi branch cut, so an anchor a
+    thousandth of a window to the right of centre used to wrap to 359.9 deg and
+    sort last. Both sides of centre must give seat 0.
+    """
+    from railbird.frame import assign_seat_indices, ring_angle
+
+    ring = [(0.40, 0.26), (0.60, 0.26), (0.19, 0.32), (0.81, 0.32),
+            (0.075, 0.54), (0.925, 0.54), (0.21, 0.79), (0.79, 0.79)]
+    for hero_x in (0.496, 0.500, 0.504):
+        anchors = [(hero_x, 0.91)] + ring
+        idx = assign_seat_indices(anchors)
+        assert idx[0] == 0, f"hero at x={hero_x} got seat {idx[0]}"
+        # Clockwise: the seat to the hero's left on screen is next.
+        assert anchors[idx.index(1)] == (0.21, 0.79)
+        assert anchors[idx.index(8)] == (0.79, 0.79)
+        assert sorted(idx) == list(range(9))
+
+    # A partial roster still starts at the chair nearest bottom-centre.
+    sparse = [(0.81, 0.32), (0.50, 0.91), (0.075, 0.54)]
+    assert assign_seat_indices(sparse) == [2, 0, 1]
+
+    # Snapped to a calibrated ring, an index names a CHAIR. A missed seat must
+    # therefore leave a gap rather than shifting everyone after it up one.
+    from railbird.seats import NINE_MAX
+    assert assign_seat_indices(ring, NINE_MAX) == [4, 5, 3, 6, 2, 7, 1, 8]
+    assert assign_seat_indices(sparse, NINE_MAX) == [6, 0, 2]
+    # A seat off the ring falls back to ranking rather than snapping wrongly.
+    assert assign_seat_indices([(0.50, 0.91), (0.44, 0.50)], NINE_MAX) == [0, 1]
+    assert assign_seat_indices([]) == []
+    assert abs(ring_angle((0.50, 0.91))) < 1e-9
+    print("seat ring indexing       ok (branch cut, partial rosters)")
+
+
+def test_pot_parsing():
+    from railbird.frame import POT_RE
+
+    for text, want in [("Total Pot : 13.5 BB", "13.5"), ("Total Pot: 3 BB", "3"),
+                       ("Total Pot : 206,2 BB", "206,2"), ("Tota| Pot : 38.3 B8", "38.3")]:
+        m = POT_RE.search(text)
+        assert m and m.group(1) == want, (text, m and m.group(1))
+    for bad in ("Total Pot :", "13.5", "Waiting for players"):
+        assert POT_RE.search(bad) is None, bad
+    print("pot pill parsing         ok")
+
+
+def test_frame_state_on_real_frame():
+    if not FRAME.exists():
+        print(f"frame composition        skipped (no {FRAME.name})")
+        return
+    import cv2
+    from railbird.frame import read_frame
+
+    fs = read_frame(cv2.imread(str(FRAME)), 1)
+    assert len(fs.tables) == 4, len(fs.tables)
+    # Slots are in reading order and stable, so the table in each is known.
+    assert [t.table.table_no for t in fs.tables] == ["17", "01", "08", "27"]
+    for t in fs.tables:
+        assert t.max_seats == 9, (t.slot, t.max_seats)
+        assert t.hero_seat == 0, (t.slot, t.hero_seat)
+        assert sum(s.is_hero for s in t.seats) == 1
+        assert len(t.board) <= 5
+        # Seat index is a CHAIR on the ring, not a rank among the seats that
+        # happened to read, so an empty chair leaves a gap and that is correct.
+        idx = [s.seat for s in t.seats]
+        assert len(set(idx)) == len(idx), idx
+        assert all(0 <= i < t.max_seats for i in idx), idx
+        assert idx == sorted(idx), idx
+
+    purple27 = fs.tables[3]
+    assert purple27.board == ["Jc", "Th", "6h", "7c", "9h"], purple27.board
+    assert purple27.pot == 13.5, purple27.pot
+    assert purple27.dealer_seat == 6, purple27.dealer_seat
+
+    if not FRAME_SHOWDOWN.exists():
+        print("frame composition        ok (4 tables, hero@0; no showdown frame)")
+        return
+    # Five seconds on, the same table is at showdown: two opponents' hands are
+    # face up and must land on THEIR seats, not in the board.
+    sd = read_frame(cv2.imread(str(FRAME_SHOWDOWN)), 6).tables[3]
+    assert sd.board == ["Jc", "Th", "6h", "7c", "9h"], sd.board
+    exposed = {s.seat: s.hole_cards for s in sd.seats if s.hole_cards}
+    assert exposed == {4: ["Kc", "9s"], 8: ["Js", "2s"]}, exposed
+    print("frame composition        ok (4 tables, hero@0, board/hole split)")
+
+
 def main():
     test_title_parsing()
     test_stack_parsing()
@@ -154,6 +244,9 @@ def main():
     test_rank_templates()
     test_on_real_frame()
     test_cards_on_real_frames()
+    test_seat_indexing()
+    test_pot_parsing()
+    test_frame_state_on_real_frame()
     print("\nall cv checks passed")
 
 
