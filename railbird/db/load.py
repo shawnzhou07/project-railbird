@@ -43,13 +43,25 @@ def rebuild(conn: sqlite3.Connection) -> None:
 
 def load_jsonl(conn: sqlite3.Connection, path: str | Path, video_id: str | None = None) -> int:
     """Load one JSONL artifact. Returns the number of hands loaded."""
+    return load_hands(conn, read_hands(path))
+
+
+def load_hands(conn: sqlite3.Connection, hands) -> int:
+    """Load hand records. Returns the number loaded.
+
+    Takes the records rather than a path so a caller can re-run identity
+    resolution over the artifact and load the result, which CLAUDE.md calls a
+    separate, re-runnable step. Loading straight from the file instead would
+    pin the database to whichever resolution happened to be in force when the
+    artifact was written.
+    """
     n = 0
     seen_sessions: set[str] = set()
     seen_videos: set[str] = set()
     # One transaction: a load that fails halfway must leave nothing behind
     # rather than a partial video that reads as a short session.
     try:
-        for hand in read_hands(path):
+        for hand in hands:
             _load_hand(conn, hand, seen_videos, seen_sessions)
             n += 1
     except Exception:

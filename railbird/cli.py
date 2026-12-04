@@ -13,10 +13,11 @@ import sys
 import time
 from pathlib import Path
 
-from .db.load import connect, load_jsonl, load_players, rebuild
+from .db.load import (connect, load_hands, load_jsonl, load_players,
+                      rebuild)
 from .export import read_hands
 from .pipeline import ParseProgress, parse
-from .registry import observe, resolve
+from .registry import apply, observe, resolve
 from .render import render
 from .video import VideoError, probe
 
@@ -146,11 +147,16 @@ def cmd_players(args) -> int:
 def cmd_load(args) -> int:
     conn = connect(args.db)
     rebuild(conn)
-    n = load_jsonl(conn, args.jsonl)
-    # Identity resolution is deterministic, so re-running it over the artifact
-    # reproduces exactly the ids already in it and supplies the display names,
-    # which live on the player rather than on any seat.
-    players = resolve(observe(list(read_hands(args.jsonl))))
+    # Resolve identities from the artifact and APPLY them before loading, so
+    # the player_id on every seat and the player rows come from one and the
+    # same resolution pass. Re-running resolution is a supported step, and the
+    # ids it produces will not match an artifact written under an older one --
+    # trusting the baked-in ids leaves hand_players pointing at players that
+    # the load never writes.
+    hands = list(read_hands(args.jsonl))
+    players = resolve(observe(hands))
+    apply(hands, players)
+    n = load_hands(conn, hands)
     load_players(conn, players)
     conn.close()
     print("loaded %d hands and %d players into %s" % (n, len(players), args.db))

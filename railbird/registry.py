@@ -202,7 +202,18 @@ def resolve(observations: list[Observation], *,
     for group in groups:
         reads = [r for o in group for r in o.reads]
         name = vote(reads)
-        key = min(o.table_session_id for o in group) + f"#{min(o.seat for o in group)}"
+        # Anchor the id to ONE observation -- the earliest seat this cluster
+        # was seen at -- rather than taking the minimum session and the
+        # minimum seat separately. Those two minima can come from different
+        # observations, and then two clusters that share neither a session nor
+        # a seat can still produce the same key: measured on a 300s parse,
+        # where two groups the clustering had deliberately REFUSED to merge
+        # ("G Stepanyan" at Purple 27 seats 5 and 8) collided on one id and
+        # were silently merged again by the database's primary key. Groups
+        # partition the observations, so anchoring on a whole observation
+        # makes a collision impossible.
+        anchor = min((o.table_session_id, o.seat, o.hand_id) for o in group)
+        key = "{0}#{1}#{2}".format(*anchor)
         players.append(Player(
             player_id=_player_id(name, key),
             name=name,

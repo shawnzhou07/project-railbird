@@ -129,3 +129,23 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+def test_clusters_that_refuse_to_merge_get_different_ids():
+    """Two seats at one table session are different people, and must stay
+    different people all the way into the database.
+
+    The id was built from the minimum session and the minimum seat taken
+    SEPARATELY, so two clusters could collide on it and be merged again by the
+    players primary key -- undoing the very rule that kept them apart.
+    """
+    from railbird.registry import Observation, resolve
+
+    obs = [
+        Observation("s-27", "h1", 8, ["G Stepanyan"]),
+        Observation("s-01", "h2", 5, ["G Stepanyan"]),
+        Observation("s-27", "h1", 5, ["G Stepanyan"]),
+    ]
+    players = resolve(obs)
+    assert len(players) == 2, [(p.name, p.player_id) for p in players]
+    assert len({p.player_id for p in players}) == 2, [p.player_id for p in players]
