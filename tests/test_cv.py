@@ -490,3 +490,27 @@ def test_white_text_on_a_dark_panel_is_not_a_card():
     frame[cy + 16:cy + 38, cx:cx + 24] = 255          # the pip
     assert [str(c) for c in read_cards(frame, win)] == ["8s"]
     print("card needs its corner     ok (clock digits rejected)")
+
+
+def test_plate_border_is_not_part_of_the_name():
+    """A vertical rule either side of the name plate gets swept into the crop.
+
+    Measured over two recordings: 36 reads came back wrapped -- including
+    '\\ DuzyAleWariat R' 26 times, often enough to become that player's
+    resolved display name, which then failed to cluster with the clean reads.
+
+    Only these glyphs, only at the ends. Usernames really do carry punctuation,
+    so a blanket strip of non-alphanumerics would corrupt real names to tidy up
+    a border artefact.
+    """
+    from railbird.seats import strip_name_border as strip
+
+    assert strip("| Mathew Lewis |") == "Mathew Lewis"
+    assert strip("\\D1G1TALHUMAN}") == "D1G1TALHUMAN"
+    assert strip("PipinoPequet}") == "PipinoPequet"
+    assert strip("|") == ""
+    # Real names, untouched.
+    for good in ("Tony @_@", "Moniu@", "DaLang@888&", "Zayveapoker_777",
+                 "G Stepanyan", "yixn2026"):
+        assert strip(good) == good, good
+    print("name plate border        ok (stripped; real punctuation kept)")

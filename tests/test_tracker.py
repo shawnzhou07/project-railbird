@@ -314,3 +314,29 @@ def test_an_all_badge_hand_still_gets_a_name():
     hands = build_hands(table_sessions(_states(rows), "vid")[0])
     assert hands and hands[0].seats[0].name_raw == "Tootall69"
     print("badge for the whole hand ok (falls back rather than losing it)")
+
+
+def test_a_one_frame_stack_glitch_is_outvoted():
+    """A stack changes the moment its owner acts, so it cannot be voted across
+    the hand -- but the opening run should be constant, and a misread there is
+    the measured shape: one frame off, then the number returns.
+
+    Before this the hand took the FIRST readable stack, so a glitch on the
+    opening frame became the recorded starting stack outright.
+    """
+    from railbird.tracker import _opening_stack
+
+    # The measured glitch shape: one frame off, then the number returns.
+    assert _opening_stack([100.0, 170.0, 100.0, 100.0]) == (100.0, 0.75)
+    # A clean read is unanimous.
+    assert _opening_stack([21.7, 21.7, 21.7]) == (21.7, 1.0)
+    # A real change -- confirmed by the next read -- ends the run, so the
+    # post-bet stack never dilutes the opening one.
+    assert _opening_stack([100.0, 100.0, 99.0, 99.0, 99.0]) == (100.0, 1.0)
+    assert _opening_stack([None, None]) == (None, None)
+
+    # Honest limit: a glitch on the FIRST frame followed by the true value is
+    # indistinguishable from posting a blind -- both are a confirmed decrease.
+    # The rule keeps the earlier value, so this one is NOT recovered.
+    assert _opening_stack([23.2, 21.7, 21.7, 21.7]) == (23.2, 1.0)
+    print("opening stack            ok (glitch outvoted, real change ends run)")

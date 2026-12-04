@@ -28,15 +28,23 @@ from . import actions as actions_mod
 from .frame import MAX_HOLE_CARDS
 from .model import Hand, Occlusion, Seat, TableId, hand_id, table_session_id
 
-# A table that vanishes for longer than this starts a new session when it comes
-# back. One frame of absence is a detection miss; a real table change is not
-# that brief. Expressed in frames because the sampler's rate varies.
-SESSION_GAP = 3
+# Four tolerances below are WALL-CLOCK, in seconds, and are converted to a
+# frame count against the sampling rate by _frames(). They were calibrated at
+# 1fps, where seconds and frames happen to coincide, and were stored as frames
+# -- so raising --fps shrank every one of them in proportion. Measured on a
+# 120s slice: at 4fps the parse returned 34 "hands" with a median length of
+# 2.8s instead of 17 at 19.0s, because boundary signals that belong to one
+# hand stopped merging. Scaling them by fps restored 17 hands at 20.0s.
+#
+# A table that vanishes for longer than this starts a new session when it
+# comes back. One frame of absence is a detection miss; a real table change is
+# not that brief.
+SESSION_GAP_S = 3.0
 
-# Two boundary signals that land a frame apart are one boundary, not two: the
+# Two boundary signals this close together are one boundary, not two: the
 # button is occluded by the dealing animation at exactly the moment the board
 # clears, so the two signals routinely disagree by a frame.
-MERGE_FRAMES = 2
+MERGE_S = 2.0
 
 # A pot that merely FALLS has not necessarily reset. Measured on this corpus a
 # pot drops mid-hand when an uncalled bet is returned -- Purple 01 went
@@ -49,13 +57,13 @@ MERGE_FRAMES = 2
 # while the nearest false candidate sat at 1.9x. The multiplier goes between.
 POT_RESET_FACTOR = 1.5
 
-# Hole cards must persist to be believed. During the flop deal the cards are
+# Hole cards must persist to be believed (seconds; see above). During the flop deal the cards are
 # still in flight, so two of them sit close together and can group as a pair
 # whose centroid falls near a seat -- measured on Purple 01, the flop's 6d and
 # 3c were attributed to seat 3 for exactly one frame out of thirty-one. A real
 # exposure lasts: 3 frames at a fast showdown, 17-19 at a slow one, 6-14 for
 # the hero's own cards. Two agreeing frames separates them.
-MIN_CARD_FRAMES = 2
+MIN_CARD_S = 2.0
 # How many seats must light up at once to mean a deal. Two, so that a single
 # misread plate cannot start a hand: measured on the 60-frame slice, every real
 # deal raised the count by at least 3 and nothing inside a hand ever rose.
@@ -66,7 +74,12 @@ DEAL_RISE = 2
 # single-frame excursion to a neighbouring seat (Purple 01 read 2,3,4,3,3;
 # Purple 08 read 2,3,2,3,3). Requiring the new seat to hold for two consecutive
 # reads rejects the flicker without hiding a real move, which lasts a whole hand.
-BUTTON_HOLD = 2
+BUTTON_HOLD_S = 2.0
+
+
+def _frames(seconds: float, fps: float) -> int:
+    """A wall-clock tolerance as a number of sampled frames, never below 1."""
+    return max(1, round(seconds * fps))
 
 
 @dataclass
@@ -94,8 +107,11 @@ class Boundary:
 
 
 def table_sessions(states: list[FrameState], video_id: str,
-                   gap: int = SESSION_GAP) -> list[TableSession]:
+                   gap: int | None = None, *,
+                   fps: float = 1.0) -> list[TableSession]:
     """Group frame states into contiguous per-table spans."""
+    if gap is None:
+        gap = _frames(SESSION_GAP_S, fps)
     by_key: dict[str, list[Observation]] = collections.defaultdict(list)
     for fs in states:
         for t in fs.tables:
@@ -141,8 +157,8 @@ def _opening_pot(t: TableState) -> float:
     return (sb + bb + seats * ante) / bb
 
 
-def _stable_buttons(raw: list[int | None]) -> list[int | None]:
-    """Drop single-frame button excursions; see BUTTON_HOLD."""
+def _stable_buttons(raw: list[int | None], hold: int = 2) -> list[int | None]:
+    """Drop single-frame button excursions; see BUTTON_HOLD_S."""
     out: list[int | None] = []
     for i, v in enumerate(raw):
         if v is None:
@@ -157,7 +173,7 @@ def _stable_buttons(raw: list[int | None]) -> list[int | None]:
             if raw[j] != v:
                 break
             run += 1
-        out.append(v if run >= BUTTON_HOLD else None)
+        out.append(v if run >= hold else None)
     return out
 
 
@@ -172,7 +188,8 @@ def _median3(values: list[int]) -> list[int]:
     return out
 
 
-def hand_boundaries(obs: list[Observation]) -> list[Boundary]:
+def hand_boundaries(obs: list[Observation], *,
+                    fps: float = 1.0) -> list[Boundary]:
     """Frames at which a new hand begins, with the evidence for each.
 
     Three independent signals, because no one of them fires on every hand:
@@ -196,7 +213,9 @@ def hand_boundaries(obs: list[Observation]) -> list[Boundary]:
     # than ending the comparison -- the button is occluded by the dealing
     # animation at precisely the frame it moves, so insisting on consecutive
     # readings loses the very transitions being looked for.
-    buttons = _stable_buttons([o.table.dealer_seat for o in obs])
+    merge = _frames(MERGE_S, fps)
+    buttons = _stable_buttons([o.table.dealer_seat for o in obs],
+                              _frames(BUTTON_HOLD_S, fps))
     last = None
     for i, seat in enumerate(buttons):
         if seat is None:
@@ -238,14 +257,14 @@ def hand_boundaries(obs: list[Observation]) -> list[Boundary]:
         a, b = prev.table, cur.table
         if (a.pot is not None and b.pot is not None and b.pot < a.pot
                 and b.pot <= _opening_pot(b) * POT_RESET_FACTOR
-                and any(abs(cur.frame - f) <= MERGE_FRAMES for f in reasons)):
+                and any(abs(cur.frame - f) <= merge for f in reasons)):
             reasons[cur.frame].append(f"pot reset {a.pot:g}->{b.pot:g}")
 
     found = [Boundary(f, reasons[f]) for f in sorted(reasons)]
 
     merged: list[Boundary] = []
     for b in found:
-        if merged and b.frame - merged[-1].frame <= MERGE_FRAMES:
+        if merged and b.frame - merged[-1].frame <= merge:
             merged[-1].reasons.extend(b.reasons)
         else:
             merged.append(b)
@@ -262,10 +281,45 @@ def _modal(values):
     return top, n / len(vals)
 
 
-def build_hands(session: TableSession) -> list[Hand]:
+def _opening_stack(values):
+    """The stack a seat began the hand with, and how settled that read was.
+
+    A stack legitimately changes the instant its owner posts or bets, so voting
+    across the whole hand -- the way names are voted -- would be meaningless.
+    What can be judged is the OPENING RUN: the reads before the number first
+    moves and stays moved. Across that run the true value is constant, so any
+    disagreement inside it is OCR noise and can be both outvoted and reported.
+
+    A change is only believed once the next read confirms it. That is the
+    measured shape of a stack misread: it appears for a single frame and the
+    number returns. Taking the first readable value instead, as before, handed
+    the whole hand's starting stack to whichever frame happened to come first.
+
+    Returns (stack, confidence) where confidence is the share of the opening
+    run that agreed, or (None, None) when the seat's stack never read.
+    """
+    vals = [v for v in values if v is not None]
+    if not vals:
+        return None, None
+    base = vals[0]
+    run = []
+    for i, v in enumerate(vals):
+        # The run ends where the stack leaves its OPENING value and stays
+        # gone. Comparing against the previous read instead would end it on
+        # the frame a glitch corrects itself, which is the opposite of what
+        # is wanted -- the correction is the evidence, not the change.
+        if v != base and i + 1 < len(vals) and vals[i + 1] == v:
+            break
+        run.append(v)
+    top, n = collections.Counter(run).most_common(1)[0]
+    return top, n / len(run)
+
+
+def build_hands(session: TableSession, *,
+                fps: float = 1.0) -> list[Hand]:
     """Split a session into hands and fold each hand's frames into one record."""
     obs = session.observations
-    cuts = {b.frame for b in hand_boundaries(obs)}
+    cuts = {b.frame for b in hand_boundaries(obs, fps=fps)}
 
     groups: list[list[Observation]] = [[]]
     for o in obs:
@@ -275,7 +329,7 @@ def build_hands(session: TableSession) -> list[Hand]:
     groups = [g for g in groups if g]
 
     return [
-        _hand(session, g,
+        _hand(session, g, fps=fps,
               truncated_start=(i == 0),
               truncated_end=(i == len(groups) - 1))
         for i, g in enumerate(groups)
@@ -283,7 +337,7 @@ def build_hands(session: TableSession) -> list[Hand]:
 
 
 def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
-          truncated_end: bool) -> Hand:
+          truncated_end: bool, fps: float = 1.0) -> Hand:
     start, end = g[0].frame, g[-1].frame
     tables = [o.table for o in g]
 
@@ -332,9 +386,10 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
         # since a noisy name beats no name at all.
         clean = [r for r in reads if r.action is None]
         name, agree = _modal([r.name for r in (clean or reads)])
-        # The earliest readable stack in the hand: the starting stack is the
-        # one worth recording, since everything after it is mid-action.
-        stack = next((r.stack for r in reads if r.stack is not None), None)
+        # The starting stack is the one worth recording, since everything
+        # after it is mid-action -- but read it from the opening run rather
+        # than from whichever frame happened to be first.
+        stack, stack_agree = _opening_stack([r.stack for r in reads])
         # A plate lights up when its player is dealt in and dims when they are
         # out. Never lit across the whole hand means they were never dealt --
         # a player who sat down mid-orbit and is waiting for the blinds -- but
@@ -364,7 +419,7 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
             if not same:
                 continue
             top = max(same, key=lambda t: (same[t], t))
-            if same[top] >= MIN_CARD_FRAMES:
+            if same[top] >= _frames(MIN_CARD_S, fps):
                 cards = top
                 break
         seats.append(Seat(
@@ -372,7 +427,7 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
             name_raw=name,
             name_confidence=agree,
             stack=stack,
-            stack_confidence=None,
+            stack_confidence=stack_agree,
             hole_cards=list(cards) if cards else None,
             is_hero=(idx == hero),
             dealt_in=dealt_in,
@@ -500,10 +555,18 @@ def _validity(hand: Hand, truncated_start: bool,
     return ("partial" if faults else "ok"), faults
 
 
-def track(states: list[FrameState], video_id: str) -> tuple[list[TableSession], list[Hand]]:
-    sessions = table_sessions(states, video_id)
+def track(states: list[FrameState], video_id: str, *,
+          fps: float = 1.0) -> tuple[list[TableSession], list[Hand]]:
+    """Frame states -> table sessions and hands.
+
+    `fps` is the rate the states were SAMPLED at, not the video's own rate. It
+    converts the wall-clock tolerances at the top of this module into frame
+    counts; getting it wrong does not crash anything, it quietly fragments
+    hands (see the note on SESSION_GAP_S).
+    """
+    sessions = table_sessions(states, video_id, fps=fps)
     hands: list[Hand] = []
     for s in sessions:
-        hands.extend(build_hands(s))
+        hands.extend(build_hands(s, fps=fps))
     hands.sort(key=lambda h: (h.frame_start, h.table_session_id))
     return sessions, hands

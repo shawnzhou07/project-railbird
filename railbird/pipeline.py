@@ -122,7 +122,7 @@ def parse(path: str | Path, *, out: str | Path | None = None, fps: float = 1.0,
     states = list(read_states(path, fps=fps, start=start, duration=duration,
                               info=info, on_progress=on_progress,
                               workers=workers))
-    sessions, hands = track(states, info.video_id)
+    sessions, hands = track(states, info.video_id, fps=fps)
     for h in hands:
         h.parser_version = PARSER_VERSION
     # Identity resolution runs BEFORE the artifact is written, so player_id is

@@ -472,6 +472,24 @@ def classify_layout(anchors) -> tuple[int, str]:
     return len(anchors), "counted distinct anchors (layout not in KNOWN_LAYOUTS)"
 
 
+# Glyphs that are never part of a GG username but are drawn either side of the
+# name plate and get swept into the crop: a vertical rule and the odd bracket.
+# Measured over two recordings, 36 reads arrived wrapped in them -- "| Mathew
+# Lewis |", "\\ DuzyAleWariat R" (26 of those, enough to become that player's
+# resolved display name), "\\D1G1TALHUMAN}", "PipinoPequet}".
+#
+# Only the ENDS are stripped, and only these glyphs. Usernames really do carry
+# punctuation -- "Tony @_@", "Moniu@", "DaLang@888&" all end in a symbol and
+# all are correct -- so a blanket strip of non-alphanumerics would corrupt
+# genuine names to tidy up a border artefact.
+NAME_BORDER = "|\\/{}[]"
+
+
+def strip_name_border(text: str) -> str:
+    """Drop plate-border glyphs from the ends of an OCR'd seat name."""
+    return text.strip().strip(NAME_BORDER).strip()
+
+
 def read_seats(frame: np.ndarray, window: TableWindow) -> list[SeatRead]:
     """Read every occupied seat in one window. Returns only validated seats.
 
@@ -561,7 +579,7 @@ def read_seats(frame: np.ndarray, window: TableWindow) -> list[SeatRead]:
                 anchor=(round((bx + bw / 2) / ww, 4), round((by + bh / 2) / wh, 4)),
                 stack=parse_stack(stack_text),  # may be None: seat kept, value not guessed
                 stack_text=stack_text,
-                name=name_text.strip() or None,
+                name=strip_name_border(name_text) or None,
                 name_text=name_text,
                 is_hero=is_hero,
                 action=action,
