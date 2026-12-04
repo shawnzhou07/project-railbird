@@ -95,11 +95,12 @@ ACTIONS = {
 # Calibrated from this corpus: every table observed (Purple 01/08/17/27/31) uses
 # the same nine-seat ring, and the anchors are stable to about +/-0.01.
 #
-# GG also runs 6-max tables. No 6-max table appears anywhere in this recording,
-# so its anchors are NOT listed: inventing coordinates for a layout never seen
-# would be a guess dressed as a calibration. classify_layout falls back to
-# counting distinct anchors, which identifies capacity without any hardcoded
-# layout at all -- that is what should be trusted until 6-max footage exists.
+# GG also runs 6-max tables, but none appears anywhere in this recording and the
+# user does not play 6-max, so no footage is coming. Its anchors are therefore
+# NOT listed and should not be added: inventing coordinates for a layout never
+# seen would be a guess dressed as a calibration. classify_layout falls back to
+# counting distinct anchors, which identifies capacity with no calibration at
+# all, and that is sufficient here.
 NINE_MAX = (
     (0.40, 0.26), (0.60, 0.26),
     (0.19, 0.32), (0.81, 0.32),
