@@ -27,6 +27,7 @@ import numpy as np
 
 from . import bets as bets_mod
 from . import cards as cards_mod
+from . import ocr as ocr_mod
 from . import occlusion as occlusion_mod
 from . import seats as seats_mod
 from . import title as title_mod
@@ -251,7 +252,7 @@ def read_pot(win: np.ndarray) -> tuple[float | None, str]:
     crop = cv2.resize(crop, None, fx=4, fy=4, interpolation=cv2.INTER_CUBIC)
     _, ink = cv2.threshold(crop, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
     ink = cv2.copyMakeBorder(ink, 16, 16, 16, 16, cv2.BORDER_CONSTANT, value=255)
-    text = seats_mod._ocr(ink, psm="7")
+    text = ocr_mod._ocr(ink, psm="7")
     m = POT_RE.search(text)
     if not m:
         return None, text

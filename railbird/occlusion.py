@@ -30,7 +30,8 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
-from .seats import _mask_any, _ocr, parse_action
+from .ocr import _ocr
+from .seats import _mask_any, parse_action
 
 # Warm and saturated. Both the badge text and the chip animation live here;
 # the seat's own white/grey name text does not.

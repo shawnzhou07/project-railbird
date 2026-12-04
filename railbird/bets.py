@@ -24,7 +24,8 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
-from .seats import _prep, ocr_batch, parse_stack
+from .ocr import _prep, ocr_batch
+from .seats import parse_stack
 
 # Measured: label glyphs peak at V 251-253 with S 0; felt sits at V 31-41 and
 # stack text at S~167. The gate is wide enough to survive antialiasing and
