@@ -12,7 +12,9 @@ from railbird.export import read_hands, write_hands
 from railbird.model import (Action, Hand, Occlusion, Seat, TableId, hand_id,
                             table_session_id)
 
-TABLE = TableId("NLHA", "Purple", "08", 0.25, 0.50, 0.10, 9)
+# bracket_n is the title's "[N]" -- an observation, not the capacity and
+# not part of table identity. Capacity lives on the hand, from seat geometry.
+TABLE = TableId("NLHA", "Purple", "08", 0.25, 0.50, 0.10, bracket_n=9)
 
 
 def _hand(video, frame_start, frame_end, validity="ok", occl=None):
@@ -21,7 +23,7 @@ def _hand(video, frame_start, frame_end, validity="ok", occl=None):
         hand_id=hand_id(video, ts, frame_start),
         video_id=video, table_session_id=ts, table=TABLE,
         frame_start=frame_start, frame_end=frame_end,
-        validity=validity, confidence=0.93, hero_seat=4, button_seat=2,
+        validity=validity, confidence=0.93, max_seats=9, hero_seat=4, button_seat=2,
         seats=[
             Seat(seat=2, name_raw="Fish_Slayer88", name_confidence=0.91, stack=52.25, is_dealer=True),
             Seat(seat=4, name_raw="Hero", name_confidence=0.99, stack=48.0,

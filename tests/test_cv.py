@@ -28,14 +28,14 @@ def test_title_parsing():
     t = parse_title("NLHA Purple 17 - $0.25 / $0.50 ($0.10) [9] CO, SF")
     assert t is not None
     assert (t.game, t.pool, t.table_no) == ("NLHA", "Purple", "17")
-    assert (t.sb, t.bb, t.ante, t.max_seats) == (0.25, 0.50, 0.10, 9)
+    assert (t.sb, t.bb, t.ante, t.bracket_n) == (0.25, 0.50, 0.10, 9)
 
     # table_no is a string: zero padding is part of the table's name.
     assert parse_title("NLHA Purple 08 - $0.25 / $0.50 [8]").table_no == "08"
     assert parse_title("NLHA Purple 08 - $0.25 / $0.50 [8]").ante is None
 
     # tesseract drops the closing bracket when a toolbar icon runs into it
-    assert parse_title("NLHA Purple 01 - $0.25 / $0.50 ($0.10) [10 CO, SF").max_seats == 10
+    assert parse_title("NLHA Purple 01 - $0.25 / $0.50 ($0.10) [10 CO, SF").bracket_n == 10
     assert parse_title("nothing resembling a title") is None
     print("title parsing            ok")
 

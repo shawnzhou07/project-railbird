@@ -69,7 +69,7 @@ def _load_hand(conn, hand: Hand, seen_videos: set[str], seen_sessions: set[str])
                 max_seats, frame_start, frame_end)
                VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
             (hand.table_session_id, hand.video_id, t.game, t.pool, t.table_no,
-             t.sb, t.bb, t.ante, t.max_seats, hand.frame_start, hand.frame_end),
+             t.sb, t.bb, t.ante, hand.max_seats, hand.frame_start, hand.frame_end),
         )
         seen_sessions.add(hand.table_session_id)
     else:

@@ -16,6 +16,18 @@ STREETS = ["preflop", "flop", "turn", "river"]
 BOARD_AT = {"flop": 3, "turn": 4, "river": 5}
 
 
+def _seats(hand: Hand) -> str:
+    """Capacity comes from the seat ring. The title's "[N]" is not capacity --
+    it moves while a table stays open -- so it is shown separately when it
+    disagrees, rather than being presented as the table size."""
+    n = hand.max_seats
+    shown = f"{n}-max" if n else "?-max"
+    b = hand.table.bracket_n
+    if b is not None and b != n:
+        shown += f" (title said [{b}])"
+    return shown
+
+
 def _money(v: float | None) -> str:
     return "?" if v is None else f"{v:,.2f}"
 
@@ -44,7 +56,7 @@ def render(hand: Hand) -> str:
         stakes += f" (${_money(t.ante)})"
 
     lines: list[str] = []
-    head = f"{hand.hand_id}  {t.game} {t.pool} {t.table_no}  {stakes}  {t.max_seats}-max"
+    head = f"{hand.hand_id}  {t.game} {t.pool} {t.table_no}  {stakes}  {_seats(hand)}"
     lines.append(head)
     lines.append(f"frames {hand.frame_start}-{hand.frame_end}  validity={hand.validity}"
                  + (f"  confidence={hand.confidence:.2f}" if hand.confidence is not None else ""))

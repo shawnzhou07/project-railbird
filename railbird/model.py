@@ -35,11 +35,24 @@ class TableId:
     sb: float
     bb: float
     ante: float | None
-    max_seats: int
+    bracket_n: int | None = None
 
     def key(self) -> str:
+        """The identity string. Deliberately excludes bracket_n.
+
+        CLAUDE.md reads the "[9]" in the title as max_seats and puts it in this
+        key. Measured over 60 frames it is not constant while a table stays
+        open -- Purple 01 showed [9] 48 times and [10] 12 times, and the [10]
+        really is rendered, it is not OCR noise. Keying identity on a value
+        that moves would split one table into several table sessions, which
+        breaks the deterministic hand IDs that hang off the session.
+
+        Capacity is therefore taken from the seat-ring geometry instead (see
+        seats.classify_layout) and lives on the hand, not on the identity.
+        bracket_n is kept as an observation.
+        """
         ante = "" if self.ante is None else f"{self.ante:g}"
-        return f"{self.game}|{self.pool}|{self.table_no}|{self.sb:g}|{self.bb:g}|{ante}|{self.max_seats}"
+        return f"{self.game}|{self.pool}|{self.table_no}|{self.sb:g}|{self.bb:g}|{ante}"
 
 
 @dataclass
@@ -102,6 +115,7 @@ class Hand:
     frame_end: int
     validity: Validity = "ok"
     confidence: float | None = None
+    max_seats: int | None = None     # from seat-ring geometry, not from "[N]"
     hero_seat: int | None = None
     button_seat: int | None = None
     seats: list[Seat] = field(default_factory=list)

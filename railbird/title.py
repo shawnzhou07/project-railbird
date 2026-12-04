@@ -103,7 +103,7 @@ def parse_title(text: str) -> TableId | None:
         sb=float(m.group("sb")),
         bb=float(m.group("bb")),
         ante=float(ante) if ante is not None else None,
-        max_seats=int(m.group("seats")),
+        bracket_n=int(m.group("seats")),
     )
 
 

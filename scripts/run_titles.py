@@ -21,7 +21,7 @@ for i, p in enumerate(paths, start=1):
         if r.ok:
             t = r.table_id
             key = f"{t.game} {t.pool} {t.table_no}"
-            seen[key].append(i); seats_seen[key].add(t.max_seats)
+            seen[key].append(i); seats_seen[key].add(t.bracket_n)
             row.append(key)
         else:
             fails.append((p, slot, r.text)); row.append("UNREAD")
