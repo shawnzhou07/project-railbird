@@ -58,9 +58,13 @@ def cmd_probe(args) -> int:
 def cmd_parse(args) -> int:
     started = time.monotonic()
     out = Path(args.out) if args.out else None
+    # Videos get deleted; crops are the only way to audit a parse afterwards.
+    evidence_dir = None if args.no_evidence else (
+        (out.parent if out else Path("out")) / "evidence")
     result = parse(args.video, out=out, fps=args.fps, start=args.start,
                    duration=args.duration, on_progress=_progress(started),
-                   workers=args.workers, link_players=not args.no_link)
+                   workers=args.workers, link_players=not args.no_link,
+                   evidence_dir=evidence_dir)
     sys.stderr.write("\n")
 
     counts = result.validity_counts
@@ -93,6 +97,8 @@ def cmd_parse(args) -> int:
                      len(p.table_sessions), len(p.hand_ids), 100 * p.confidence))
     else:
         print("players   identity resolution off")
+    if evidence_dir is not None:
+        print("evidence  %d crops in %s" % (result.evidence_kept, evidence_dir))
     if out:
         print("wrote     %s" % out)
         if args.db:
@@ -178,6 +184,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--duration", type=float, default=None, help="seconds to read")
     p.add_argument("--workers", type=int, default=None,
                    help="parallel frame readers (default: cores-1, max 8; 1 to disable)")
+    p.add_argument("--no-evidence", action="store_true",
+                   help="skip saving cropped source regions for doubtful fields")
     p.add_argument("--no-link", action="store_true",
                    help="skip opponent identity resolution (registry.py seam)")
     p.set_defaults(func=cmd_parse)

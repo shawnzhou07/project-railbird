@@ -16,6 +16,7 @@ from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .evidence import collect as collect_evidence
 from .export import write_hands
 from .frame import FrameState, read_frame
 from .model import Hand
@@ -46,6 +47,7 @@ class ParseResult:
     sessions: list[TableSession]
     hands: list[Hand]
     frames_read: int
+    evidence_kept: int = 0
     # Empty when identity resolution is switched off. Nothing else depends on
     # it -- see the scope note in CLAUDE.md and the seam in registry.py.
     players: list[Player] = field(default_factory=list)
@@ -109,7 +111,8 @@ def parse(path: str | Path, *, out: str | Path | None = None, fps: float = 1.0,
           start: float = 0.0, duration: float | None = None,
           on_progress: Progress | None = None,
           workers: int | None = None,
-          link_players: bool = True) -> ParseResult:
+          link_players: bool = True,
+          evidence_dir: str | Path | None = None) -> ParseResult:
     """Parse a video into hand records, optionally writing the JSONL artifact.
 
     `link_players=False` disables opponent identity resolution entirely; the
@@ -125,10 +128,18 @@ def parse(path: str | Path, *, out: str | Path | None = None, fps: float = 1.0,
     # Identity resolution runs BEFORE the artifact is written, so player_id is
     # part of the canonical record and the database stays derivable from it.
     players = link(hands) if link_players else []
+
+    # Second pass, before the artifact is written so the crops are referenced
+    # from it. Only the regions worth keeping are re-read.
+    kept = 0
+    if evidence_dir is not None:
+        kept = collect_evidence(path, hands, states, evidence_dir,
+                                fps=fps, start=start, info=info)
     if out is not None:
         write_hands(out, hands)
     return ParseResult(video=info, sessions=sessions, hands=hands,
-                       frames_read=len(states), players=players)
+                       frames_read=len(states), players=players,
+                       evidence_kept=kept)
 
 
 PARSER_VERSION = "v1-0"

@@ -79,13 +79,18 @@ SNAP_TOL = 0.03
 class SeatState:
     seat: int
     anchor: tuple[float, float]
-    name: str | None
-    name_text: str
-    stack: float | None
-    stack_text: str
-    is_hero: bool
-    is_dealer: bool
-    action: str | None
+    # Where in the SOURCE frame this seat's text came from. Kept so evidence
+    # crops can be cut later, after the tracker has decided which hands are
+    # flagged -- by then the frame itself is long gone.
+    stack_box: tuple[int, int, int, int] | None = None
+    name_box: tuple[int, int, int, int] | None = None
+    name: str | None = None
+    name_text: str = ""
+    stack: float | None = None
+    stack_text: str = ""
+    is_hero: bool = False
+    is_dealer: bool = False
+    action: str | None = None
     hole_cards: list[str] = field(default_factory=list)
     hole_confidence: float | None = None
 
@@ -133,7 +138,9 @@ class FrameState:
             t["bbox"] = tuple(t["bbox"]) if t.get("bbox") else None
             t["clipped"] = tuple(t.get("clipped") or ())
             t["seats"] = [
-                SeatState(**{**s, "anchor": tuple(s["anchor"])})
+                SeatState(**{**s, "anchor": tuple(s["anchor"]),
+                             "stack_box": tuple(s["stack_box"]) if s.get("stack_box") else None,
+                             "name_box": tuple(s["name_box"]) if s.get("name_box") else None})
                 for s in t.get("seats", [])
             ]
             tables.append(TableState(**t))
@@ -317,6 +324,7 @@ def read_table(frame: np.ndarray, window: windows_mod.TableWindow, slot: int) ->
             seat=i, anchor=sr.anchor, name=sr.name, name_text=sr.name_text,
             stack=sr.stack, stack_text=sr.stack_text, is_hero=sr.is_hero,
             is_dealer=False, action=sr.action,
+            stack_box=sr.stack_box, name_box=sr.name_box,
         ))
     state.seats = sorted(tmp, key=lambda s: s.seat)
 
