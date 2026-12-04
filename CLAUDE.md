@@ -11,6 +11,11 @@ progress, and read back hands.
 Interface: CLI + Python API + local web app.
 `railbird parse videos/clip.mov --out out/clip.jsonl`
 
+Single user, running locally on their own machine. No auth, no hosting,
+no multi-tenancy. The repo is meant to be handed to someone else and run
+on their machine, so: no absolute paths, no machine-specific config, and
+everything needed should come up from a clean checkout.
+
 ## Roadmap
 
 **v1 — ingest and verify**
@@ -19,7 +24,8 @@ Interface: CLI + Python API + local web app.
 - Detect occlusion: when the screen is blocked (overlays, dialogs, the
   mouse, a window raised over another), mark affected hands invalid or
   partial rather than guessing. Surface a per-hand error/confidence rate.
-- Identify opponents that persist across tables and sessions.
+- Identify opponents that persist across tables within a single video.
+  Linking identities across videos is v2 — see Player identity.
 - Render one hand as plain text, enough to eyeball that it is correct.
 - Web app: upload a video, see ingest state and progress, see errors and
   the percentage of hands that failed or came back partial, and browse
@@ -72,10 +78,16 @@ Grayscale -> 3x cubic upscale -> Otsu threshold -> tesseract --psm 7.
 Format: `NLHA Purple 17 - $0.25 / $0.50 ($0.10) [9]`
   -> game=NLHA, pool=Purple, table=17, sb=.25, bb=.50, ante=.10, seats=9
 Trailing garbage from toolbar icons; strip with regex after the `[N]`.
+Table numbers are zero-padded in the UI (`NLHA Purple 08`). Keep the table
+number as a string — int() it and `08` and `8` stop being the same table.
 
 **Known edge case:** the capture crops the title bars off the top row of
-windows. Those tables cannot be identified by title. Need a fallback that
-fingerprints a table by its seat roster + stack sizes.
+windows, so those tables cannot be identified by title. This is a capture
+artifact, not a property of the game: position the windows so all title
+bars are visible when recording and it does not arise. Future recordings
+will do that. The seat-roster + stack-size fingerprint fallback is
+therefore DEFERRED, not v1 — for existing footage, label those tables
+`unidentified-A`, `unidentified-B` and carry on.
 
 **Cards:** GG uses a 4-colour deck — spades dark, hearts red, diamonds
 blue, clubs green. Get suit from hue, rank from template match on the
@@ -129,6 +141,113 @@ and the corpus is small (a long session is hundreds of hands). The thing
 that needs engineering is re-parsing and provenance, which is what layer 1
 buys. SQL still appears — as layer 2 — it just is not the source of truth.
 
+### Hierarchy: video -> table session -> hand
+A **table session** is one contiguous span in which a given table is
+visible in a window. Its identity comes from the parsed title:
+`TableId = (game, pool, table_no, sb, bb, ante, max_seats)` — table_no is
+only unique within a pool, so the whole tuple is the key.
+
+Hands hang off the table session, never off the video directly. If you
+leave table Purple 08 and rejoin it later in the same recording, that is
+a NEW table session with the same TableId, because stacks, seating and
+opponents have all moved on. Contiguity is part of the identity.
+
+A window is not a table session either: windows get closed, reopened and
+retiled, and the same screen position hosts different tables over time.
+The title is the identity; the window is just where it was drawn.
+
+### Variable window scale — seat geometry must be relative
+Window size is NOT fixed. The same desktop may be tiled 2x1, 2x2, or with
+six to eight tables at once, and the windows shrink accordingly. So:
+- No absolute pixel offsets for seat plates, cards or stack text.
+- `windows.py` must therefore recover each window's EXTENTS, not just its
+  top-left corner. The traffic lights pin the corner only; extents need
+  their own detector (table felt region, or window background
+  segmentation). This is now required work, not optional.
+- Detect the table, normalise it to a canonical size, and express every
+  seat anchor relative to that.
+
+**Open risk, must be measured before building seats.py:** at 6-8 tables
+on a ~2376px-wide desktop each window is roughly 590-790px wide, versus
+~1190px at 2x2. Seat text documented at ~12px tall at 2x2 falls to ~6-8px
+there, which may be below what Tesseract can read at any upscale. Measure
+the actual glyph height on a real 6-table frame before committing to the
+6-8 table case. If it is unreadable, that is a capture-side fix (record
+at higher resolution, or fewer tables per recording), not something to
+solve with a better threshold.
+
+### Occlusion and validity
+Occluded hands are RECORDED and FLAGGED, never silently dropped. They are
+then excluded from stats and the hand browser by default.
+
+The distinction matters because a missing hand and an unreadable hand look
+identical once written, and they mean different things:
+- Stat denominators. WTSD% and 3bet% are ratios. Occlusion is not random —
+  it happens where windows overlap and where dialogs pop, which correlates
+  with particular tables and seats, so dropping silently biases exactly
+  the per-position stats v2 is for. Every stat must be able to report the
+  denominator it used and how many hands it excluded.
+- Re-parse measurement. "How many unreadable hands did this CV change
+  recover?" is unanswerable if they were never written.
+- `partial` is not `invalid`. Occlusion over an empty seat, or over the
+  board after the hand ended, costs nothing. Early occlusion detection
+  will be crude and over-flag; keeping the hands lets them be
+  reclassified later instead of being lost at write time.
+
+`WHERE validity = 'ok'` is reversible. Deleting is not.
+
+### Player identity resolution
+Seat names are OCR'd from small text and come back noisy, so one opponent
+becomes several strings. Never key stats on a raw string: resolve to a
+`player_id` first. The ladder, cheapest rung first:
+
+1. **Within-session per-seat consensus (v1).** A seat held for N frames
+   gives N reads of one name. Vote across them — modal string, or
+   character-wise vote weighted by per-character confidence. This is the
+   single biggest win and it is a dozen lines. Seat number is a
+   WITHIN-session anchor only and is discarded afterwards; people sit
+   elsewhere on other days and that is irrelevant here.
+2. **Per-character confidence as wildcards (v1).** Use Tesseract's TSV
+   output, not plain text. A low-confidence character becomes a wildcard,
+   so `Fish_S?ayer88` matches both candidates. Much stronger than plain
+   edit distance, nearly free.
+3. **OCR-weighted fuzzy match (v2).** Edit distance where confusion pairs
+   (0/O, 1/l/I, 8/B, 5/S, rn/m) cost a fraction of an arbitrary
+   substitution.
+4. **Manual review (v2).** Auto-merge above a high threshold, auto-reject
+   below a low one; only the middle band reaches the user.
+5. **Avatar perceptual hash (v2, optional).** An identity signal fully
+   independent of OCR. The strongest single addition if name matching
+   turns out to be the bottleneck.
+
+Usernames are stable on GG. Players can rename, but only once and rarely,
+so a rename is handled as a manual merge of two names onto one player_id
+rather than by anything automatic.
+
+Manual review only scales if:
+- **The unit of review is a cluster, not a hand.** "40 hands, seat 4,
+  Purple 08, 03:12-03:48, read as `Fish_S1ayer88` — same as
+  `Fish_Slayer88`?" One decision, 40 hands.
+- **Negative verdicts are stored too.** `identity_decisions` holds both
+  "same" and "NOT same", keyed on the pair, or every re-parse re-asks the
+  same questions forever. This is the bit people skip and regret.
+- **The queue is sorted by hand count.** Resolving the 20 regs who make up
+  most of the volume is the whole job; the long tail can stay unresolved
+  indefinitely without hurting anything.
+
+Manual decisions are USER DATA. They survive every rebuild — see the
+layer-2 exception.
+
+### Evidence, since videos are deleted
+Source videos are discarded after parsing, so a frame number stops being
+checkable once the video is gone. Therefore: for any field below a
+confidence threshold, and for every hand flagged `partial`/`invalid`,
+save the cropped source region as a small PNG under `out/evidence/` and
+reference it from the record. This keeps "why did it think that?"
+answerable, and it is the only way to audit or improve a parse after the
+footage is gone. Also store the video's hash, resolution, fps and
+duration on the `videos` row so the parse is attributable to something.
+
 ### Schema sketch (layer 2)
     videos              ingest job: path, hash, fps, duration, status,
                         progress, error summary, parser version
@@ -144,6 +263,10 @@ buys. SQL still appears — as layer 2 — it just is not the source of truth.
     player_observations raw per-hand OCR of a seat name, with confidence
     players             resolved identity  [REGISTRY SEAM — see scope note]
     player_aliases      observation -> player mapping, auto or manual
+    identity_decisions  pairwise same/not-same verdicts, auto or manual,
+                        USER DATA  [REGISTRY SEAM]
+    evidence            cropped PNG of a field's source region, kept for
+                        low-confidence fields and flagged hands
     notes               user-authored, per player  (v3)
 
 Three decisions in that sketch worth stating plainly:
@@ -196,7 +319,10 @@ so I can check it" is exactly what v3 needs to feed a model, so building
 the honest text view early pays twice.
 
 ## Constraints
-Never downscale frames — seat text is ~12px tall at native resolution.
+Never downscale frames — seat text is ~12px tall at native resolution,
+and less than that when many tables are tiled.
+No absolute pixel coordinates for anything inside a table window; window
+size varies with how many tables are tiled.
 Build the pipeline incrementally; verify each stage on real frames
 before moving to the next.
 Report real hit rates. Do not add heuristics to cover detection misses
