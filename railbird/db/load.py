@@ -46,9 +46,15 @@ def load_jsonl(conn: sqlite3.Connection, path: str | Path, video_id: str | None 
     n = 0
     seen_sessions: set[str] = set()
     seen_videos: set[str] = set()
-    for hand in read_hands(path):
-        _load_hand(conn, hand, seen_videos, seen_sessions)
-        n += 1
+    # One transaction: a load that fails halfway must leave nothing behind
+    # rather than a partial video that reads as a short session.
+    try:
+        for hand in read_hands(path):
+            _load_hand(conn, hand, seen_videos, seen_sessions)
+            n += 1
+    except Exception:
+        conn.rollback()
+        raise
     conn.commit()
     return n
 
@@ -121,6 +127,15 @@ def _load_hand(conn, hand: Hand, seen_videos: set[str], seen_sessions: set[str])
     )
 
     for s in hand.seats:
+        if s.player_id:
+            # The JSONL is the source of truth, and it carries player_id but
+            # not the resolved display name -- that belongs to the player, not
+            # the seat. A bare row keeps the foreign key satisfied so the
+            # database is loadable from the artifact ALONE; load_players fills
+            # in the name afterwards, in whichever order they are called.
+            conn.execute(
+                "INSERT OR IGNORE INTO players (player_id) VALUES (?)",
+                (s.player_id,))
         conn.execute(
             """INSERT OR REPLACE INTO hand_players
                (hand_id, seat, player_id, stack, stack_confidence, hole_cards,

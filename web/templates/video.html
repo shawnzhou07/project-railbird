@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% block title %}{{ v.path.split('/')[-1] }} — railbird{% endblock %}
+{% block body %}
+<nav class="crumb"><a href="/">← recordings</a></nav>
+
+<section class="card">
+  <h1>{{ v.path.split('/')[-1] }}</h1>
+  <div class="meta">
+    <span class="pill {{ v.status }}">{{ v.status }}</span>
+    <span>{{ v.width }}×{{ v.height }}</span>
+    <span>{{ '%.1f'|format(v.fps or 0) }} fps source</span>
+    <span>{{ '%.0f'|format(v.duration_s or 0) }}s</span>
+    <span class="mono dim">{{ v.video_id }}</span>
+  </div>
+  {% if v.error %}<pre class="err-box">{{ v.error }}</pre>{% endif %}
+
+  <div class="stats">
+    <div><b>{{ total }}</b><span>hands</span></div>
+    <div><b>{{ counts.get('ok', 0) }}</b><span>complete</span></div>
+    <div><b>{{ counts.get('partial', 0) }}</b><span>partial</span></div>
+    <div><b>{{ counts.get('invalid', 0) }}</b><span>invalid</span></div>
+    <div><b>{% if total %}{{ '%.0f'|format(100 * (total - counts.get('ok',0)) / total) }}%{% else %}—{% endif %}</b><span>flagged</span></div>
+  </div>
+  <p class="note">Flagged hands are kept and excluded from stats by default,
+  never dropped — a missing hand and an unreadable one mean different things.</p>
+</section>
+
+{% if players %}
+<section>
+  <h2>Players <span class="dim">({{ players|length }} resolved)</span></h2>
+  <table class="grid">
+    <thead><tr><th>name</th><th class="num">tables</th><th class="num">hands</th></tr></thead>
+    <tbody>
+    {% for p in players %}
+      <tr><td>{{ p.display_name or '—' }}</td>
+          <td class="num">{{ p.tables }}</td>
+          <td class="num">{{ p.hands }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
+
+<section>
+  <h2>Hands</h2>
+  <div class="filters">
+    {% for f in ['all', 'ok', 'partial', 'invalid'] %}
+      <a class="chip {% if validity == f %}on{% endif %}"
+         href="/video/{{ v.video_id }}?validity={{ f }}">{{ f }}</a>
+    {% endfor %}
+  </div>
+  {% if not hands %}<p class="empty">No hands match.</p>{% endif %}
+  <table class="grid">
+    {% if hands %}<thead><tr>
+      <th>hand</th><th>table</th><th>frames</th><th class="num">seats</th>
+      <th>board</th><th class="num">pot</th><th>validity</th>
+    </tr></thead>{% endif %}
+    <tbody>
+    {% for h in hands %}
+      <tr>
+        <td><a class="mono" href="/hand/{{ h.hand_id }}">{{ h.hand_id[:8] }}</a></td>
+        <td>{{ h.pool }} {{ h.table_no }}</td>
+        <td class="dim">{{ h.frame_start }}–{{ h.frame_end }}</td>
+        <td class="num">{{ h.n_seats }}</td>
+        <td class="mono">{{ h.board or '—' }}</td>
+        <td class="num">{% if h.pot is not none %}{{ '%.1f'|format(h.pot) }}{% else %}—{% endif %}</td>
+        <td><span class="pill v-{{ h.validity }}">{{ h.validity }}</span></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endblock %}

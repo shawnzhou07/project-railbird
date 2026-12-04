@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block title %}hand {{ hand.hand_id[:8] }} — railbird{% endblock %}
+{% block body %}
+<nav class="crumb"><a href="/video/{{ video_id }}">← hands</a></nav>
+<section class="card">
+  <h1>Hand <span class="mono">{{ hand.hand_id[:12] }}</span>
+    <span class="pill v-{{ hand.validity }}">{{ hand.validity }}</span></h1>
+  <p class="note">Rendered from the JSONL artifact by <code>render.py</code> —
+  the same text the CLI prints, and the same serialization v3 will read.
+  Unknown fields print as <code>?</code> rather than a guess.</p>
+  <pre class="hand">{{ text }}</pre>
+</section>
+{% endblock %}

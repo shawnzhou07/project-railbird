@@ -1,0 +1,122 @@
+"""Web app routes and the upload boundary.
+
+No network and no video: the app is exercised through TestClient against a
+temporary data directory, with hand records loaded straight into the database.
+The ingest pipeline itself is covered by the CV and tracker suites.
+"""
+
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+_TMP = tempfile.mkdtemp(prefix="railbird-test-")
+os.environ["RAILBIRD_DATA"] = _TMP      # must be set before server.app imports
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from railbird.db.load import connect, load_jsonl, load_players  # noqa: E402
+from railbird.export import write_hands  # noqa: E402
+from railbird.model import Hand, Seat, TableId  # noqa: E402
+from railbird.registry import link  # noqa: E402
+from server import app as appmod  # noqa: E402
+
+TABLE = TableId("NLHA", "Purple", "17", 0.25, 0.50, 0.10, bracket_n=9)
+VIDEO = "testvideo000001"
+
+
+def _seed():
+    hands = []
+    for i, (validity, board) in enumerate(
+            [("ok", ["3c", "Kc", "8d"]), ("partial", []), ("partial", ["Ah"])]):
+        hands.append(Hand(
+            hand_id=f"hand{i:012d}", video_id=VIDEO,
+            table_session_id="sess-1", table=TABLE,
+            frame_start=i * 10, frame_end=i * 10 + 9, validity=validity,
+            max_seats=9, hero_seat=0, button_seat=1, board=board, pot=10.0 + i,
+            seats=[Seat(seat=0, name_raw="Zayveapoker_777", is_hero=True, stack=100.0),
+                   Seat(seat=1, name_raw="G Stepanyan", stack=200.0, is_dealer=True)],
+        ))
+    players = link(hands)
+    artifact = appmod.paths.out / f"{VIDEO}.jsonl"
+    write_hands(artifact, hands)
+    conn = connect(appmod.paths.db)
+    conn.execute(
+        """INSERT OR REPLACE INTO videos
+           (video_id, path, sha256, width, height, fps, duration_s, status, progress)
+           VALUES (?,?,?,?,?,?,?,'done',1.0)""",
+        (VIDEO, "/tmp/seed.mov", "abc", 2346, 1736, 57.6, 45.0))
+    conn.commit()
+    load_jsonl(conn, artifact)
+    load_players(conn, players)
+    conn.close()
+
+
+def test_upload_name_is_sanitised():
+    """A filename is the only attacker-controlled input this app takes."""
+    from fastapi import HTTPException
+    from server.app import resolve_under, safe_upload_name
+
+    assert safe_upload_name("../../etc/passwd.mov") == "passwd.mov"
+    assert safe_upload_name("/abs/path/clip.mov") == "clip.mov"
+    assert safe_upload_name("....//x.mp4") == "x.mp4"
+    assert "/" not in safe_upload_name("a/b/c.mov")
+    for bad in ("notes.txt", "run.sh", "noextension", ""):
+        try:
+            safe_upload_name(bad)
+            raise AssertionError(f"accepted {bad!r}")
+        except HTTPException as e:
+            assert e.status_code == 400
+
+    assert resolve_under(appmod.paths.uploads, "ok.mov").parent \
+        == appmod.paths.uploads.resolve()
+    try:
+        resolve_under(appmod.paths.uploads, "../escape.mov")
+        raise AssertionError("escaped the uploads directory")
+    except HTTPException as e:
+        assert e.status_code == 400
+    print("upload boundary          ok (traversal, extensions)")
+
+
+def test_pages_and_filters():
+    _seed()
+    client = TestClient(appmod.app)
+
+    r = client.get("/")
+    assert r.status_code == 200 and VIDEO in r.text
+
+    r = client.get("/api/videos")
+    row = r.json()["videos"][0]
+    assert row["hands"] == 3 and row["flagged"] == 2
+    assert abs(row["flagged_pct"] - 200 / 3) < 0.01
+
+    r = client.get(f"/video/{VIDEO}")
+    assert r.status_code == 200
+    assert "3c Kc 8d" in r.text
+    assert "Zayveapoker_777" in r.text      # resolved identity reaches the page
+
+    # The validity filter is the reversible exclusion the architecture asks
+    # for: flagged hands are hidden, never deleted.
+    assert client.get(f"/video/{VIDEO}?validity=ok").text.count("hand00000") == 1
+    assert client.get(f"/video/{VIDEO}?validity=partial").text.count("hand00000") == 2
+    assert client.get(f"/video/{VIDEO}?validity=all").text.count("hand00000") == 3
+
+    r = client.get("/hand/hand000000000000")
+    assert r.status_code == 200
+    assert "NLHA Purple 17" in r.text and "9-max" in r.text
+
+    assert client.get("/hand/nope").status_code == 404
+    assert client.get("/video/nope").status_code == 404
+    print("routes                   ok (index, video, hand, filters, 404s)")
+
+
+def main():
+    test_upload_name_is_sanitised()
+    test_pages_and_filters()
+    print("\nall server checks passed")
+
+
+if __name__ == "__main__":
+    main()

@@ -141,8 +141,21 @@ def cmd_load(args) -> int:
     conn = connect(args.db)
     rebuild(conn)
     n = load_jsonl(conn, args.jsonl)
+    # Identity resolution is deterministic, so re-running it over the artifact
+    # reproduces exactly the ids already in it and supplies the display names,
+    # which live on the player rather than on any seat.
+    players = resolve(observe(list(read_hands(args.jsonl))))
+    load_players(conn, players)
     conn.close()
-    print("loaded %d hands into %s" % (n, args.db))
+    print("loaded %d hands and %d players into %s" % (n, len(players), args.db))
+    return 0
+
+
+def cmd_serve(args) -> int:
+    import uvicorn
+    from server.app import app
+    print("railbird on http://%s:%d  (ctrl-c to stop)" % (args.host, args.port))
+    uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
     return 0
 
 
@@ -174,6 +187,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--hand", help="hand id prefix")
     p.add_argument("--all", action="store_true", help="render every hand")
     p.set_defaults(func=cmd_render)
+
+    p = sub.add_parser("serve", help="local web app: upload, progress, browse")
+    p.add_argument("--host", default="127.0.0.1")
+    p.add_argument("--port", type=int, default=8000)
+    p.set_defaults(func=cmd_serve)
 
     p = sub.add_parser("players", help="resolved identities in a JSONL artifact")
     p.add_argument("jsonl")

@@ -1,8 +1,18 @@
-# Pinned to what the measurements in CLAUDE.md and the commit log were taken on.
-# Tesseract is a system binary, not a pip package: `brew install tesseract`
-# (5.5.5 here; CLAUDE.md records 5.3.4, and the title/seat recipes work on both).
+# Pinned to the versions actually installed and tested against.
+# Parse pipeline (railbird/) -- no web dependencies.
 opencv-python==5.1.0.95
 numpy==2.4.6
 scipy==1.17.1
 scikit-learn==1.9.1
 pillow==13.0.0
+
+# Local web app (server/, web/). The parse pipeline does not import these.
+fastapi==0.165.1
+uvicorn==0.55.0
+Jinja2==3.1.6
+python-multipart==0.0.34
+httpx==0.29.0
+
+# Also required, outside pip:
+#   tesseract 5.x   (brew install tesseract)
+#   ffmpeg          (brew install ffmpeg)

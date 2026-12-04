@@ -1,0 +1,113 @@
+"""Ingest as a background job, with progress on the `videos` row.
+
+A worker thread and a status column, as CLAUDE.md specifies -- no Celery, no
+Redis. One user on one machine does not need a broker, and a job queue that
+cannot outlive the process is the right size here: an interrupted parse is
+simply re-run, because the JSONL is regenerated from scratch every time.
+
+Each job gets its own SQLite connection. Connections are not shareable across
+threads, and the worker writes progress while the request thread reads it.
+"""
+
+from __future__ import annotations
+
+import threading
+import traceback
+from dataclasses import dataclass
+from pathlib import Path
+
+from railbird.db.load import connect, load_jsonl, load_players
+from railbird.pipeline import PARSER_VERSION, ParseProgress, parse
+from railbird.video import probe
+
+# Progress is written at most this often. Without it a 1 fps parse writes to
+# SQLite once a frame, which is pointless contention for a bar that a human
+# reads a few times a second.
+PROGRESS_EVERY = 0.4
+
+
+@dataclass
+class Paths:
+    uploads: Path
+    out: Path
+    db: Path
+
+    @classmethod
+    def under(cls, root: str | Path) -> "Paths":
+        root = Path(root)
+        return cls(uploads=root / "uploads", out=root / "out",
+                   db=root / "out" / "railbird.db")
+
+    def ensure(self) -> "Paths":
+        self.uploads.mkdir(parents=True, exist_ok=True)
+        self.out.mkdir(parents=True, exist_ok=True)
+        return self
+
+
+def register(paths: Paths, video_path: Path) -> str:
+    """Record a video as pending and return its id."""
+    info = probe(video_path)
+    conn = connect(paths.db)
+    try:
+        conn.execute(
+            """INSERT OR REPLACE INTO videos
+               (video_id, path, sha256, width, height, fps, duration_s,
+                status, progress, error, parser_version)
+               VALUES (?,?,?,?,?,?,?,'pending',0.0,NULL,?)""",
+            (info.video_id, str(video_path), info.sha256, info.width,
+             info.height, info.fps, info.duration, PARSER_VERSION),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return info.video_id
+
+
+def run(paths: Paths, video_id: str, video_path: Path, *, fps: float = 1.0,
+        workers: int | None = None, link_players: bool = True) -> None:
+    """Parse one video to completion, updating its row as it goes."""
+    conn = connect(paths.db)
+    last = [0.0]
+
+    def on_progress(p: ParseProgress) -> None:
+        import time
+        now = time.monotonic()
+        if now - last[0] < PROGRESS_EVERY:
+            return
+        last[0] = now
+        conn.execute("UPDATE videos SET progress = ? WHERE video_id = ?",
+                     (p.fraction or 0.0, video_id))
+        conn.commit()
+
+    try:
+        conn.execute(
+            "UPDATE videos SET status='running', progress=0.0, error=NULL WHERE video_id=?",
+            (video_id,))
+        conn.commit()
+        out = paths.out / f"{video_id}.jsonl"
+        result = parse(video_path, out=out, fps=fps, workers=workers,
+                       link_players=link_players, on_progress=on_progress)
+        if result.players:
+            load_players(conn, result.players)
+        load_jsonl(conn, out)
+        conn.execute(
+            "UPDATE videos SET status='done', progress=1.0 WHERE video_id=?",
+            (video_id,))
+        conn.commit()
+    except Exception:
+        # The row is the only place a failure can be seen from the browser, so
+        # it carries the real reason rather than a generic one.
+        conn.execute(
+            "UPDATE videos SET status='failed', error=? WHERE video_id=?",
+            (traceback.format_exc(limit=3), video_id))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def start(paths: Paths, video_id: str, video_path: Path, **kw) -> threading.Thread:
+    t = threading.Thread(target=run, args=(paths, video_id, video_path),
+                         kwargs=kw, daemon=True,
+                         name=f"ingest-{video_id[:8]}")
+    t.start()
+    return t
