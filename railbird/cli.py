@@ -13,9 +13,10 @@ import sys
 import time
 from pathlib import Path
 
-from .db.load import connect, load_jsonl, rebuild
+from .db.load import connect, load_jsonl, load_players, rebuild
 from .export import read_hands
 from .pipeline import ParseProgress, parse
+from .registry import observe, resolve
 from .render import render
 from .video import VideoError, probe
 
@@ -59,7 +60,7 @@ def cmd_parse(args) -> int:
     out = Path(args.out) if args.out else None
     result = parse(args.video, out=out, fps=args.fps, start=args.start,
                    duration=args.duration, on_progress=_progress(started),
-                   workers=args.workers)
+                   workers=args.workers, link_players=not args.no_link)
     sys.stderr.write("\n")
 
     counts = result.validity_counts
@@ -82,12 +83,24 @@ def cmd_parse(args) -> int:
     # silent empty list read as "nobody did anything".
     if not any(h.actions for h in result.hands):
         print("actions   none -- 1 fps cannot resolve the turn order (see video.py)")
+    if result.players:
+        multi = [p for p in result.players if len(p.table_sessions) > 1]
+        print("players   %d distinct, %d seen at more than one table"
+              % (len(result.players), len(multi)))
+        for p in multi:
+            print("            %-22s %d tables, %d hands, %.0f%% of reads agreed"
+                  % (p.name + (" [hero]" if p.is_hero else ""),
+                     len(p.table_sessions), len(p.hand_ids), 100 * p.confidence))
+    else:
+        print("players   identity resolution off")
     if out:
         print("wrote     %s" % out)
         if args.db:
             conn = connect(args.db)
             rebuild(conn)
             n = load_jsonl(conn, out)
+            if result.players:
+                load_players(conn, result.players)
             conn.close()
             print("loaded    %d hands into %s" % (n, args.db))
     return 0
@@ -106,6 +119,21 @@ def cmd_render(args) -> int:
         if i:
             print("\n" + "=" * 70 + "\n")
         print(render(h))
+    return 0
+
+
+def cmd_players(args) -> int:
+    hands = list(read_hands(args.jsonl))
+    players = resolve(observe(hands))
+    print("%-24s %6s %6s %6s  %s"
+          % ("resolved name", "tables", "hands", "agree", "variants"))
+    for p in players:
+        if args.multi_table and len(p.table_sessions) < 2:
+            continue
+        variants = ", ".join("%s(%d)" % v for v in p.variants[:4])
+        print("%-24s %6d %6d %5.0f%%  %s"
+              % (p.name + (" [hero]" if p.is_hero else ""), len(p.table_sessions),
+                 len(p.hand_ids), 100 * p.confidence, variants))
     return 0
 
 
@@ -137,6 +165,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--duration", type=float, default=None, help="seconds to read")
     p.add_argument("--workers", type=int, default=None,
                    help="parallel frame readers (default: cores-1, max 8; 1 to disable)")
+    p.add_argument("--no-link", action="store_true",
+                   help="skip opponent identity resolution (registry.py seam)")
     p.set_defaults(func=cmd_parse)
 
     p = sub.add_parser("render", help="print a hand as text")
@@ -144,6 +174,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--hand", help="hand id prefix")
     p.add_argument("--all", action="store_true", help="render every hand")
     p.set_defaults(func=cmd_render)
+
+    p = sub.add_parser("players", help="resolved identities in a JSONL artifact")
+    p.add_argument("jsonl")
+    p.add_argument("--multi-table", action="store_true",
+                   help="only those seen at more than one table")
+    p.set_defaults(func=cmd_players)
 
     p = sub.add_parser("load", help="JSONL -> SQLite (derived, rebuilt from scratch)")
     p.add_argument("jsonl")

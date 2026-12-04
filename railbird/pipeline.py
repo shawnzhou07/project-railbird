@@ -13,12 +13,13 @@ from __future__ import annotations
 import os
 from collections.abc import Callable, Iterator
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from .export import write_hands
 from .frame import FrameState, read_frame
 from .model import Hand
+from .registry import Player, link
 from .tracker import TableSession, track
 from .video import VideoInfo, iter_frames, probe
 
@@ -45,6 +46,9 @@ class ParseResult:
     sessions: list[TableSession]
     hands: list[Hand]
     frames_read: int
+    # Empty when identity resolution is switched off. Nothing else depends on
+    # it -- see the scope note in CLAUDE.md and the seam in registry.py.
+    players: list[Player] = field(default_factory=list)
 
     @property
     def validity_counts(self) -> dict[str, int]:
@@ -104,8 +108,13 @@ def read_states(path: str | Path, *, fps: float = 1.0, start: float = 0.0,
 def parse(path: str | Path, *, out: str | Path | None = None, fps: float = 1.0,
           start: float = 0.0, duration: float | None = None,
           on_progress: Progress | None = None,
-          workers: int | None = None) -> ParseResult:
-    """Parse a video into hand records, optionally writing the JSONL artifact."""
+          workers: int | None = None,
+          link_players: bool = True) -> ParseResult:
+    """Parse a video into hand records, optionally writing the JSONL artifact.
+
+    `link_players=False` disables opponent identity resolution entirely; the
+    parse is otherwise identical and every seat keeps player_id = None.
+    """
     info = probe(path)
     states = list(read_states(path, fps=fps, start=start, duration=duration,
                               info=info, on_progress=on_progress,
@@ -113,10 +122,13 @@ def parse(path: str | Path, *, out: str | Path | None = None, fps: float = 1.0,
     sessions, hands = track(states, info.video_id)
     for h in hands:
         h.parser_version = PARSER_VERSION
+    # Identity resolution runs BEFORE the artifact is written, so player_id is
+    # part of the canonical record and the database stays derivable from it.
+    players = link(hands) if link_players else []
     if out is not None:
         write_hands(out, hands)
     return ParseResult(video=info, sessions=sessions, hands=hands,
-                       frames_read=len(states))
+                       frames_read=len(states), players=players)
 
 
 PARSER_VERSION = "v1-0"

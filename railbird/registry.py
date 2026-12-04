@@ -1,0 +1,237 @@
+"""Resolve OCR'd seat names to stable player identities.
+
+[REGISTRY SEAM -- see the scope note in CLAUDE.md.]
+
+This module is OPTIONAL and nothing else depends on it. Ingest, hand
+reconstruction and hero-only review all work with it removed; what is lost is
+`Seat.player_id` and anything built on it. That isolation is deliberate:
+opponent identity tracking is the part that runs into GGPoker's rules on
+third-party data collection, so it has to be switchable off in one place.
+
+Raw OCR strings NEVER become identities directly. Observations go in, a
+resolution step runs separately and re-runnably, and only then is a player_id
+attached -- otherwise every aggregate inherits the OCR error rate permanently.
+
+What the measurements changed about the plan
+--------------------------------------------
+CLAUDE.md's rung 2 is "per-character confidence as wildcards, from Tesseract's
+TSV output". Two findings:
+
+  * TSV reports confidence per WORD, and a seat name is one word, so it cannot
+    say which character is doubtful. hOCR with hocr_char_boxes=1 does report
+    per character.
+  * It does not matter, because per-character confidence DOES NOT DISCRIMINATE
+    here. Measured against a known name over 20 frames x 4 tables: median
+    confidence 98.6 on characters that were right and 97.9 on characters that
+    were wrong, and not one wrong character scored below 70. Tesseract is
+    confidently wrong, so wildcarding low-confidence characters would wildcard
+    nothing.
+
+The errors are systematic per seat instead: the same table misreads the same
+name the same way in every frame, so per-seat modal voting (rung 1) locks the
+mistake in rather than averaging it out. The hero, whose name is known, read as
+
+    Zayveapoker_777   cayeeapoker_777   Zayveapoker_?77   fayveanoker_/77
+
+on the four tables -- right on one, consistently wrong on two.
+
+What works is voting character-wise ACROSS tables. No position is wrong on a
+majority of tables, so the vote recovers the name exactly where per-seat
+consensus cannot. That is also precisely the v1 goal of identifying opponents
+who persist across tables within a video.
+
+Clustering threshold: measured over 382 real cross-table pairs with known
+answers, the same player scored 0.750-1.000 and different players at most
+0.516. The threshold sits in that gap.
+"""
+
+from __future__ import annotations
+
+import collections
+import difflib
+import hashlib
+from dataclasses import dataclass, field
+
+from .model import Hand
+
+# Measured gap is 0.516 (highest different-player) to 0.750 (lowest same
+# player). Midpoint, so neither side is close to it.
+MERGE_THRESHOLD = 0.63
+
+
+@dataclass
+class Observation:
+    """One seat, held across one hand, with every read of its name."""
+
+    table_session_id: str
+    hand_id: str
+    seat: int
+    reads: list[str]
+    is_hero: bool = False
+
+    @property
+    def consensus(self) -> str:
+        return vote(self.reads)
+
+
+@dataclass
+class Player:
+    player_id: str
+    name: str
+    confidence: float
+    is_hero: bool = False
+    observations: list[Observation] = field(default_factory=list)
+
+    @property
+    def hand_ids(self) -> list[str]:
+        return sorted({o.hand_id for o in self.observations})
+
+    @property
+    def table_sessions(self) -> list[str]:
+        return sorted({o.table_session_id for o in self.observations})
+
+    @property
+    def variants(self) -> list[tuple[str, int]]:
+        c = collections.Counter(r for o in self.observations for r in o.reads)
+        return c.most_common()
+
+
+def similarity(a: str, b: str) -> float:
+    return difflib.SequenceMatcher(None, a.casefold(), b.casefold()).ratio()
+
+
+def vote(reads: list[str]) -> str:
+    """Character-wise majority vote over several reads of one name.
+
+    The most common read is the spine; every other read is aligned to it and
+    votes position by position. Alignment matters because the reads differ in
+    length ("fayveap." against "Zayveapoker_777"), and a plain positional vote
+    would compare unrelated characters.
+
+    Insertions relative to the spine are dropped: there is nowhere to put them,
+    and the spine being the modal read makes them rare.
+    """
+    reads = [r for r in reads if r]
+    if not reads:
+        return ""
+    spine = collections.Counter(reads).most_common(1)[0][0]
+    votes: list[collections.Counter] = [collections.Counter() for _ in spine]
+    for read in reads:
+        matcher = difflib.SequenceMatcher(None, spine, read)
+        for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+            if tag == "equal":
+                for k in range(i2 - i1):
+                    votes[i1 + k][spine[i1 + k]] += 1
+            elif tag == "replace":
+                for k in range(min(i2 - i1, j2 - j1)):
+                    votes[i1 + k][read[j1 + k]] += 1
+            # 'delete' -> this read is missing the spine's character: no vote.
+            # 'insert' -> extra character with no spine position: dropped.
+    out = []
+    for counter in votes:
+        if counter:
+            out.append(counter.most_common(1)[0][0])
+    return "".join(out).strip()
+
+
+def agreement(reads: list[str], name: str) -> float:
+    """Fraction of reads that match the resolved name exactly."""
+    reads = [r for r in reads if r]
+    if not reads:
+        return 0.0
+    return sum(1 for r in reads if r == name) / len(reads)
+
+
+def observe(hands: list[Hand]) -> list[Observation]:
+    """Pull one observation per seat per hand out of the hand records."""
+    out = []
+    for hand in hands:
+        for seat in hand.seats:
+            if not seat.name_raw:
+                continue
+            out.append(Observation(
+                table_session_id=hand.table_session_id,
+                hand_id=hand.hand_id,
+                seat=seat.seat,
+                reads=[seat.name_raw],
+                is_hero=seat.is_hero,
+            ))
+    return out
+
+
+def _player_id(name: str, key: str) -> str:
+    return hashlib.sha1(f"{name}\x1f{key}".encode()).hexdigest()[:16]
+
+
+def resolve(observations: list[Observation], *,
+            threshold: float = MERGE_THRESHOLD) -> list[Player]:
+    """Cluster observations into players.
+
+    Two constraints keep this honest:
+
+      * Two seats occupied at the SAME table session are different people, so
+        they are never merged however alike their names read.
+      * Every hero observation is the same person by construction -- the client
+        only ever shows one hero -- so they are merged outright rather than
+        left to name matching, which is exactly where the OCR is worst.
+    """
+    groups: list[list[Observation]] = []
+    hero_group: list[Observation] = []
+
+    for obs in observations:
+        if obs.is_hero:
+            hero_group.append(obs)
+            continue
+        best, best_score = None, threshold
+        for group in groups:
+            if any(g.table_session_id == obs.table_session_id
+                   and g.seat != obs.seat for g in group):
+                continue        # someone else at that table at that time
+            score = max(similarity(obs.consensus, g.consensus) for g in group)
+            if score >= best_score:
+                best, best_score = group, score
+        if best is None:
+            groups.append([obs])
+        else:
+            best.append(obs)
+
+    if hero_group:
+        groups.insert(0, hero_group)
+
+    players = []
+    for group in groups:
+        reads = [r for o in group for r in o.reads]
+        name = vote(reads)
+        key = min(o.table_session_id for o in group) + f"#{min(o.seat for o in group)}"
+        players.append(Player(
+            player_id=_player_id(name, key),
+            name=name,
+            confidence=agreement(reads, name),
+            is_hero=any(o.is_hero for o in group),
+            observations=group,
+        ))
+    players.sort(key=lambda p: (not p.is_hero, -len(p.hand_ids), p.name))
+    return players
+
+
+def apply(hands: list[Hand], players: list[Player]) -> int:
+    """Write resolved player_ids onto the hand records. Returns seats filled."""
+    index = {}
+    for p in players:
+        for o in p.observations:
+            index[(o.hand_id, o.seat)] = p
+    filled = 0
+    for hand in hands:
+        for seat in hand.seats:
+            p = index.get((hand.hand_id, seat.seat))
+            if p is not None:
+                seat.player_id = p.player_id
+                filled += 1
+    return filled
+
+
+def link(hands: list[Hand], *, threshold: float = MERGE_THRESHOLD) -> list[Player]:
+    """observe -> resolve -> apply, the whole seam in one call."""
+    players = resolve(observe(hands), threshold=threshold)
+    apply(hands, players)
+    return players

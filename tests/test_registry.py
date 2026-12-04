@@ -1,0 +1,131 @@
+"""Identity resolution: character voting, clustering, and the optional seam.
+
+The strings here are real reads taken from the corpus, not invented noise.
+"""
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from railbird.model import Hand, Seat, TableId
+from railbird.registry import (MERGE_THRESHOLD, Observation, apply, link,
+                               observe, resolve, similarity, vote)
+
+TABLE = TableId("NLHA", "Purple", "08", 0.25, 0.50, 0.10, bracket_n=9)
+
+# How the hero's name actually read on each of the four tables.
+HERO_READS = ["Zayveapoker_777", "cayeeapoker_777",
+              "Zayveapoker_?77", "fayveanoker_/77"]
+
+
+def _hand(hid, session, seats):
+    return Hand(hand_id=hid, video_id="vid", table_session_id=session,
+                table=TABLE, frame_start=0, frame_end=9, seats=seats)
+
+
+def test_character_vote():
+    """Per-seat modal voting cannot fix a systematic misread; voting
+    character-wise across tables can, because no position is wrong on a
+    majority of them."""
+    assert vote(HERO_READS) == "Zayveapoker_777"
+    # Modal voting on the same input returns a wrong answer whenever the
+    # correct string is not itself the most common one.
+    assert vote(["cayeeapoker_777", "cayeeapoker_777", "Zayveapoker_777"]) \
+        == "cayeeapoker_777"
+    # Alignment matters: a short truncated read must not shift every position.
+    assert vote(["fayveap.", "Zayveapoker_777", "Zayveapoker_777"]) \
+        == "Zayveapoker_777"
+    assert vote(["Fish_Slayer88", "Fish_S1ayer88", "Fish_Slayer88"]) \
+        == "Fish_Slayer88"
+    assert vote([]) == "" and vote(["", ""]) == ""
+    print("character voting         ok (alignment, systematic misreads)")
+
+
+def test_threshold_separates():
+    """Measured over 382 real cross-table pairs: same player 0.750-1.000,
+    different players at most 0.516."""
+    same = [("Zayveapoker_777", "fayveanoker_/ 77"),
+            ("Zayveapoker_777", "‘Layveapoker_777"),
+            ("G Stepanyan", "G Stepanyan")]
+    diff = [("‘Layveapoker_777", "LuckyJoker_2475"),
+            ("nightOpia", "Nicholas0612"),
+            ("Jay321", "Lady1103")]
+    for a, b in same:
+        assert similarity(a, b) >= MERGE_THRESHOLD, (a, b, similarity(a, b))
+    for a, b in diff:
+        assert similarity(a, b) < MERGE_THRESHOLD, (a, b, similarity(a, b))
+    print("merge threshold          ok (same >= %.2f > different)" % MERGE_THRESHOLD)
+
+
+def test_same_table_never_merges():
+    """Two seats occupied at one table at one time are different people,
+    however alike the OCR makes them look."""
+    obs = [
+        Observation("sess-A", "h1", 1, ["Fish_Slayer88"]),
+        Observation("sess-A", "h1", 4, ["Fish_Slayer88"]),   # same table!
+    ]
+    players = resolve(obs)
+    assert len(players) == 2, [p.name for p in players]
+
+    # Across different tables, the identical name is one person.
+    obs2 = [
+        Observation("sess-A", "h1", 1, ["Fish_Slayer88"]),
+        Observation("sess-B", "h9", 4, ["Fish_Slayer88"]),
+    ]
+    assert len(resolve(obs2)) == 1
+    print("same-table constraint    ok (never merged, cross-table merged)")
+
+
+def test_hero_merges_without_name_matching():
+    """The client shows one hero, so hero observations are the same person by
+    construction -- which matters because the hero's name is where the OCR is
+    worst (30% agreement on the real corpus)."""
+    obs = [Observation(f"sess-{i}", f"h{i}", 0, [r], is_hero=True)
+           for i, r in enumerate(HERO_READS)]
+    players = resolve(obs)
+    assert len(players) == 1, [p.name for p in players]
+    assert players[0].is_hero and players[0].name == "Zayveapoker_777"
+    assert len(players[0].table_sessions) == 4
+    print("hero identity            ok (merged by construction, name recovered)")
+
+
+def test_seam_is_optional():
+    """Nothing outside registry.py depends on it: skip it and every record is
+    unchanged except player_id."""
+    hands = [
+        _hand("h1", "sess-A", [Seat(seat=0, name_raw="Zayveapoker_777", is_hero=True),
+                               Seat(seat=3, name_raw="G Stepanyan")]),
+        _hand("h2", "sess-B", [Seat(seat=0, name_raw="fayveanoker_/77", is_hero=True),
+                               Seat(seat=5, name_raw="G Stepanyan")]),
+    ]
+    assert all(s.player_id is None for h in hands for s in h.seats)
+
+    players = link(hands)
+    assert {p.name for p in players} == {"Zayveapoker_777", "G Stepanyan"}
+    ids = {(h.hand_id, s.seat): s.player_id for h in hands for s in h.seats}
+    assert ids[("h1", 0)] == ids[("h2", 0)], "hero is one player"
+    assert ids[("h1", 3)] == ids[("h2", 5)], "same opponent, different seats"
+    assert ids[("h1", 0)] != ids[("h1", 3)]
+
+    # Deterministic: re-resolving the same records gives the same ids.
+    again = resolve(observe(hands))
+    assert sorted(p.player_id for p in again) == sorted(p.player_id for p in players)
+
+    # A seat that never read is left alone rather than guessed at.
+    blank = [_hand("h3", "sess-C", [Seat(seat=2, name_raw=None)])]
+    assert link(blank) == [] and blank[0].seats[0].player_id is None
+    print("registry seam            ok (optional, deterministic, no guessing)")
+
+
+def main():
+    test_character_vote()
+    test_threshold_separates()
+    test_same_table_never_merges()
+    test_hero_merges_without_name_matching()
+    test_seam_is_optional()
+    print("\nall registry checks passed")
+
+
+if __name__ == "__main__":
+    main()

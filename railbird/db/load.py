@@ -53,6 +53,37 @@ def load_jsonl(conn: sqlite3.Connection, path: str | Path, video_id: str | None 
     return n
 
 
+def load_players(conn: sqlite3.Connection, players) -> int:
+    """Write auto-resolved identities.
+
+    Only ever writes `source = 'consensus'` rows. A manual alias or a verdict
+    in identity_decisions is user data and is never overwritten here -- it
+    survives every rebuild, or a re-parse would re-ask questions the user has
+    already answered.
+    """
+    conn.execute("DELETE FROM player_aliases WHERE source = 'consensus'")
+    n = 0
+    for p in players:
+        conn.execute(
+            "INSERT OR REPLACE INTO players (player_id, display_name) VALUES (?, ?)",
+            (p.player_id, p.name),
+        )
+        for name, _count in p.variants:
+            taken = conn.execute(
+                "SELECT source FROM player_aliases WHERE name = ?", (name,)
+            ).fetchone()
+            if taken and taken["source"] != "consensus":
+                continue        # a person decided this one; leave it alone
+            conn.execute(
+                """INSERT OR REPLACE INTO player_aliases
+                   (name, player_id, source, confidence) VALUES (?,?,'consensus',?)""",
+                (name, p.player_id, p.confidence),
+            )
+        n += 1
+    conn.commit()
+    return n
+
+
 def _load_hand(conn, hand: Hand, seen_videos: set[str], seen_sessions: set[str]) -> None:
     if hand.video_id not in seen_videos:
         conn.execute(
