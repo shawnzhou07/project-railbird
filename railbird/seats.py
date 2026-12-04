@@ -168,14 +168,37 @@ class SeatRead:
 
 
 def _ocr(image: np.ndarray, psm: str = "7") -> str:
+    return ocr_batch([image], psm)[0]
+
+
+def ocr_batch(images: list[np.ndarray], psm: str = "7") -> list[str]:
+    """OCR several crops in ONE tesseract call.
+
+    Spawning tesseract per crop dominated the parse: a frame costs ~160 process
+    spawns at about 50ms each, which is 83% of its runtime. Tesseract takes a
+    file of image paths and separates each result with a form feed, so the same
+    crops cost one spawn. Measured on 20 crops: 1.08s -> 0.09s, 12x, with
+    byte-identical output.
+    """
+    if not images:
+        return []
     with tempfile.TemporaryDirectory() as tmp:
-        path = Path(tmp) / "crop.png"
-        cv2.imwrite(str(path), image)
+        d = Path(tmp)
+        paths = []
+        for i, image in enumerate(images):
+            path = d / f"c{i:04d}.png"
+            cv2.imwrite(str(path), image)
+            paths.append(str(path))
+        listing = d / "list.txt"
+        listing.write_text("\n".join(paths), encoding="utf-8")
         proc = subprocess.run(
-            ["tesseract", str(path), "stdout", "--psm", psm],
+            ["tesseract", str(listing), "stdout", "--psm", psm],
             capture_output=True, text=True, check=False,
         )
-    return " ".join(proc.stdout.split())
+    pages = proc.stdout.split("\f")
+    out = [" ".join(page.split()) for page in pages[:len(images)]]
+    out += [""] * (len(images) - len(out))
+    return out
 
 
 def _prep(crop: np.ndarray, up: int = 4) -> np.ndarray:
@@ -300,8 +323,13 @@ def parse_action(text: str) -> str | None:
     return None
 
 
-def _read_badge(win: np.ndarray, cx: float, by: int, bh: int) -> tuple[str | None, str]:
-    """Read the action badge above a seat's stack line, if one is painted."""
+def _badge_crop(win: np.ndarray, cx: float, by: int, bh: int) -> np.ndarray | None:
+    """The action-badge region above a seat, or None if no badge is painted.
+
+    Gates on badge SHAPE, not on how much badge-coloured pixel is in the band:
+    a fraction test passes on 87% of seat-reads because a country flag and a
+    round avatar ring share the band and the colours.
+    """
     wh, ww = win.shape[:2]
     y0 = max(0, int(by - BADGE_TOP * bh))
     y1 = max(y0 + 1, int(by - BADGE_BOTTOM * bh))
@@ -309,7 +337,7 @@ def _read_badge(win: np.ndarray, cx: float, by: int, bh: int) -> tuple[str | Non
     x1 = min(ww, int(cx + BADGE_HALF_W * ww))
     crop = win[y0:y1, x0:x1]
     if crop.size == 0:
-        return None, ""
+        return None
     hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
     mask = _mask_any(hsv, BADGE_RED) | _mask_any(hsv, BADGE_AMBER)
     n, _, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
@@ -319,11 +347,19 @@ def _read_badge(win: np.ndarray, cx: float, by: int, bh: int) -> tuple[str | Non
         and stats[i, cv2.CC_STAT_WIDTH] / max(stats[i, cv2.CC_STAT_HEIGHT], 1) >= BADGE_MIN_ASPECT
         for i in range(1, n)
     ):
+        return None
+    return _prep(crop)
+
+
+def _read_badge(win: np.ndarray, cx: float, by: int, bh: int) -> tuple[str | None, str]:
+    """Read the action badge above a seat's stack line, if one is painted."""
+    crop = _badge_crop(win, cx, by, bh)
+    if crop is None:
         return None, ""
     # psm 8 (one word), not 7: the band also holds the seat-number badge and the
     # country flag, and psm 7 returns nothing at all on that mix, while psm 8
     # picks the badge out ("f29[ Fold am" -> fold).
-    text = _ocr(_prep(crop), psm="8")
+    text = _ocr(crop, psm="8")
     return parse_action(text), text
 
 
@@ -389,23 +425,35 @@ def classify_layout(anchors) -> tuple[int, str]:
 
 
 def read_seats(frame: np.ndarray, window: TableWindow) -> list[SeatRead]:
-    """Read every occupied seat in one window. Returns only validated seats."""
+    """Read every occupied seat in one window. Returns only validated seats.
+
+    Done in phases so that each OCR pass is a single tesseract call rather than
+    one per crop: candidate stack lines, then names, then action badges. Same
+    results, ~12x less process overhead -- see ocr_batch.
+    """
     if window.bbox is None:
         return []
     wx, wy, ww, wh = window.bbox
     win = frame[wy : wy + wh, wx : wx + ww]
-    seats: list[SeatRead] = []
 
+    # Phase 1 -- which cyan lines are really stack lines.
+    boxes, crops = [], []
     for bx, by, bw, bh in stack_candidates(win):
         pad = max(2, int(0.1 * bh))
         sc = win[max(0, by - pad) : by + bh + pad, max(0, bx - pad) : bx + bw + pad]
         if sc.size == 0:
             continue
-        stack_text = _ocr(_prep(sc))
-        if not looks_like_stack(stack_text):
-            continue   # not a stack line: card back, chip label, UI furniture
-        stack = parse_stack(stack_text)   # may be None: seat kept, value not guessed
+        boxes.append((bx, by, bw, bh))
+        crops.append(_prep(sc))
 
+    accepted = []
+    for box, stack_text in zip(boxes, ocr_batch(crops, "7")):
+        if looks_like_stack(stack_text):
+            accepted.append((box, stack_text))
+
+    # Phase 2 -- hero detection (pixels only) and the name crops.
+    pending, name_crops = [], []
+    for (bx, by, bw, bh), stack_text in accepted:
         cx = bx + bw / 2
         ny0 = max(0, int(by - NAME_TOP * bh))
         ny1 = max(ny0 + 1, int(by - NAME_BOTTOM * bh))
@@ -419,28 +467,46 @@ def read_seats(frame: np.ndarray, window: TableWindow) -> list[SeatRead]:
             orange = cv2.inRange(hsv, np.array(HERO_LO, np.uint8), np.array(HERO_HI, np.uint8))
             is_hero = bool(orange.mean() / 255.0 >= HERO_MIN_FRAC)
 
-        name_text = ""
+        crop = None
         if nc.size:
             ink = _name_ink(nc, bh, is_hero)
             if ink is not None and ink.size:
-                big = cv2.resize(255 - ink, None, fx=4, fy=4, interpolation=cv2.INTER_CUBIC)
-                name_text = _ocr(big)
-        name = name_text.strip() or None
+                crop = cv2.resize(255 - ink, None, fx=4, fy=4,
+                                  interpolation=cv2.INTER_CUBIC)
+        pending.append(((bx, by, bw, bh), stack_text, is_hero,
+                        (nx0, ny0, nx1 - nx0, ny1 - ny0), len(name_crops) if crop is not None else None))
+        if crop is not None:
+            name_crops.append(crop)
 
-        action, action_text = _read_badge(win, cx, by, bh)
+    names = ocr_batch(name_crops, "7")
 
+    # Phase 3 -- action badges, only for seats where one is actually painted.
+    badge_crops, badge_at = [], {}
+    for i, (box, _, _, _, _) in enumerate(pending):
+        bx, by, bw, bh = box
+        crop = _badge_crop(win, bx + bw / 2, by, bh)
+        if crop is not None:
+            badge_at[i] = len(badge_crops)
+            badge_crops.append(crop)
+    badges = ocr_batch(badge_crops, "8")
+
+    seats: list[SeatRead] = []
+    for i, (box, stack_text, is_hero, nbox, name_i) in enumerate(pending):
+        bx, by, bw, bh = box
+        name_text = names[name_i] if name_i is not None else ""
+        action_text = badges[badge_at[i]] if i in badge_at else ""
         seats.append(
             SeatRead(
-                anchor=(round(cx / ww, 4), round((by + bh / 2) / wh, 4)),
-                stack=stack,
+                anchor=(round((bx + bw / 2) / ww, 4), round((by + bh / 2) / wh, 4)),
+                stack=parse_stack(stack_text),  # may be None: seat kept, value not guessed
                 stack_text=stack_text,
-                name=name,
+                name=name_text.strip() or None,
                 name_text=name_text,
                 is_hero=is_hero,
-                action=action,
+                action=parse_action(action_text) if action_text else None,
                 action_text=action_text,
                 stack_box=(wx + bx, wy + by, bw, bh),
-                name_box=(wx + nx0, wy + ny0, nx1 - nx0, ny1 - ny0),
+                name_box=(wx + nbox[0], wy + nbox[1], nbox[2], nbox[3]),
             )
         )
     return sorted(seats, key=lambda s: (s.anchor[1], s.anchor[0]))

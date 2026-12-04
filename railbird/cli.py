@@ -1,0 +1,168 @@
+"""railbird command line.
+
+    railbird parse videos/clip.mov --out out/clip.jsonl
+    railbird render out/clip.jsonl --hand <id>
+    railbird load   out/clip.jsonl --db out/railbird.db
+    railbird probe  videos/clip.mov
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+import time
+from pathlib import Path
+
+from .db.load import connect, load_jsonl, rebuild
+from .export import read_hands
+from .pipeline import ParseProgress, parse
+from .render import render
+from .video import VideoError, probe
+
+
+def _progress(start: float):
+    last = [0.0]
+
+    def report(p: ParseProgress) -> None:
+        now = time.monotonic()
+        if now - last[0] < 0.5 and p.frames_done != p.frames_total:
+            return
+        last[0] = now
+        frac = p.fraction
+        bar = ""
+        if frac is not None:
+            filled = int(frac * 24)
+            bar = " [%s%s] %3.0f%%" % ("#" * filled, "." * (24 - filled), frac * 100)
+        sys.stderr.write(
+            "\r  %d frames  t=%s%s  %d tables  %.0fs elapsed   "
+            % (p.frames_done, _hms(p.t_ms), bar, p.tables_seen, now - start))
+        sys.stderr.flush()
+
+    return report
+
+
+def _hms(ms: int) -> str:
+    s = ms // 1000
+    return "%d:%02d:%02d" % (s // 3600, (s // 60) % 60, s % 60)
+
+
+def cmd_probe(args) -> int:
+    info = probe(args.video)
+    print("%s\n  %dx%d  %.3f fps  %.1fs  sha256 %s\n  video_id %s"
+          % (info.path, info.width, info.height, info.fps, info.duration,
+             info.sha256, info.video_id))
+    return 0
+
+
+def cmd_parse(args) -> int:
+    started = time.monotonic()
+    out = Path(args.out) if args.out else None
+    result = parse(args.video, out=out, fps=args.fps, start=args.start,
+                   duration=args.duration, on_progress=_progress(started),
+                   workers=args.workers)
+    sys.stderr.write("\n")
+
+    counts = result.validity_counts
+    total = len(result.hands)
+    print("video     %s  (%dx%d, %.1fs)" % (result.video.video_id,
+          result.video.width, result.video.height, result.video.duration))
+    print("frames    %d read at %g fps" % (result.frames_read, args.fps))
+    print("tables    %d session(s)" % len(result.sessions))
+    for s in result.sessions:
+        print("            %s %s  frames %d-%d  %d hands"
+              % (s.table.pool, s.table.table_no, s.frame_start, s.frame_end,
+                 sum(1 for h in result.hands if h.table_session_id == s.table_session_id)))
+    ok = counts.get("ok", 0)
+    print("hands     %d  (%d ok, %d partial, %d invalid)"
+          % (total, ok, counts.get("partial", 0), counts.get("invalid", 0)))
+    if total:
+        print("          %.0f%% complete, %.0f%% flagged"
+              % (100 * ok / total, 100 * (total - ok) / total))
+    # Actions are not reconstructable at these rates; say so rather than let a
+    # silent empty list read as "nobody did anything".
+    if not any(h.actions for h in result.hands):
+        print("actions   none -- 1 fps cannot resolve the turn order (see video.py)")
+    if out:
+        print("wrote     %s" % out)
+        if args.db:
+            conn = connect(args.db)
+            rebuild(conn)
+            n = load_jsonl(conn, out)
+            conn.close()
+            print("loaded    %d hands into %s" % (n, args.db))
+    return 0
+
+
+def cmd_render(args) -> int:
+    hands = list(read_hands(args.jsonl))
+    if args.hand:
+        hands = [h for h in hands if h.hand_id.startswith(args.hand)]
+        if not hands:
+            print("no hand matching %r" % args.hand, file=sys.stderr)
+            return 1
+    elif not args.all:
+        hands = hands[:1]
+    for i, h in enumerate(hands):
+        if i:
+            print("\n" + "=" * 70 + "\n")
+        print(render(h))
+    return 0
+
+
+def cmd_load(args) -> int:
+    conn = connect(args.db)
+    rebuild(conn)
+    n = load_jsonl(conn, args.jsonl)
+    conn.close()
+    print("loaded %d hands into %s" % (n, args.db))
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(prog="railbird", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p = sub.add_parser("probe", help="resolution, fps, duration, hash")
+    p.add_argument("video")
+    p.set_defaults(func=cmd_probe)
+
+    p = sub.add_parser("parse", help="video -> hand records")
+    p.add_argument("video")
+    p.add_argument("--out", help="JSONL artifact to write")
+    p.add_argument("--db", help="also rebuild this SQLite database from the JSONL")
+    p.add_argument("--fps", type=float, default=1.0,
+                   help="sampling rate (default 1; see video.py on why actions need more)")
+    p.add_argument("--start", type=float, default=0.0, help="seconds into the video")
+    p.add_argument("--duration", type=float, default=None, help="seconds to read")
+    p.add_argument("--workers", type=int, default=None,
+                   help="parallel frame readers (default: cores-1, max 8; 1 to disable)")
+    p.set_defaults(func=cmd_parse)
+
+    p = sub.add_parser("render", help="print a hand as text")
+    p.add_argument("jsonl")
+    p.add_argument("--hand", help="hand id prefix")
+    p.add_argument("--all", action="store_true", help="render every hand")
+    p.set_defaults(func=cmd_render)
+
+    p = sub.add_parser("load", help="JSONL -> SQLite (derived, rebuilt from scratch)")
+    p.add_argument("jsonl")
+    p.add_argument("--db", default="out/railbird.db")
+    p.set_defaults(func=cmd_load)
+    return ap
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        return args.func(args)
+    except VideoError as e:
+        print("error: %s" % e, file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        print("\ninterrupted", file=sys.stderr)
+        return 130
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

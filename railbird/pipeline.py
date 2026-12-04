@@ -1,0 +1,122 @@
+"""Video in, hand records out. The Python API behind the CLI and the web app.
+
+This is the only place that knows the whole order of operations, so the CLI,
+the web worker and a notebook all get the same parse.
+
+Progress is reported through a callback rather than printed, because the web
+app needs it on the `videos` row and the CLI needs it on a terminal, and
+neither should be baked in here.
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Callable, Iterator
+from concurrent.futures import ProcessPoolExecutor
+from dataclasses import dataclass
+from pathlib import Path
+
+from .export import write_hands
+from .frame import FrameState, read_frame
+from .model import Hand
+from .tracker import TableSession, track
+from .video import VideoInfo, iter_frames, probe
+
+Progress = Callable[["ParseProgress"], None]
+
+
+@dataclass
+class ParseProgress:
+    frames_done: int
+    frames_total: int | None
+    t_ms: int
+    tables_seen: int
+
+    @property
+    def fraction(self) -> float | None:
+        if not self.frames_total:
+            return None
+        return min(1.0, self.frames_done / self.frames_total)
+
+
+@dataclass
+class ParseResult:
+    video: VideoInfo
+    sessions: list[TableSession]
+    hands: list[Hand]
+    frames_read: int
+
+    @property
+    def validity_counts(self) -> dict[str, int]:
+        out: dict[str, int] = {}
+        for h in self.hands:
+            out[h.validity] = out.get(h.validity, 0) + 1
+        return out
+
+
+def _read_one(job):
+    """Worker body. Must be module level so it can be pickled to a subprocess."""
+    index, t_ms, shape, buf = job
+    import numpy as _np
+    state = read_frame(_np.frombuffer(buf, _np.uint8).reshape(shape), index)
+    state.t_ms = t_ms
+    return state
+
+
+def read_states(path: str | Path, *, fps: float = 1.0, start: float = 0.0,
+                duration: float | None = None, info: VideoInfo | None = None,
+                on_progress: Progress | None = None,
+                workers: int | None = None) -> Iterator[FrameState]:
+    """Sample a video and read every frame, in video order.
+
+    Frames are independent, and reading one is dominated by OCR, so they are
+    farmed out to a process pool. Frames are fed in lazily and only `workers`
+    of them are in flight at once, so memory stays flat on a long recording
+    rather than growing with its length.
+    """
+    info = info or probe(path)
+    span = duration if duration is not None else max(0.0, info.duration - start)
+    total = int(span * fps) if span else None
+    frames = iter_frames(path, fps=fps, start=start, duration=duration, info=info)
+
+    if workers is None:
+        workers = max(1, min(8, (os.cpu_count() or 2) - 1))
+    if workers == 1:
+        for index, t_ms, frame in frames:
+            state = read_frame(frame, index)
+            state.t_ms = t_ms
+            if on_progress:
+                on_progress(ParseProgress(index + 1, total, t_ms, len(state.tables)))
+            yield state
+        return
+
+    jobs = ((i, t, f.shape, f.tobytes()) for i, t, f in frames)
+    done = 0
+    with ProcessPoolExecutor(max_workers=workers) as pool:
+        for state in pool.map(_read_one, jobs, chunksize=1):
+            done += 1
+            if on_progress:
+                on_progress(ParseProgress(done, total, state.t_ms or 0,
+                                          len(state.tables)))
+            yield state
+
+
+def parse(path: str | Path, *, out: str | Path | None = None, fps: float = 1.0,
+          start: float = 0.0, duration: float | None = None,
+          on_progress: Progress | None = None,
+          workers: int | None = None) -> ParseResult:
+    """Parse a video into hand records, optionally writing the JSONL artifact."""
+    info = probe(path)
+    states = list(read_states(path, fps=fps, start=start, duration=duration,
+                              info=info, on_progress=on_progress,
+                              workers=workers))
+    sessions, hands = track(states, info.video_id)
+    for h in hands:
+        h.parser_version = PARSER_VERSION
+    if out is not None:
+        write_hands(out, hands)
+    return ParseResult(video=info, sessions=sessions, hands=hands,
+                       frames_read=len(states))
+
+
+PARSER_VERSION = "v1-0"

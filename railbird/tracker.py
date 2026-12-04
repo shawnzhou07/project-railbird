@@ -47,6 +47,14 @@ MERGE_FRAMES = 2
 # while the nearest false candidate sat at 1.9x. The multiplier goes between.
 POT_RESET_FACTOR = 1.5
 
+# Hole cards must persist to be believed. During the flop deal the cards are
+# still in flight, so two of them sit close together and can group as a pair
+# whose centroid falls near a seat -- measured on Purple 01, the flop's 6d and
+# 3c were attributed to seat 3 for exactly one frame out of thirty-one. A real
+# exposure lasts: 3 frames at a fast showdown, 17-19 at a slow one, 6-14 for
+# the hero's own cards. Two agreeing frames separates them.
+MIN_CARD_FRAMES = 2
+
 # A button that moves and moves back one frame later did not move. Dealer
 # detection is 95-98% and its measured failure mode is exactly this: a
 # single-frame excursion to a neighbouring seat (Purple 01 read 2,3,4,3,3;
@@ -276,7 +284,13 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
         # The earliest readable stack in the hand: the starting stack is the
         # one worth recording, since everything after it is mid-action.
         stack = next((r.stack for r in reads if r.stack is not None), None)
-        cards, _ = _modal([tuple(r.hole_cards) for r in reads if r.hole_cards])
+        seen = collections.Counter(
+            tuple(r.hole_cards) for r in reads if r.hole_cards)
+        cards = None
+        if seen:
+            top, n = seen.most_common(1)[0]
+            if n >= MIN_CARD_FRAMES:
+                cards = top
         seats.append(Seat(
             seat=idx,
             name_raw=name,

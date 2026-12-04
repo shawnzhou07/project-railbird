@@ -118,6 +118,9 @@ class FrameState:
     width: int
     height: int
     tables: list[TableState] = field(default_factory=list)
+    # Position in the SOURCE video. A sampled index means nothing once the
+    # sampling rate changes between parses; milliseconds survive that.
+    t_ms: int | None = None
 
     @classmethod
     def from_dict(cls, d: dict) -> "FrameState":
