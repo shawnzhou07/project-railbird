@@ -56,7 +56,15 @@ CORNER_W, CORNER_H = 22, 32
 # glyph, so it is clipped and matches nothing. The corner is never covered.
 CORNER_MIN_H, CORNER_MAX_H = 0.021, 0.035
 CORNER_MIN_W, CORNER_MAX_W = 0.007, 0.023
-CORNER_FILL_MIN = 0.30
+# Ink / bbox area, a cheap pre-filter before the template match, which is the
+# real validator -- a blob is only a rank once a template confirms it. At 0.30
+# the filter sat ABOVE the natural fill of the two sparse ranks: measured over
+# 1423 corner reads, '7' runs at a median 0.318 and 'J' at 0.343 against every
+# other rank's minimum of 0.336, so their bottom tail was clipped. Of the 14
+# pip-paired blobs that 0.30 rejected, 13 matched a rank -- 10 'J' and 3 '7' --
+# and the one that did not matched no template either, which is the filter the
+# gate was standing in for.
+CORNER_FILL_MIN = 0.24
 PIP_MAX_DX = 0.012             # fraction of window width
 PIP_MAX_GAP = 0.020            # fraction of window height
 # A suit pip is not a rank glyph and must not be held to a rank's shape. It was
@@ -79,6 +87,28 @@ WHITE_LO, WHITE_HI = (0, 0, 170), (180, 60, 255)
 TEN_MAX_GAP = 0.40             # multiples of glyph width
 TEN_MAX_DY = 0.35              # multiples of glyph height
 
+# A real card carries its rank TWICE: small in the top-left corner, over the
+# suit pip, and large on the face. The corner is pip-checked and so is hard to
+# fake; the big glyph is not checked at all, and white text on any dark panel
+# reads as a spade, because a spade is identified by the ABSENCE of colour.
+# That is how a tournament leaderboard's countdown got in: '06:5:57' over the
+# felt produced board cards 'Ts', '9s', '8s'... counting down with the clock.
+# Measured over 1458 card reads, every single coloured card -- 706 of 706 --
+# has its corner partner detected up and to the left of the big glyph. Only
+# spades lacked one, 20 times, and all 20 were the clock; a 21st was a seat
+# badge over two face-down cards. So require the pair.
+PARTNER_MAX_DX = 0.075         # fraction of window width
+PARTNER_MAX_DY = 0.14          # fraction of window height, corner above face
+
+# A card found by its corner must report the same POSITION as one found by its
+# big glyph, or downstream distance tests compare two different things: the
+# corner sits at the card's top-left, the big glyph near its middle. Mixing
+# them sent a board card whose face was covered -- so only its corner read --
+# 0.18 from a seat anchor, inside the hole-card radius, and it was recorded as
+# an opponent's hole card. Measured over 414 cards where both were detected,
+# the offset is tight: dx +0.0319 (sd 0.0038), dy +0.0720 (sd 0.0035).
+CORNER_TO_FACE = (0.0319, 0.0720)
+
 # --- Suit colour ------------------------------------------------------------
 SUIT_RANGES = {
     "d": (((95, 120, 60), (115, 255, 255)),),
@@ -89,6 +119,14 @@ SPADE_S_MAX, SPADE_V_MAX = 60, 70
 SUIT_MIN_PIXELS = 0.04         # fraction of the sampled ring
 
 MATCH_ACCEPT = 0.22            # mean abs difference; above this the rank is None
+# GG FANS the hero's two hole cards: the left one is upright and the right one
+# is rotated clockwise, measured at +8 to +10 degrees on three hands. An
+# upright template then misses it outright -- the A of a fanned Ad scored 0.322
+# as a '4', and 0.078 as an 'A' once straightened. Rotation is tried ONLY after
+# an upright match has already failed, so a rank that reads today cannot change
+# tomorrow; the search can add a card, never alter one.
+ROT_MAX_DEG = 14
+ROT_STEP = 2
 ROW_BAND = 0.06                # cards within this fraction of height are one row
 
 
@@ -112,6 +150,28 @@ def templates(corner: bool = False) -> dict[str, np.ndarray]:
     return {k: data[k].astype(np.float32) for k in data.files}
 
 
+def _rotate(glyph: np.ndarray, deg: float) -> np.ndarray | None:
+    """Rotate a glyph about its centre and re-crop to its ink."""
+    pad = int(max(glyph.shape) * 0.5)
+    p = cv2.copyMakeBorder(glyph, pad, pad, pad, pad, cv2.BORDER_CONSTANT, value=0)
+    m = cv2.getRotationMatrix2D((p.shape[1] / 2, p.shape[0] / 2), deg, 1.0)
+    r = cv2.warpAffine(p, m, (p.shape[1], p.shape[0]), flags=cv2.INTER_LINEAR)
+    ys, xs = np.nonzero(r > 127)
+    if not len(ys):
+        return None
+    return r[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
+
+
+def _score(glyph: np.ndarray, size, corner: bool):
+    g = cv2.resize(glyph, size, interpolation=cv2.INTER_AREA)
+    g = (g > 127).astype(np.float32)
+    # A key may be '<rank>#h': the same rank harvested at hero-card scale,
+    # which GG draws larger than the board. Both are scored, the rank is the
+    # key's prefix.
+    return sorted((float(np.abs(t - g).mean()), k.split("#")[0])
+                  for k, t in templates(corner).items())
+
+
 def match_rank(glyph: np.ndarray, corner: bool = False) -> tuple[str | None, float]:
     """Best rank for a binary glyph, with a confidence in 0..1.
 
@@ -120,13 +180,23 @@ def match_rank(glyph: np.ndarray, corner: bool = False) -> tuple[str | None, flo
     coin-flip answer.
     """
     size = (CORNER_W, CORNER_H) if corner else (GLYPH_W, GLYPH_H)
-    g = cv2.resize(glyph, size, interpolation=cv2.INTER_AREA)
-    g = (g > 127).astype(np.float32)
-    # A key may be '<rank>#h': the same rank harvested at hero-card scale,
-    # which GG draws larger than the board. Both are scored, the rank is the
-    # key's prefix.
-    scored = sorted((float(np.abs(t - g).mean()), k.split("#")[0])
-                    for k, t in templates(corner).items())
+    scored = _score(glyph, size, corner)
+    if scored[0][0] > MATCH_ACCEPT:
+        # Upright failed. The card may be a fanned hole card -- straighten it
+        # and try again, keeping whichever angle fits best.
+        for deg in range(-ROT_MAX_DEG, ROT_MAX_DEG + 1, ROT_STEP):
+            if deg == 0:
+                continue
+            turned = _rotate(glyph, deg)
+            if turned is None:
+                continue
+            alt = _score(turned, size, corner)
+            if alt[0][0] < scored[0][0]:
+                scored = alt
+    return _verdict(scored)
+
+
+def _verdict(scored) -> tuple[str | None, float]:
     best_d, best_r = scored[0]
     if best_d > MATCH_ACCEPT:
         return None, 0.0
@@ -138,12 +208,26 @@ def match_rank(glyph: np.ndarray, corner: bool = False) -> tuple[str | None, flo
     return best_r, round(min(1.0, max(0.0, margin)), 3)
 
 
-def _suit_at(win_hsv: np.ndarray, box: tuple[int, int, int, int]) -> str | None:
-    """Suit from the card face around a rank glyph."""
+def _suit_at(win_hsv: np.ndarray, box: tuple[int, int, int, int],
+             corner: bool = False) -> str | None:
+    """Suit from the card face around a rank glyph.
+
+    A big glyph sits in the middle of its card, so a ring around it is all
+    card. A CORNER rank does not: it sits at the card's top-left, so the body
+    lies down and to the right while the left is whatever is behind -- for the
+    hero's fanned pair, the neighbouring card. Sampling symmetrically there
+    read the 8 of a black 8s as a heart, borrowed from the red card beside it.
+    Measured over 1423 corner reads, biasing into the body changes 6 of them,
+    all in the hero's own row.
+    """
     x, y, w, h = box
-    pad_x, pad_y = int(0.6 * w), int(0.35 * h)
-    y0, y1 = max(0, y - pad_y), min(win_hsv.shape[0], y + h + pad_y)
-    x0, x1 = max(0, x - pad_x), min(win_hsv.shape[1], x + w + pad_x)
+    if corner:
+        y0, y1 = y, min(win_hsv.shape[0], y + int(2.2 * h))
+        x0, x1 = x, min(win_hsv.shape[1], x + int(2.2 * w))
+    else:
+        pad_x, pad_y = int(0.6 * w), int(0.35 * h)
+        y0, y1 = max(0, y - pad_y), min(win_hsv.shape[0], y + h + pad_y)
+        x0, x1 = max(0, x - pad_x), min(win_hsv.shape[1], x + w + pad_x)
     ring = win_hsv[y0:y1, x0:x1]
     if ring.size == 0:
         return None
@@ -253,9 +337,16 @@ def read_cards(frame: np.ndarray, window: TableWindow) -> list[Card]:
     hsv = cv2.cvtColor(win, cv2.COLOR_BGR2HSV)
 
     boxes = _glyph_boxes(win)
+    corners = _corner_boxes(win)
+    corner_at = [((bx + bw / 2) / ww, (by + bh / 2) / wh)
+                 for bx, by, bw, bh, _ in corners]
     cards: list[Card] = []
     claimed: list[tuple[float, float]] = []
     for members, (x, y, w, h) in _group_tens(boxes):
+        cx, cy = (x + w / 2) / ww, (y + h / 2) / wh
+        if not any(abs(cx - ox) < PARTNER_MAX_DX and 0.0 < cy - oy < PARTNER_MAX_DY
+                   for ox, oy in corner_at):
+            continue                     # no corner rank above it: not a card
         if len(members) == 2:
             rank, conf = "T", 1.0        # only a ten is drawn as two glyphs
         else:
@@ -279,7 +370,7 @@ def read_cards(frame: np.ndarray, window: TableWindow) -> list[Card]:
 
     # Fall back to the corner rank for any card the big glyph could not read --
     # in practice the hero's own two cards, clipped by their seat plate.
-    for members, (x, y, w, h) in _group_tens(_corner_boxes(win)):
+    for members, (x, y, w, h) in _group_tens(corners):
         cx, cy = (x + w / 2) / ww, (y + h / 2) / wh
         # the big glyph of the same card sits below the corner, same column
         if any(abs(c[0] - cx) < 0.045 and -0.01 < c[1] - cy < 0.09 for c in claimed):
@@ -287,15 +378,19 @@ def read_cards(frame: np.ndarray, window: TableWindow) -> list[Card]:
         if len(members) == 2:
             rank, conf = "T", 1.0
         else:
-            rank, conf = match_rank(_corner_boxes(win)[members[0]][4], corner=True)
+            rank, conf = match_rank(corners[members[0]][4], corner=True)
             if rank == "0":
                 rank = "T"
         if rank is None:
             continue
-        suit = _suit_at(hsv, (x, y, w, h))
+        suit = _suit_at(hsv, (x, y, w, h), corner=True)
+        # Report where the card's FACE is, so this is comparable with a card
+        # found the other way; `box` stays on the pixels actually read.
         cards.append(
             Card(rank=rank, suit=suit, confidence=conf,
-                 rel=(round(cx, 4), round(cy, 4)), box=(wx + x, wy + y, w, h))
+                 rel=(round(cx + CORNER_TO_FACE[0], 4),
+                      round(cy + CORNER_TO_FACE[1], 4)),
+                 box=(wx + x, wy + y, w, h))
         )
     # Order matters: the board is flop-flop-flop-turn-river, left to right.
     # Sorting on raw y would interleave a row whose glyphs differ by a pixel,

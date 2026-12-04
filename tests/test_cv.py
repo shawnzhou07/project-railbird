@@ -429,3 +429,64 @@ def test_pip_pairs_with_the_rank_above_it_by_centre():
     found = [(x, y, w, h) for x, y, w, h, _ in _corner_boxes(win)]
     assert found == [(587, 638, 13, 24)], found
     print("corner pip pairing       ok (centres, not left edges)")
+
+
+def test_a_fanned_card_still_reads():
+    """GG fans the hero's hole cards: the right one sits ~8-10 degrees off
+    vertical. An upright template misses it outright -- a fanned Ad scored
+    0.322 as a '4' and 0.078 as an 'A' once straightened. Rotation is tried
+    only after an upright match fails, so this can add a card but never
+    change one that already reads.
+    """
+    import cv2
+    import numpy as np
+    from railbird.cards import ROT_MAX_DEG, _rotate, match_rank, templates
+
+    for rank in ("A", "8", "K"):
+        glyph = (templates(True)[rank] * 255).astype(np.uint8)
+        glyph = cv2.resize(glyph, None, fx=3, fy=3, interpolation=cv2.INTER_NEAREST)
+        assert match_rank(glyph, corner=True)[0] == rank          # upright
+        for deg in (-10, -8, 8, 10):
+            turned = _rotate(glyph, deg)
+            assert match_rank(turned, corner=True)[0] == rank, (rank, deg)
+
+    # Beyond the searched range it must give up rather than guess wildly.
+    far = _rotate((templates(True)["A"] * 255).astype(np.uint8), ROT_MAX_DEG + 50)
+    assert match_rank(far, corner=True)[0] in (None, "A")
+    print("fanned hole card         ok (rotation recovers the rank)")
+
+
+def test_white_text_on_a_dark_panel_is_not_a_card():
+    """A spade is identified by the ABSENCE of colour, so any white text on a
+    dark panel used to read as one. A tournament leaderboard's countdown sat
+    over the felt and produced board cards 'Ts', '9s', '8s'... ticking down
+    with the clock. A real card carries its rank twice -- small over the suit
+    pip in the corner, large on the face -- so the big glyph must have its
+    corner partner. Measured: 706 of 706 coloured cards had one.
+    """
+    import cv2
+    import numpy as np
+    from railbird.cards import CORNER_TO_FACE, read_cards, templates
+    from railbird.windows import TableWindow
+
+    wh, ww = 860, 1160
+    frame = np.zeros((wh, ww, 3), np.uint8)
+    win = TableWindow(lights=((0, 0), (0, 0), (0, 0)), title_strip=(0, 0, 0, 0),
+                      bbox=(0, 0, ww, wh))
+
+    def draw(img, rank, x, y, h):
+        g = (templates(True)[rank] * 255).astype(np.uint8)
+        g = cv2.resize(g, (int(h * 0.7), h), interpolation=cv2.INTER_NEAREST)
+        img[y:y + g.shape[0], x:x + g.shape[1]][g > 127] = 255
+
+    # A big rank glyph alone, as the clock's digits were: no card behind it.
+    draw(frame, "8", 560, 430, 45)
+    assert read_cards(frame, win) == []
+
+    # Give it the corner rank and the suit pip under it, and it is a card.
+    fx, fy = 560 / ww, (430 + 22) / wh
+    cx, cy = int((fx - CORNER_TO_FACE[0]) * ww), int((fy - CORNER_TO_FACE[1]) * wh)
+    draw(frame, "8", cx, cy - 12, 24)
+    frame[cy + 16:cy + 38, cx:cx + 24] = 255          # the pip
+    assert [str(c) for c in read_cards(frame, win)] == ["8s"]
+    print("card needs its corner     ok (clock digits rejected)")

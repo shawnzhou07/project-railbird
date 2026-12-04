@@ -55,7 +55,15 @@ POT_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*[B8]{2}\s*$", re.I)
 # hands exposed: a hole card sits 0.145-0.164 from its seat anchor, a board card
 # 0.231-0.289 from the nearest seat. The threshold sits in that empty gap.
 # Distance is used rather than a board band because it needs no layout table.
-HOLE_RADIUS = 0.20
+#
+# Re-measured once cards.CORNER_TO_FACE put both detection paths on the same
+# frame of reference -- before that a corner-only read sat a card's width high,
+# which stretched the hole range until it touched the board range. Over 1437
+# assigned cards the gap is now wide and clean: hole 0.065-0.119, board from
+# 0.181 up. 0.20 was left over from the old spread and reached well past any
+# real hole card; at 0.15 every one of the 512 hole cards is still kept while
+# the board cards wrongly pulled into a seat halve, 18 to 9.
+HOLE_RADIUS = 0.15
 MAX_HOLE_CARDS = 2
 # Measured: the two cards of a hand sit 0.050-0.058 apart as a fraction of
 # window width, board cards 0.084-0.087. The threshold goes in that gap.
