@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 
 from .frame import FrameState, TableState
 from . import actions as actions_mod
+from .frame import MAX_HOLE_CARDS
 from .model import Hand, Occlusion, Seat, TableId, hand_id, table_session_id
 
 # A table that vanishes for longer than this starts a new session when it comes
@@ -322,13 +323,38 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
         # The earliest readable stack in the hand: the starting stack is the
         # one worth recording, since everything after it is mid-action.
         stack = next((r.stack for r in reads if r.stack is not None), None)
+        # A plate lights up when its player is dealt in and dims when they are
+        # out. Never lit across the whole hand means they were never dealt --
+        # a player who sat down mid-orbit and is waiting for the blinds -- but
+        # only if we actually watched the deal; otherwise it is unknowable.
+        lit = [r.has_cards for r in reads if r.has_cards is not None]
+        ever = any(lit)
+        if ever:
+            dealt_in = True
+        elif not lit or truncated_start:
+            dealt_in = None
+        else:
+            dealt_in = False
+        still_in = bool(lit[-1]) if lit else (dealt_in is not False)
         seen = collections.Counter(
             tuple(r.hole_cards) for r in reads if r.hole_cards)
+        # The fullest reading wins, the same rule the board uses: a hole-card
+        # pair cannot shrink during a hand, so seeing two cards is strictly
+        # better evidence than seeing one, however often the one was seen. A
+        # plain modal vote over whole tuples let ('4c',) outvote ('Tc','4c')
+        # and the hand was then flagged partial for a card that HAD been read.
+        # Measured over 300 frames: 10 of 21 problem seat-hands are this,
+        # mixing one- and two-card readings; the other 11 never show a second
+        # card at all and are a detection miss, not a counting one.
         cards = None
-        if seen:
-            top, n = seen.most_common(1)[0]
-            if n >= MIN_CARD_FRAMES:
+        for width in range(MAX_HOLE_CARDS, 0, -1):
+            same = {t: n for t, n in seen.items() if len(t) == width}
+            if not same:
+                continue
+            top = max(same, key=lambda t: (same[t], t))
+            if same[top] >= MIN_CARD_FRAMES:
                 cards = top
+                break
         seats.append(Seat(
             seat=idx,
             name_raw=name,
@@ -337,11 +363,11 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
             stack_confidence=None,
             hole_cards=list(cards) if cards else None,
             is_hero=(idx == hero),
-            # Live if the plate was ever lit during the hand: a seat that folds
-            # is dim for every frame after, so the hand-level answer is whether
-            # they were dealt in at all, not their state at the last frame.
-            has_cards=any(r.has_cards for r in reads if r.has_cards is not None)
-            or not any(r.has_cards is not None for r in reads),
+            dealt_in=dealt_in,
+            # Still holding cards at the last frame we could judge. A seat that
+            # folds is dim from then on, so this is the END state, whereas
+            # dealt_in is whether they were in the hand at all.
+            has_cards=still_in,
             is_dealer=idx == button_seat,
         ))
 

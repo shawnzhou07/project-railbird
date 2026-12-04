@@ -151,11 +151,13 @@ def _load_hand(conn, hand: Hand, seen_videos: set[str], seen_sessions: set[str])
         conn.execute(
             """INSERT OR REPLACE INTO hand_players
                (hand_id, seat, player_id, stack, stack_confidence, hole_cards,
-                is_hero, has_cards, is_dealer)
-               VALUES (?,?,?,?,?,?,?,?,?)""",
+                is_hero, dealt_in, has_cards, is_dealer)
+               VALUES (?,?,?,?,?,?,?,?,?,?)""",
             (hand.hand_id, s.seat, s.player_id, s.stack, s.stack_confidence,
              " ".join(s.hole_cards) if s.hole_cards else None,
-             int(s.is_hero), int(s.has_cards), int(s.is_dealer)),
+             int(s.is_hero),
+             None if s.dealt_in is None else int(s.dealt_in),
+             int(s.has_cards), int(s.is_dealer)),
         )
         # Raw OCR goes to its own table, uncleaned. Stats never join on it.
         if s.name_raw is not None:

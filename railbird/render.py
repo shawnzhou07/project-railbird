@@ -73,7 +73,16 @@ def render(hand: Hand) -> str:
     for s in sorted(hand.seats, key=lambda x: x.seat):
         stack = _money(s.stack)
         cards = f"  {_cards(s.hole_cards)}" if s.is_hero or s.hole_cards else ""
-        folded = "" if s.has_cards else "  (no cards)"
+        # Three states: a player waiting for the blinds was never dealt in,
+        # and saying "folded" of them would be wrong.
+        if s.dealt_in is False:
+            folded = "  (waiting for blinds)"
+        elif s.dealt_in is None and not s.has_cards:
+            folded = "  (not in hand; deal not observed)"
+        elif not s.has_cards:
+            folded = "  (folded)"
+        else:
+            folded = ""
         lines.append(f"  {_seat_label(s):<34} {stack:>10}{cards}{folded}")
 
     by_street: dict[str, list] = {k: [] for k in STREETS}

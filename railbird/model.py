@@ -86,6 +86,17 @@ class Seat:
     stack_confidence: float | None = None
     hole_cards: list[str] | None = None   # ["As", "Kd"]; None if unknown
     is_hero: bool = False
+    # Three states, not two. A player who sits down mid-orbit is seated but is
+    # NOT dealt in until the blinds reach them, and counting that as a fold
+    # would put a hand in their VPIP/PFR denominator that they were never
+    # offered. So:
+    #   dealt_in False -> seated, waiting for the blinds; not in the hand
+    #   dealt_in True, has_cards False -> dealt in and folded
+    #   dealt_in True, has_cards True  -> dealt in and still holding cards
+    # dealt_in is None when it cannot be told: if the hand's start was not
+    # observed, a player who folded before the first frame looks exactly like
+    # one who was never dealt in.
+    dealt_in: bool | None = None
     has_cards: bool = True
     is_dealer: bool = False
 

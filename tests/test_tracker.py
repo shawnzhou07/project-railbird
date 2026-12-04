@@ -184,3 +184,43 @@ def test_deal_animation_dip_is_not_a_deal():
 
     assert _median3([8, 8, 3, 9, 8]) == [8, 8, 8, 8, 8]
     assert _median3([1, 1, 8, 8]) == [1, 1, 8, 8]
+
+
+def test_waiting_for_blinds_is_not_a_fold():
+    """A player who sits down mid-orbit is seated but not dealt in until the
+    blinds reach them. Counting that as a fold would put a hand in their
+    VPIP/PFR denominator that they were never offered.
+    """
+    def row(*lit):
+        return _table(T1, dealer=2, seats=[
+            SeatState(seat=i, anchor=(0.1 + 0.3 * i, 0.9), name=f"p{i}",
+                      name_text="", stack=None, stack_text="", is_hero=False,
+                      is_dealer=False, action=None, has_cards=v)
+            for i, v in enumerate(lit)])
+
+    # Hand one, then a deal that lights two of the three seats. Seat 1 sat
+    # down during hand one and is still waiting for the blinds.
+    rows = [row(True, True, True), row(False, False, False),
+            row(False, False, False), row(True, False, True),
+            row(True, False, True), row(False, False, True)]
+    s = table_sessions(_states(rows), "vid")[0]
+    hands = build_hands(s)
+    assert len(hands) == 2, [(h.frame_start, h.frame_end) for h in hands]
+    by = {x.seat: x for x in hands[1].seats}
+    assert by[0].dealt_in is True and by[0].has_cards is False      # folded
+    assert by[1].dealt_in is False and by[1].has_cards is False     # waiting
+    assert by[2].dealt_in is True and by[2].has_cards is True       # still in
+    print("waiting for blinds       ok (not dealt in is distinct from folded)")
+
+
+def test_dealt_in_is_unknown_when_the_deal_was_not_seen():
+    """With the hand's start unobserved, a player who folded before the first
+    frame looks exactly like one who was never dealt in. That is None, not
+    False -- guessing either way corrupts a stat denominator."""
+    rows = [_table(T1, dealer=2, seats=[
+        SeatState(seat=0, anchor=(0.5, 0.9), name="x", name_text="", stack=None,
+                  stack_text="", is_hero=False, is_dealer=False, action=None,
+                  has_cards=False)]) for _ in range(3)]
+    s = table_sessions(_states(rows), "vid")[0]
+    hand = build_hands(s)[0]
+    assert hand.seats[0].dealt_in is None
