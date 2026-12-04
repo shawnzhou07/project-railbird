@@ -14,9 +14,9 @@ import time
 from pathlib import Path
 
 from .db.load import (connect, load_hands, load_jsonl, load_players,
-                      rebuild)
+                      load_video, rebuild)
 from .export import read_hands
-from .pipeline import ParseProgress, parse
+from .pipeline import PARSER_VERSION, ParseProgress, parse
 from .registry import apply, observe, resolve
 from .render import render
 from .video import VideoError, probe
@@ -106,6 +106,10 @@ def cmd_parse(args) -> int:
             conn = connect(args.db)
             rebuild(conn)
             n = load_jsonl(conn, out)
+            # The artifact knows only the video_id; everything else about the
+            # source has to come from the probe done at parse time.
+            load_video(conn, result.video, status="done", progress=1.0,
+                       parser_version=PARSER_VERSION, path=str(args.video))
             if result.players:
                 load_players(conn, result.players)
             conn.close()

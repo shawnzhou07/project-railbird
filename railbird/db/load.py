@@ -71,6 +71,38 @@ def load_hands(conn: sqlite3.Connection, hands) -> int:
     return n
 
 
+def load_video(conn: sqlite3.Connection, info, *, status: str,
+               progress: float, parser_version: str | None = None,
+               path: str | None = None) -> None:
+    """Record what was parsed onto the `videos` row.
+
+    The JSONL carries a video_id and nothing else about the source, so loading
+    an artifact leaves the row bare -- which is how a CLI-built database came
+    to show a video as "None x None, 0s". CLAUDE.md asks for the hash,
+    resolution, fps and duration to be stored because source videos are
+    discarded after parsing: once the file is gone this row is the only thing a
+    parse can be attributed to.
+
+    Upserts rather than INSERT OR REPLACE so that re-loading keeps created_at.
+    """
+    conn.execute(
+        """INSERT INTO videos (video_id, path, sha256, width, height, fps,
+                               duration_s, status, progress, error,
+                               parser_version)
+           VALUES (?,?,?,?,?,?,?,?,?,NULL,?)
+           ON CONFLICT(video_id) DO UPDATE SET
+               path = excluded.path, sha256 = excluded.sha256,
+               width = excluded.width, height = excluded.height,
+               fps = excluded.fps, duration_s = excluded.duration_s,
+               status = excluded.status, progress = excluded.progress,
+               error = NULL, parser_version = excluded.parser_version""",
+        (info.video_id, path or info.path, info.sha256, info.width,
+         info.height, info.fps, info.duration, status, progress,
+         parser_version),
+    )
+    conn.commit()
+
+
 def load_players(conn: sqlite3.Connection, players) -> int:
     """Write auto-resolved identities.
 
