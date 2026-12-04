@@ -1,0 +1,196 @@
+"""Opponent search and per-opponent aggregates, over the derived database.
+
+[REGISTRY SEAM -- see the scope note in CLAUDE.md.] Everything here reads
+`players` / `player_aliases`, so it goes dark with identity resolution off
+rather than returning anything wrong: no players, no rows, empty pages.
+
+What is NOT in here, and why
+---------------------------
+The battery CLAUDE.md lists for v2 -- WTSD%, 3bet%, per-street aggregates --
+is not computed, and not because it was forgotten. Every one of those is a
+function of WHO ACTED AND IN WHAT ORDER, and at the sampling rates this parses
+at, turn order is not recoverable: 13-27% of turns last under a second, so a
+sampled frame lands between them. `actions` is a lower bound on what happened,
+never a transcript, and it is usually empty. A 3bet% computed from it would be
+a number with no defensible denominator, which is worse than no number.
+
+So this reports only what the records actually witness: how often an opponent
+was seen, where, at what stakes, how deep, and how often they were still
+holding cards when the hand ended. Those are observations, not inferences.
+When v1.5 lands burst sampling and `actions` becomes a transcript, the rest
+of the battery belongs here beside them.
+
+Every count comes with the denominator it used and how many hands were
+excluded, which CLAUDE.md requires of any stat: occlusion is not random -- it
+clusters by table and seat -- so a rate quoted without its exclusions is
+quietly biased exactly where it matters most.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+
+# Flagged hands are excluded from rates by default and COUNTED while excluded.
+# `WHERE validity = 'ok'` is reversible; dropping them was never the plan.
+OK = "h.validity = 'ok'"
+
+
+def _rows(cur) -> list[dict]:
+    return [dict(r) for r in cur.fetchall()]
+
+
+def search_players(conn: sqlite3.Connection, q: str = "",
+                   limit: int = 200) -> list[dict]:
+    """Opponents matching `q`, most-faced first.
+
+    The query is matched against the RESOLVED name and against every raw
+    alias, which is the whole point of having aliases: an opponent whose plate
+    read `Fish_S1ayer88` on one table is findable by the name they actually
+    use. Matching only the display name would hide them behind their own OCR
+    errors.
+    """
+    like = f"%{q.strip()}%"
+    sql = f"""
+        SELECT p.player_id,
+               p.display_name,
+               MAX(hp.is_hero)                        AS is_hero,
+               COUNT(DISTINCT hp.hand_id)             AS hands,
+               SUM(CASE WHEN {OK} THEN 1 ELSE 0 END)  AS hands_ok,
+               COUNT(DISTINCT h.table_session_id)     AS sessions,
+               COUNT(DISTINCT h.video_id)             AS videos,
+               MAX(v.created_at)                      AS last_seen,
+               MIN(v.created_at)                      AS first_seen
+          FROM players p
+          JOIN hand_players hp ON hp.player_id = p.player_id
+          JOIN hands   h ON h.hand_id  = hp.hand_id
+          JOIN videos  v ON v.video_id = h.video_id
+         WHERE (:q = '' OR p.display_name LIKE :like OR p.player_id IN (
+                   SELECT player_id FROM player_aliases WHERE name LIKE :like))
+      GROUP BY p.player_id
+      ORDER BY is_hero DESC, hands DESC, p.display_name
+         LIMIT :limit"""
+    rows = _rows(conn.execute(sql, {"q": q.strip(), "like": like,
+                                    "limit": limit}))
+    for r in rows:
+        r["flagged"] = (r["hands"] or 0) - (r["hands_ok"] or 0)
+    return rows
+
+
+def player(conn: sqlite3.Connection, player_id: str) -> dict | None:
+    """One opponent's profile: who they are, and the shape of the evidence."""
+    row = conn.execute(
+        "SELECT player_id, display_name FROM players WHERE player_id = ?",
+        (player_id,)).fetchone()
+    if row is None:
+        return None
+    out = dict(row)
+
+    totals = conn.execute(f"""
+        SELECT COUNT(DISTINCT hp.hand_id)                        AS hands,
+               SUM(CASE WHEN {OK} THEN 1 ELSE 0 END)             AS hands_ok,
+               COUNT(DISTINCT h.table_session_id)                AS sessions,
+               COUNT(DISTINCT h.video_id)                        AS videos,
+               MAX(hp.is_hero)                                   AS is_hero,
+               -- Dealt in, folded, still holding cards at the end: three
+               -- states, and `dealt_in IS NULL` is a fourth that must not be
+               -- silently folded into any of them (model.Seat).
+               SUM(CASE WHEN {OK} AND hp.dealt_in = 1 THEN 1 ELSE 0 END)
+                                                                 AS dealt_in,
+               SUM(CASE WHEN {OK} AND hp.dealt_in IS NULL THEN 1 ELSE 0 END)
+                                                                 AS dealt_unknown,
+               SUM(CASE WHEN {OK} AND hp.dealt_in = 1 AND hp.has_cards = 1
+                        THEN 1 ELSE 0 END)                       AS still_in,
+               SUM(CASE WHEN {OK} AND hp.hole_cards IS NOT NULL THEN 1 ELSE 0 END)
+                                                                 AS cards_seen
+          FROM hand_players hp
+          JOIN hands h ON h.hand_id = hp.hand_id
+         WHERE hp.player_id = ?""", (player_id,)).fetchone()
+    out.update(dict(totals))
+    out["flagged"] = (out["hands"] or 0) - (out["hands_ok"] or 0)
+
+    # Stacks are already in big blinds (the "BB" suffix is the read anchor), so
+    # they compare directly across stakes without converting anything.
+    stacks = conn.execute(f"""
+        SELECT COUNT(hp.stack) AS n, AVG(hp.stack) AS mean,
+               MIN(hp.stack) AS lo, MAX(hp.stack) AS hi
+          FROM hand_players hp JOIN hands h ON h.hand_id = hp.hand_id
+         WHERE hp.player_id = ? AND {OK} AND hp.stack IS NOT NULL""",
+        (player_id,)).fetchone()
+    out["stack"] = dict(stacks)
+
+    out["stakes"] = _rows(conn.execute("""
+        SELECT ts.sb, ts.bb, ts.ante, ts.pool,
+               COUNT(DISTINCT hp.hand_id) AS hands
+          FROM hand_players hp
+          JOIN hands h ON h.hand_id = hp.hand_id
+          JOIN table_sessions ts USING (table_session_id)
+         WHERE hp.player_id = ?
+      GROUP BY ts.pool, ts.sb, ts.bb, ts.ante
+      ORDER BY hands DESC""", (player_id,)))
+
+    # The aliases are the audit trail for the identity itself: this is the
+    # cluster of raw reads that became one person, and it is what a manual
+    # same/not-same decision would be made on.
+    out["aliases"] = _rows(conn.execute("""
+        SELECT a.name, a.source, a.confidence,
+               (SELECT COUNT(*) FROM player_observations o
+                 WHERE o.name_raw = a.name) AS reads
+          FROM player_aliases a
+         WHERE a.player_id = ?
+      ORDER BY reads DESC, a.name""", (player_id,)))
+    return out
+
+
+def player_sessions(conn: sqlite3.Connection, player_id: str,
+                    limit: int = 50) -> list[dict]:
+    """The sessions this opponent was faced in, most recent first.
+
+    Ordered by when the RECORDING was ingested and then by position within it,
+    which is the best "when" available: a screen recording carries no wall
+    clock, so the only honest ordering is the one the corpus itself gives.
+    `t_start_ms` is the offset into the video, so a session is findable again
+    by scrubbing there.
+    """
+    return _rows(conn.execute(f"""
+        SELECT h.table_session_id,
+               h.video_id,
+               v.created_at,
+               v.path,
+               ts.game, ts.pool, ts.table_no, ts.sb, ts.bb, ts.ante,
+               ts.max_seats,
+               COUNT(DISTINCT hp.hand_id)                       AS hands,
+               SUM(CASE WHEN {OK} THEN 1 ELSE 0 END)            AS hands_ok,
+               MIN(h.t_start_ms)                                AS t_from,
+               MAX(h.t_end_ms)                                  AS t_to,
+               MIN(h.frame_start)                               AS frame_from,
+               MAX(h.frame_end)                                 AS frame_to,
+               AVG(CASE WHEN {OK} THEN hp.stack END)            AS mean_stack,
+               -- Which seats they were read in. More than one in a session is
+               -- a warning, not a fact: a seat number comes from geometry, so
+               -- it is also how a bad merge shows itself.
+               GROUP_CONCAT(DISTINCT hp.seat)                   AS seats
+          FROM hand_players hp
+          JOIN hands h ON h.hand_id = hp.hand_id
+          JOIN table_sessions ts USING (table_session_id)
+          JOIN videos v ON v.video_id = h.video_id
+         WHERE hp.player_id = ?
+      GROUP BY h.table_session_id
+      ORDER BY v.created_at DESC, t_from DESC
+         LIMIT ?""", (player_id, limit)))
+
+
+def player_hands(conn: sqlite3.Connection, player_id: str,
+                 limit: int = 200) -> list[dict]:
+    """Every hand this opponent was in, most recent first, flagged ones kept."""
+    return _rows(conn.execute("""
+        SELECT h.hand_id, h.video_id, h.validity, h.board, h.pot,
+               h.t_start_ms, h.frame_start,
+               ts.pool, ts.table_no, ts.bb,
+               hp.seat, hp.stack, hp.dealt_in, hp.has_cards, hp.hole_cards
+          FROM hand_players hp
+          JOIN hands h ON h.hand_id = hp.hand_id
+          JOIN table_sessions ts USING (table_session_id)
+          JOIN videos v ON v.video_id = h.video_id
+         WHERE hp.player_id = ?
+      ORDER BY v.created_at DESC, h.t_start_ms DESC
+         LIMIT ?""", (player_id, limit)))

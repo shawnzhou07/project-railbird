@@ -88,6 +88,10 @@ class Observation:
 
     frame: int
     table: TableState
+    # Position in the SOURCE video. The frame index counts sampled frames, so
+    # it means nothing once --fps changes between parses; t_ms is the only
+    # figure that still points at the same moment (video.iter_frames).
+    t_ms: int | None = None
 
 
 @dataclass
@@ -117,7 +121,8 @@ def table_sessions(states: list[FrameState], video_id: str,
         for t in fs.tables:
             if t.table is None:
                 continue          # unidentified window: no session to hang it on
-            by_key[t.table.key()].append(Observation(fs.frame_index, t))
+            by_key[t.table.key()].append(
+                Observation(fs.frame_index, t, fs.t_ms))
 
     sessions: list[TableSession] = []
     for obs in by_key.values():
@@ -339,6 +344,7 @@ def build_hands(session: TableSession, *,
 def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
           truncated_end: bool, fps: float = 1.0) -> Hand:
     start, end = g[0].frame, g[-1].frame
+    times = [o.t_ms for o in g if o.t_ms is not None]
     tables = [o.table for o in g]
 
     button_seat, _ = _modal([t.dealer_seat for t in tables])
@@ -445,6 +451,8 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
         table=session.table,
         frame_start=start,
         frame_end=end,
+        t_start_ms=min(times) if times else None,
+        t_end_ms=max(times) if times else None,
         confidence=min((s.name_confidence for s in seats
                         if s.name_confidence is not None), default=None),
         max_seats=max_seats,

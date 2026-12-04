@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% block title %}opponents — railbird{% endblock %}
+{% block body %}
+<section class="card">
+  <h1>Opponents</h1>
+  <form class="search" method="get" action="/opponents">
+    <input type="search" name="q" value="{{ q }}" placeholder="name, or any way it was misread"
+           autofocus autocomplete="off">
+    <button type="submit">Search</button>
+    {% if q %}<a class="clear" href="/opponents">clear</a>{% endif %}
+  </form>
+  <p class="note">Matches the resolved name <em>and</em> every raw read behind
+  it, so an opponent is findable by the name they use even when a plate OCR'd
+  as <code>Fish_S1ayer88</code>. Identities are resolved across every
+  recording, so one row is one person however many sessions they appear in.</p>
+</section>
+
+{% if not linked %}
+<section class="card warn">
+  <p>No resolved identities in the database. Either nothing has been ingested
+  yet, or it was ingested with <em>link opponents</em> switched off — that
+  skips resolution, so raw names are still recorded per hand but nothing is
+  joined into a player.</p>
+</section>
+{% elif not players %}
+<section class="card"><p class="dim">No opponent matches
+  {% if q %}<code>{{ q }}</code>{% else %}that{% endif %}.</p></section>
+{% else %}
+<section class="card">
+  <table class="grid">
+    <thead><tr>
+      <th>opponent</th><th class="num">hands</th><th class="num">clean</th>
+      <th class="num">flagged</th><th class="num">sessions</th>
+      <th class="num">recordings</th><th>last seen</th>
+    </tr></thead>
+    <tbody>
+    {% for p in players %}
+      <tr>
+        <td><a href="/opponent/{{ p.player_id }}">{{ p.display_name or '(unnamed)' }}</a>
+          {% if p.is_hero %}<span class="pill hero">hero</span>{% endif %}</td>
+        <td class="num">{{ p.hands }}</td>
+        <td class="num">{{ p.hands_ok }}</td>
+        <td class="num {% if p.flagged %}err{% endif %}">{{ p.flagged }}</td>
+        <td class="num">{{ p.sessions }}</td>
+        <td class="num">{{ p.videos }}</td>
+        <td class="dim">{{ p.last_seen }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <p class="note">Sorted by hands faced, which is the order worth working
+  through: resolving the few opponents who make up most of the volume is the
+  whole job, and the long tail can stay unresolved without hurting anything.</p>
+</section>
+{% endif %}
+{% endblock %}

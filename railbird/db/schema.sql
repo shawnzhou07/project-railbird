@@ -41,6 +41,10 @@ CREATE TABLE IF NOT EXISTS hands (
     table_session_id TEXT NOT NULL REFERENCES table_sessions(table_session_id) ON DELETE CASCADE,
     frame_start     INTEGER,
     frame_end       INTEGER,
+    -- Position in the source video. frame_* counts SAMPLED frames and is not
+    -- comparable across parses at different --fps; t_* is.
+    t_start_ms      INTEGER,
+    t_end_ms        INTEGER,
     validity        TEXT NOT NULL DEFAULT 'ok',   -- ok|partial|invalid
     confidence      REAL,
     hero_seat       INTEGER,
@@ -119,20 +123,25 @@ CREATE TABLE IF NOT EXISTS players (
     display_name    TEXT
 );
 
--- Keyed on (video_id, name), NOT on name alone. Identities resolve within one
--- video in v1 -- linking them across videos is v2 -- so the same opponent in
--- two recordings is legitimately two player_ids, and a name cannot map to one
--- player globally. With name as the sole key the second video's load stole the
--- first's aliases: on a two-video corpus, 35 of 61 players ended up with no
--- alias pointing at them at all.
+-- Keyed on `name` alone, because identity is now resolved over the whole
+-- corpus at once (pipeline.relink) rather than per video.
+--
+-- This was briefly keyed on (video_id, name), and the reason it changed is
+-- worth keeping: resolution used to run once per video, so one name could
+-- legitimately belong to two player_ids and a global key let the second
+-- video's load steal the first's rows -- 35 of 61 players ended up with no
+-- alias at all. Scoping by video fixed that symptom and locked in the cause,
+-- which was that an opponent met twice WAS two people as far as the database
+-- was concerned. Resolving corpus-wide removes the ambiguity at its root: one
+-- name maps to one player across every recording, so the scope is wrong now
+-- and a global key is correct again.
 CREATE TABLE IF NOT EXISTS player_aliases (
-    video_id        TEXT NOT NULL,
-    name            TEXT NOT NULL,
+    name            TEXT PRIMARY KEY,
     player_id       TEXT NOT NULL REFERENCES players(player_id) ON DELETE CASCADE,
     source          TEXT NOT NULL,   -- consensus|fuzzy|manual
-    confidence      REAL,
-    PRIMARY KEY (video_id, name)
+    confidence      REAL
 );
+CREATE INDEX IF NOT EXISTS ix_alias_player ON player_aliases(player_id);
 
 -- USER DATA. Survives rebuilds. Holds NOT-same verdicts as well as same,
 -- or every re-parse re-asks the same questions forever.

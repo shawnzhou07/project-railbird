@@ -17,10 +17,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .evidence import collect as collect_evidence
-from .export import write_hands
+from .export import read_hands, write_hands
 from .frame import FrameState, read_frame
 from .model import Hand
-from .registry import Player, link
+from .registry import Player, apply, link, observe, resolve
 from .tracker import TableSession, track
 from .video import VideoInfo, iter_frames, probe
 
@@ -140,6 +140,35 @@ def parse(path: str | Path, *, out: str | Path | None = None, fps: float = 1.0,
     return ParseResult(video=info, sessions=sessions, hands=hands,
                        frames_read=len(states), players=players,
                        evidence_kept=kept)
+
+
+def relink(out_dir: str | Path) -> tuple[list[Hand], list[Player]]:
+    """Re-resolve identity across EVERY artifact in `out_dir`, as one corpus.
+
+    `parse` resolves within the video it is parsing, because that is all it has
+    in front of it. An opponent met in two recordings therefore comes out of
+    two parses as two player_ids, and no amount of per-video work can join
+    them -- the join needs both videos visible at once, which only something
+    corpus-wide can arrange.
+
+    So resolution runs twice, at two scopes, and that is deliberate rather than
+    wasteful: the per-video pass keeps each JSONL meaningful on its own, and
+    this pass supersedes it with ids that hold across the corpus. Both are the
+    same `resolve`, so neither is a special case of identity logic.
+
+    Returns the hands with corpus-wide player_ids applied, ready to load. The
+    artifacts on disk are NOT rewritten: they are the canonical parse, and the
+    identities here are derived from them -- deterministically, by re-running
+    this -- which is what keeps the database disposable. The seam holds: this
+    is the only cross-video identity step and it lives behind the same
+    `registry` import as everything else.
+    """
+    hands: list[Hand] = []
+    for artifact in sorted(Path(out_dir).glob("*.jsonl")):
+        hands.extend(read_hands(artifact))
+    players = resolve(observe(hands))
+    apply(hands, players)
+    return hands, players
 
 
 PARSER_VERSION = "v1-0"

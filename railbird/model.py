@@ -14,7 +14,7 @@ import hashlib
 from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 Validity = Literal["ok", "partial", "invalid"]
 Street = Literal["preflop", "flop", "turn", "river"]
@@ -124,6 +124,13 @@ class Hand:
     table: TableId
     frame_start: int
     frame_end: int
+    # Where the hand sits in the SOURCE video, in milliseconds. CLAUDE.md's
+    # schema sketch asks for "start/end frame + time" and only the frame was
+    # there. The frame index counts SAMPLED frames, so it is not comparable
+    # between two parses at different --fps and cannot answer "when did this
+    # happen" at all; t_ms can, and it is what a session list is ordered by.
+    t_start_ms: int | None = None
+    t_end_ms: int | None = None
     validity: Validity = "ok"
     confidence: float | None = None
     max_seats: int | None = None     # from seat-ring geometry, not from "[N]"

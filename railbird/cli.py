@@ -13,10 +13,10 @@ import sys
 import time
 from pathlib import Path
 
-from .db.load import (connect, load_hands, load_jsonl, load_players,
-                      load_video, rebuild)
+from .db.load import (HAND_TABLES, connect, load_hands, load_players,
+                      load_video, purge_orphan_players, rebuild)
 from .export import read_hands
-from .pipeline import PARSER_VERSION, ParseProgress, parse
+from .pipeline import PARSER_VERSION, ParseProgress, parse, relink
 from .registry import apply, observe, resolve
 from .render import render
 from .video import VideoError, probe
@@ -104,16 +104,23 @@ def cmd_parse(args) -> int:
         print("wrote     %s" % out)
         if args.db:
             conn = connect(args.db)
-            rebuild(conn)
-            n = load_jsonl(conn, out)
             # The artifact knows only the video_id; everything else about the
             # source has to come from the probe done at parse time.
             load_video(conn, result.video, status="done", progress=1.0,
                        parser_version=PARSER_VERSION, path=str(args.video))
-            if result.players:
-                load_players(conn, result.players, result.video.video_id)
+            # Every artifact beside this one, re-resolved as one corpus, so an
+            # opponent met in an earlier recording comes back as the same
+            # player. This used to rebuild from the single artifact just
+            # parsed, which silently deleted every other video in the
+            # database -- the CLI could only ever hold one.
+            hands, players = relink(out.parent)
+            rebuild(conn, HAND_TABLES)
+            n = load_hands(conn, hands)
+            load_players(conn, players)
+            purge_orphan_players(conn)
             conn.close()
-            print("loaded    %d hands into %s" % (n, args.db))
+            print("loaded    %d hands from %d artifact(s) into %s"
+                  % (n, len(list(out.parent.glob("*.jsonl"))), args.db))
     return 0
 
 
@@ -150,21 +157,28 @@ def cmd_players(args) -> int:
 
 def cmd_load(args) -> int:
     conn = connect(args.db)
-    rebuild(conn)
-    # Resolve identities from the artifact and APPLY them before loading, so
-    # the player_id on every seat and the player rows come from one and the
-    # same resolution pass. Re-running resolution is a supported step, and the
-    # ids it produces will not match an artifact written under an older one --
-    # trusting the baked-in ids leaves hand_players pointing at players that
-    # the load never writes.
-    hands = list(read_hands(args.jsonl))
-    players = resolve(observe(hands))
-    apply(hands, players)
+    # Resolve identities and APPLY them before loading, so the player_id on
+    # every seat and the player rows come from one and the same resolution
+    # pass. Re-running resolution is a supported step, and the ids it produces
+    # will not match an artifact written under an older one -- trusting the
+    # baked-in ids leaves hand_players pointing at players that the load never
+    # writes.
+    #
+    # A DIRECTORY resolves every artifact in it as one corpus, which is what
+    # links an opponent across recordings. A single file still works and still
+    # loads only that video, but then an opponent in it cannot be joined to
+    # one in any other.
+    target = Path(args.jsonl)
+    if target.is_dir():
+        hands, players = relink(target)
+    else:
+        hands = list(read_hands(target))
+        players = resolve(observe(hands))
+        apply(hands, players)
+    rebuild(conn, HAND_TABLES if target.is_dir() else None)
     n = load_hands(conn, hands)
-    # Aliases are per video, so an artifact that somehow mixed videos would
-    # need one call each; a parse artifact never does.
-    for vid in sorted({h.video_id for h in hands}):
-        load_players(conn, players, vid)
+    load_players(conn, players)
+    purge_orphan_players(conn)
     conn.close()
     print("loaded %d hands and %d players into %s" % (n, len(players), args.db))
     return 0
@@ -221,7 +235,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_players)
 
     p = sub.add_parser("load", help="JSONL -> SQLite (derived, rebuilt from scratch)")
-    p.add_argument("jsonl")
+    p.add_argument("jsonl", help="an artifact, or a directory of them to link "
+                                 "as one corpus")
     p.add_argument("--db", default="out/railbird.db")
     p.set_defaults(func=cmd_load)
     return ap

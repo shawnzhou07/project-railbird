@@ -77,3 +77,19 @@ figure.ev { margin:0; background:#0e1016; border:1px solid var(--line);
 figure.ev img { display:block; width:100%; height:auto; border-radius:4px;
   image-rendering:pixelated; background:#000 }
 figure.ev figcaption { margin-top:.5rem; font-size:.75rem; line-height:1.5 }
+
+/* Opponent search and profile. [REGISTRY SEAM -- see the scope note.] */
+nav.top { margin-left:auto; display:flex; gap:1rem; font-size:.85rem }
+.search { display:flex; gap:.5rem; margin-top:.75rem; align-items:center }
+.search input { flex:1; padding:.5rem .7rem; border-radius:6px;
+  background:#232733; color:var(--ink); border:1px solid var(--line) }
+.search button { background:var(--accent); color:#0b1020; border:0;
+  font-weight:600; padding:.5rem 1rem; border-radius:6px; cursor:pointer }
+.search .clear { font-size:.85rem }
+.card.warn { border-color:#6b5017 }
+.pill.hero { color:var(--accent); border-color:#2d4a7a }
+/* Key/value rows: the label column is a heading, not data, so it reads as one
+   and the values line up however long the labels get. */
+.grid.kv th { width:16rem; vertical-align:top; padding-top:.6rem;
+  text-transform:none; font-size:.85rem; letter-spacing:0 }
+.grid.kv td { font-size:.9rem }

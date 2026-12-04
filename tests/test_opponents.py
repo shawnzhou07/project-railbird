@@ -1,0 +1,256 @@
+"""Opponents across recordings: corpus-wide identity, and what it is queried for.
+
+[REGISTRY SEAM -- see the scope note in CLAUDE.md.]
+
+The names here are real reads from the corpus. The two-video corpus is
+synthetic, because the thing under test is the SCOPE of resolution -- whether
+an opponent met in two recordings comes back as one player -- and that is a
+property of the clustering, not of any particular pair of videos.
+"""
+
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from railbird.db import queries
+from railbird.db.load import (connect, load_hands, load_players,
+                              purge_orphan_players)
+from railbird.export import write_hands
+from railbird.model import Hand, Seat, TableId
+from railbird.pipeline import relink
+from railbird.registry import link
+
+TABLE = TableId("NLHA", "Purple", "08", 0.25, 0.50, 0.10, bracket_n=9)
+
+
+def _hand(hid, video, session, seats, *, validity="ok", t0=0):
+    return Hand(hand_id=hid, video_id=video, table_session_id=session,
+                table=TABLE, frame_start=t0, frame_end=t0 + 9,
+                t_start_ms=t0 * 1000, t_end_ms=(t0 + 9) * 1000,
+                validity=validity, hero_seat=1, max_seats=9, seats=seats)
+
+
+def _seat(n, name, *, hero=False, stack=100.0, dealt=True, cards=True):
+    return Seat(seat=n, name_raw=name, name_confidence=0.9, stack=stack,
+                stack_confidence=1.0, is_hero=hero, dealt_in=dealt,
+                has_cards=cards)
+
+
+def _two_video_corpus(tmp_path):
+    """Two recordings. The SAME opponent sits in both, read differently.
+
+    `Fish_Slayer88` / `Fish_S1ayer88` is the documented l/1 confusion, and
+    `MaxExploit` is read cleanly in both -- so the corpus exercises a merge
+    that needs fuzzy matching and one that does not.
+    """
+    out = tmp_path / "out"
+    out.mkdir()
+    write_hands(out / "vid_a.jsonl", [
+        _hand(f"a{i}", "vid_a", "sess_a", [
+            _seat(1, "Zayveapoker_777", hero=True),
+            _seat(3, "Fish_Slayer88"),
+            _seat(5, "MaxExploit"),
+        ], t0=i * 30) for i in range(4)])
+    write_hands(out / "vid_b.jsonl", [
+        _hand(f"b{i}", "vid_b", "sess_b", [
+            _seat(2, "Zayveapoker_777", hero=True),
+            _seat(6, "Fish_S1ayer88"),
+            _seat(7, "MaxExploit"),
+        ], t0=i * 30) for i in range(3)])
+    return out
+
+
+def test_an_opponent_met_in_two_recordings_is_one_player(tmp_path):
+    """The whole point of resolving corpus-wide instead of per video.
+
+    Parsed one video at a time, these are six opponents; `relink` sees both
+    recordings at once and they are three people.
+    """
+    out = _two_video_corpus(tmp_path)
+
+    # What per-video resolution gives, which is what `parse` alone can do.
+    from railbird.export import read_hands
+    per_video = set()
+    for art in sorted(out.glob("*.jsonl")):
+        per_video |= {p.player_id for p in link(list(read_hands(art)))}
+    assert len(per_video) == 6, per_video
+
+    hands, players = relink(out)
+    assert len(hands) == 7
+    assert len(players) == 3, [p.name for p in players]
+
+    by_name = {p.name: p for p in players}
+    assert set(by_name) == {"Zayveapoker_777", "Fish_Slayer88", "MaxExploit"}
+    for name, p in by_name.items():
+        assert len(p.table_sessions) == 2, (name, p.table_sessions)
+        assert len(p.hand_ids) == 7, (name, p.hand_ids)
+    assert by_name["Zayveapoker_777"].is_hero
+    print("one opponent, two videos ok (6 per-video ids -> 3 players)")
+
+
+def test_two_seats_in_one_hand_are_still_never_merged(tmp_path):
+    """Widening the scope must not widen this: the same-hand veto is absolute.
+
+    Two near-identical names in ONE hand are two people however alike they
+    read, and resolving a larger corpus gives more chances to get this wrong.
+    """
+    out = tmp_path / "out"
+    out.mkdir()
+    write_hands(out / "v.jsonl", [_hand("h1", "v", "s", [
+        _seat(1, "Zayveapoker_777", hero=True),
+        _seat(3, "Fish_Slayer88"),
+        _seat(4, "Fish_S1ayer88"),
+    ])])
+    _hands, players = relink(out)
+    fish = [p for p in players if "ish" in p.name]
+    assert len(fish) == 2, [p.name for p in fish]
+    print("same hand, two seats     ok (not merged across a wider corpus)")
+
+
+def _db(tmp_path):
+    out = _two_video_corpus(tmp_path)
+    # One flagged hand, so the denominators have something to exclude.
+    from railbird.export import read_hands
+    hands, players = relink(out)
+    hands[0].validity = "partial"
+    conn = connect(tmp_path / "t.db")
+    for vid in ("vid_a", "vid_b"):
+        conn.execute("INSERT INTO videos (video_id, status) VALUES (?, 'done')",
+                     (vid,))
+    # vid_b is ingested after vid_a, which is what orders the session list.
+    conn.execute("UPDATE videos SET created_at='2026-01-01 00:00:00' WHERE video_id='vid_a'")
+    conn.execute("UPDATE videos SET created_at='2026-06-01 00:00:00' WHERE video_id='vid_b'")
+    conn.commit()
+    load_hands(conn, hands)
+    load_players(conn, players)
+    purge_orphan_players(conn)
+    return conn, players
+
+
+def test_aliases_are_global_and_nothing_is_stolen(tmp_path):
+    """Every player keeps an alias pointing at it.
+
+    This is the failure the per-video key was introduced to fix: a global
+    clear with a per-video write left 35 of 61 players unreferenced. The fix
+    now is the opposite one -- resolve once, write once -- so the invariant
+    must be checked rather than assumed.
+    """
+    conn, players = _db(tmp_path)
+    orphans = conn.execute(
+        """SELECT p.player_id FROM players p
+            WHERE p.player_id NOT IN (SELECT player_id FROM player_aliases)"""
+    ).fetchall()
+    assert orphans == [], orphans
+    # And every alias points at a player that exists.
+    assert conn.execute(
+        """SELECT COUNT(*) FROM player_aliases a
+            WHERE a.player_id NOT IN (SELECT player_id FROM players)"""
+    ).fetchone()[0] == 0
+    print("aliases                  ok (global, nothing orphaned)")
+
+
+def test_a_manual_alias_is_never_overwritten(tmp_path):
+    """Manual decisions are USER DATA and survive every reload."""
+    conn, players = _db(tmp_path)
+    conn.execute("""INSERT OR REPLACE INTO player_aliases
+                    (name, player_id, source, confidence)
+                    VALUES ('MaxExploit', ?, 'manual', 1.0)""",
+                 (players[0].player_id,))
+    conn.commit()
+    load_players(conn, players)
+    row = conn.execute("SELECT source, player_id FROM player_aliases "
+                       "WHERE name = 'MaxExploit'").fetchone()
+    assert row["source"] == "manual" and row["player_id"] == players[0].player_id
+    print("manual alias             ok (survives a reload)")
+
+
+def test_purge_keeps_players_that_seats_still_point_at(tmp_path):
+    """The sweep must run AFTER the seats exist, and must not touch them."""
+    conn, players = _db(tmp_path)
+    before = conn.execute("SELECT COUNT(*) FROM players").fetchone()[0]
+    assert purge_orphan_players(conn) == 0
+    assert conn.execute("SELECT COUNT(*) FROM players").fetchone()[0] == before
+
+    # A stale id from an older resolution, referenced by nothing, does go.
+    conn.execute("INSERT INTO players (player_id, display_name) VALUES ('stale', 'x')")
+    conn.commit()
+    assert purge_orphan_players(conn) == 1
+    assert conn.execute(
+        "SELECT COUNT(*) FROM players WHERE player_id='stale'").fetchone()[0] == 0
+    print("orphan purge             ok (sweeps stale, keeps referenced)")
+
+
+def test_search_finds_an_opponent_by_a_misread_of_their_name(tmp_path):
+    """Searching only the display name would hide a player behind their own
+    OCR errors -- `Fish_S1ayer88` is how one table read them."""
+    conn, _ = _db(tmp_path)
+    hit = queries.search_players(conn, "Fish_S1ayer88")
+    assert len(hit) == 1 and hit[0]["display_name"] == "Fish_Slayer88"
+    assert queries.search_players(conn, "Fish_Slayer88")[0]["player_id"] \
+        == hit[0]["player_id"]
+    assert queries.search_players(conn, "nobody") == []
+    # Empty query lists everyone, hero first.
+    everyone = queries.search_players(conn, "")
+    assert len(everyone) == 3 and everyone[0]["is_hero"] == 1
+    print("search by misread        ok (alias match, hero first)")
+
+
+def test_counts_report_their_denominator_and_their_exclusions(tmp_path):
+    """CLAUDE.md: a rate without its exclusions is biased exactly where
+    occlusion clusters. One of the seven hands is flagged."""
+    conn, _ = _db(tmp_path)
+    pid = queries.search_players(conn, "MaxExploit")[0]["player_id"]
+    p = queries.player(conn, pid)
+    assert p["hands"] == 7
+    assert p["hands_ok"] == 6
+    assert p["flagged"] == 1
+    assert p["dealt_in"] == 6          # clean hands only
+    assert p["still_in"] == 6
+    assert p["videos"] == 2 and p["sessions"] == 2
+    assert p["stack"]["n"] == 6        # the flagged hand's stack is excluded
+    print("denominators             ok (7 hands, 6 clean, 1 excluded)")
+
+
+def test_sessions_are_listed_most_recent_first(tmp_path):
+    """Ordered by when the recording was ingested: a screen recording carries
+    no wall clock, so that is the only honest ordering available."""
+    conn, _ = _db(tmp_path)
+    pid = queries.search_players(conn, "MaxExploit")[0]["player_id"]
+    rows = queries.player_sessions(conn, pid)
+    assert [r["video_id"] for r in rows] == ["vid_b", "vid_a"]
+    assert rows[0]["hands"] == 3 and rows[1]["hands"] == 4
+    # One seat per session, and the view flags it in red when there is not.
+    assert rows[0]["seats"] == "7" and rows[1]["seats"] == "5"
+    # Times come from t_start_ms, not from the sampled frame index.
+    assert rows[1]["t_from"] == 0 and rows[1]["t_to"] == 99_000
+    print("recent sessions          ok (newest first, times from t_ms)")
+
+
+def test_the_whole_feature_goes_dark_rather_than_wrong(tmp_path):
+    """With identity resolution off there are no players, so the pages are
+    empty -- which is what the seam is for. Raw names are still recorded."""
+    out = _two_video_corpus(tmp_path)
+    from railbird.export import read_hands
+    hands = [h for a in sorted(out.glob("*.jsonl")) for h in read_hands(a)]
+    for h in hands:                     # what link_players=False leaves
+        for s in h.seats:
+            s.player_id = None
+    conn = connect(tmp_path / "off.db")
+    for vid in ("vid_a", "vid_b"):
+        conn.execute("INSERT INTO videos (video_id, status) VALUES (?, 'done')",
+                     (vid,))
+    conn.commit()
+    load_hands(conn, hands)
+    assert queries.search_players(conn, "") == []
+    assert queries.player(conn, "whatever") is None
+    # But the raw OCR is still there, which is why this is not a privacy mode.
+    assert conn.execute(
+        "SELECT COUNT(*) FROM player_observations").fetchone()[0] == 21
+    print("identity off             ok (empty, not wrong; raw names kept)")
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-q", "-s"]))

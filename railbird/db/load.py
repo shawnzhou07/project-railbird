@@ -21,6 +21,12 @@ DERIVED_TABLES = [
     "player_observations", "hands", "table_sessions", "videos",
 ]
 
+# The same list without `videos`. A corpus reload replays every artifact, but
+# the videos row holds what only the ingest knew -- source path, sha256,
+# status, progress, the error of a failed run -- and no JSONL carries any of
+# it. Clearing it would blank the ingest page on the next successful parse.
+HAND_TABLES = [t for t in DERIVED_TABLES if t != "videos"]
+
 
 def connect(db_path: str | Path) -> sqlite3.Connection:
     db_path = Path(db_path)
@@ -31,11 +37,16 @@ def connect(db_path: str | Path) -> sqlite3.Connection:
     return conn
 
 
-def rebuild(conn: sqlite3.Connection) -> None:
+def rebuild(conn: sqlite3.Connection, tables=None) -> None:
     """Clear derived data, keeping identity_decisions, notes, players and
-    aliases -- those are user-authored or user-confirmed."""
+    aliases -- those are user-authored or user-confirmed.
+
+    `tables` defaults to everything derived; pass HAND_TABLES to keep the
+    videos rows, which is what reloading the corpus after one new ingest
+    wants.
+    """
     conn.execute("PRAGMA foreign_keys = OFF")
-    for table in DERIVED_TABLES:
+    for table in (DERIVED_TABLES if tables is None else tables):
         conn.execute(f"DELETE FROM {table}")
     conn.execute("PRAGMA foreign_keys = ON")
     conn.commit()
@@ -103,44 +114,72 @@ def load_video(conn: sqlite3.Connection, info, *, status: str,
     conn.commit()
 
 
-def load_players(conn: sqlite3.Connection, players, video_id: str) -> int:
-    """Write the auto-resolved identities for ONE video.
+def load_players(conn: sqlite3.Connection, players) -> int:
+    """Write the auto-resolved identities for the WHOLE corpus.
 
     Only ever writes `source = 'consensus'` rows. A manual alias or a verdict
     in identity_decisions is user data and is never overwritten here -- it
     survives every rebuild, or a re-parse would re-ask questions the user has
     already answered.
 
-    Scoped to `video_id`, and that scope is the whole point. This clears stale
-    consensus rows before rewriting them, and the clear used to be global while
-    the function is called once per video -- so loading a second recording
-    deleted the first one's aliases outright. Identities resolve within a video
-    in v1 (across videos is v2), so each recording owns its own rows.
+    Takes every player in one call, and that is now the only correct way to
+    call it. It used to be per video, with the clear scoped to that video, so
+    that two recordings did not overwrite each other's rows. Identity is
+    resolved across the corpus now (pipeline.relink), so `players` already
+    spans every video and the clear is global again -- a partial call would
+    delete the identities it was not given.
     """
-    conn.execute(
-        "DELETE FROM player_aliases WHERE source = 'consensus' AND video_id = ?",
-        (video_id,))
+    conn.execute("DELETE FROM player_aliases WHERE source = 'consensus'")
     n = 0
     for p in players:
+        # UPSERT, not INSERT OR REPLACE. REPLACE deletes the conflicting row
+        # before reinserting it, and hand_players references players without
+        # ON DELETE CASCADE -- so replacing a player that already has seats
+        # loaded raises a foreign key error. Which of load_hands and
+        # load_players runs first is a caller's choice, so neither order may
+        # be the broken one.
         conn.execute(
-            "INSERT OR REPLACE INTO players (player_id, display_name) VALUES (?, ?)",
+            """INSERT INTO players (player_id, display_name) VALUES (?, ?)
+               ON CONFLICT(player_id) DO UPDATE SET display_name = excluded.display_name""",
             (p.player_id, p.name),
         )
         for name, _count in p.variants:
             taken = conn.execute(
-                "SELECT source FROM player_aliases WHERE video_id = ? AND name = ?",
-                (video_id, name)).fetchone()
+                "SELECT source FROM player_aliases WHERE name = ?",
+                (name,)).fetchone()
             if taken and taken["source"] != "consensus":
                 continue        # a person decided this one; leave it alone
             conn.execute(
                 """INSERT OR REPLACE INTO player_aliases
-                   (video_id, name, player_id, source, confidence)
-                   VALUES (?,?,?,'consensus',?)""",
-                (video_id, name, p.player_id, p.confidence),
+                   (name, player_id, source, confidence)
+                   VALUES (?,?,'consensus',?)""",
+                (name, p.player_id, p.confidence),
             )
         n += 1
     conn.commit()
     return n
+
+
+def purge_orphan_players(conn: sqlite3.Connection) -> int:
+    """Drop players nothing points at any more. Returns how many went.
+
+    Player ids are derived from the cluster they came out of, so re-resolving
+    the corpus mints new ones and abandons the old. They are invisible in the
+    UI (every opponent query joins through hand_players) but they accumulate
+    across every reload, so they are swept once the load is finished -- after
+    the seats exist, never before, or this deletes rows that hand_players is
+    still pointing at.
+
+    Anything a note or a non-consensus alias refers to is kept: that is user
+    data, and the user decided it.
+    """
+    cur = conn.execute(
+        """DELETE FROM players WHERE player_id NOT IN
+             (SELECT player_id FROM hand_players WHERE player_id IS NOT NULL)
+           AND player_id NOT IN (SELECT player_id FROM player_aliases)
+           AND player_id NOT IN (SELECT player_id FROM notes)""")
+    conn.commit()
+    return cur.rowcount
 
 
 def _load_hand(conn, hand: Hand, seen_videos: set[str], seen_sessions: set[str]) -> None:
@@ -172,10 +211,12 @@ def _load_hand(conn, hand: Hand, seen_videos: set[str], seen_sessions: set[str])
     conn.execute(
         """INSERT OR REPLACE INTO hands
            (hand_id, video_id, table_session_id, frame_start, frame_end,
-            validity, confidence, hero_seat, button_seat, board, pot)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+            t_start_ms, t_end_ms, validity, confidence, hero_seat,
+            button_seat, board, pot)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         (hand.hand_id, hand.video_id, hand.table_session_id, hand.frame_start,
-         hand.frame_end, hand.validity, hand.confidence, hand.hero_seat,
+         hand.frame_end, hand.t_start_ms, hand.t_end_ms,
+         hand.validity, hand.confidence, hand.hero_seat,
          hand.button_seat, " ".join(hand.board) if hand.board else None, hand.pot),
     )
 

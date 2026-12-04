@@ -23,6 +23,7 @@ from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse,
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
+from railbird.db import queries
 from railbird.db.load import connect
 from railbird.export import read_hands
 from railbird.render import render
@@ -37,6 +38,17 @@ SAFE = re.compile(r"[^A-Za-z0-9._-]+")
 
 paths = Paths.under(DATA).ensure()
 templates = Jinja2Templates(directory=str(ROOT / "web" / "templates"))
+
+
+def hms(ms) -> str:
+    """Milliseconds into the video as h:mm:ss, for scrubbing back to a hand."""
+    if ms is None:
+        return "?"
+    total = int(ms) // 1000
+    return "%d:%02d:%02d" % (total // 3600, (total // 60) % 60, total % 60)
+
+
+templates.env.filters["hms"] = hms
 app = FastAPI(title="railbird")
 app.mount("/static", StaticFiles(directory=str(ROOT / "web" / "static")), name="static")
 
@@ -219,6 +231,40 @@ def _evidence_view(hand) -> list[dict]:
                     "read": read, "confidence": conf})
     return sorted(out, key=lambda d: (d["seat"] is None, d["seat"] or 0,
                                       d["field"], d["frame"]))
+
+
+@app.get("/opponents", response_class=HTMLResponse)
+def opponents(request: Request, q: str = ""):
+    """Search opponents. [REGISTRY SEAM -- see the scope note in CLAUDE.md.]
+
+    With identity resolution off there are no players, so this page is empty
+    rather than wrong -- which is the behaviour the seam is for.
+    """
+    conn = db()
+    try:
+        rows = queries.search_players(conn, q)
+        linked = conn.execute(
+            "SELECT COUNT(*) AS n FROM players").fetchone()["n"]
+        return templates.TemplateResponse(request, "opponents.html", {
+            "players": rows, "q": q, "linked": linked})
+    finally:
+        conn.close()
+
+
+@app.get("/opponent/{player_id}", response_class=HTMLResponse)
+def opponent(request: Request, player_id: str):
+    conn = db()
+    try:
+        prof = queries.player(conn, player_id)
+        if prof is None:
+            raise HTTPException(404, "no such player")
+        return templates.TemplateResponse(request, "opponent.html", {
+            "p": prof,
+            "sessions": queries.player_sessions(conn, player_id),
+            "hands": queries.player_hands(conn, player_id, limit=300),
+        })
+    finally:
+        conn.close()
 
 
 @app.get("/evidence/{name}")

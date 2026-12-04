@@ -53,7 +53,7 @@ def _seed():
         (VIDEO, "/tmp/seed.mov", "abc", 2346, 1736, 57.6, 45.0))
     conn.commit()
     load_jsonl(conn, artifact)
-    load_players(conn, players, VIDEO)
+    load_players(conn, players)
     conn.close()
 
 
@@ -177,3 +177,32 @@ def test_evidence_crops_are_reachable_and_contained():
         assert r.status_code in (400, 404), (bad, r.status_code)
     assert client.get("/evidence/nope.png").status_code == 404
     print("evidence crops           ok (linked, served, contained)")
+
+
+def test_opponent_pages():
+    """Search and profile render, and the profile is reachable from the search.
+
+    [REGISTRY SEAM.] Also pins the honest disclaimer onto the page: the
+    profile must not look like it is reporting WTSD% when it cannot.
+    """
+    import re
+
+    _seed()
+    client = TestClient(appmod.app)
+    r = client.get("/opponents")
+    assert r.status_code == 200
+    ids = re.findall(r'/opponent/([0-9a-f]{16})', r.text)
+    assert len(ids) == 2, ids               # hero and one opponent
+
+    # Findable by a raw read as well as by the resolved name.
+    assert client.get("/opponents?q=Stepanyan").text.count("/opponent/") >= 1
+    assert "No opponent matches" in client.get("/opponents?q=zzzznope").text
+
+    body = client.get(f"/opponent/{ids[0]}").text
+    assert body.count("<h2") >= 4           # stats, sessions, aliases, hands
+    assert "Most recent sessions" in body
+    assert "WTSD" in body and "not recoverable at the rates" in body
+    # The flagged hands are shown as excluded, not dropped: 1 of 3 is clean.
+    assert "hands faced" in body
+    assert client.get("/opponent/0000000000000000").status_code == 404
+    print("opponent pages           ok (search, profile, honest disclaimer)")

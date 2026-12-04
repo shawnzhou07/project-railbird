@@ -16,8 +16,11 @@ import traceback
 from dataclasses import dataclass
 from pathlib import Path
 
-from railbird.db.load import connect, load_jsonl, load_players
-from railbird.pipeline import PARSER_VERSION, ParseProgress, parse
+from railbird.db.load import (HAND_TABLES, connect, load_hands,
+                             load_players, purge_orphan_players,
+                             rebuild)
+from railbird.pipeline import (PARSER_VERSION, ParseProgress, parse,
+                               relink)
 from railbird.video import probe
 
 # Progress is written at most this often. Without it a 1 fps parse writes to
@@ -93,9 +96,21 @@ def run(paths: Paths, video_id: str, video_path: Path, *, fps: float = 1.0,
         result = parse(video_path, out=out, fps=fps, workers=workers,
                        link_players=link_players, on_progress=on_progress,
                        evidence_dir=paths.out / "evidence")
-        if result.players:
-            load_players(conn, result.players, video_id)
-        load_jsonl(conn, out)
+        # Reload the WHOLE corpus, not just the video that was parsed. An
+        # opponent is only linked across recordings by a resolution that can
+        # see every recording, so a new ingest changes identities in the
+        # videos already loaded -- their seats have to be rewritten too. The
+        # hand tables are cleared and replayed from the artifacts; the videos
+        # rows are left alone because they hold what no artifact carries.
+        if link_players:
+            hands, players = relink(paths.out)
+            rebuild(conn, HAND_TABLES)
+            load_hands(conn, hands)
+            load_players(conn, players)
+            purge_orphan_players(conn)
+        else:
+            # Identity off: load this video alone and touch nothing else.
+            load_hands(conn, result.hands)
         conn.execute(
             "UPDATE videos SET status='done', progress=1.0 WHERE video_id=?",
             (video_id,))

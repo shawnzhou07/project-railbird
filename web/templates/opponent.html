@@ -1,0 +1,146 @@
+{% extends "base.html" %}
+{% block title %}{{ p.display_name }} — railbird{% endblock %}
+{% block body %}
+<nav class="crumb"><a href="/opponents">← opponents</a></nav>
+
+<section class="card">
+  <h1>{{ p.display_name or '(unnamed)' }}
+    {% if p.is_hero %}<span class="pill hero">hero</span>{% endif %}</h1>
+  <div class="stats">
+    <div><b>{{ p.hands }}</b><span>hands faced</span></div>
+    <div><b>{{ p.sessions }}</b><span>table sessions</span></div>
+    <div><b>{{ p.videos }}</b><span>recordings</span></div>
+    <div><b>{{ p.hands_ok }}</b><span>clean</span></div>
+    <div><b class="{% if p.flagged %}err{% endif %}">{{ p.flagged }}</b><span>flagged</span></div>
+  </div>
+</section>
+
+<section class="card">
+  <h2>What the records witness</h2>
+  <table class="grid kv">
+    <tbody>
+      <tr><th>Dealt in</th>
+        <td>{{ p.dealt_in }}
+          <span class="dim">of {{ p.hands_ok }} clean hands</span></td></tr>
+      <tr><th>Still holding cards at the end</th>
+        <td>
+          {% if p.dealt_in %}
+            {{ '%.0f'|format(100 * p.still_in / p.dealt_in) }}%
+            <span class="dim">{{ p.still_in }} / {{ p.dealt_in }} dealt in</span>
+          {% else %}<span class="dim">—</span>{% endif %}
+        </td></tr>
+      <tr><th>Stack</th>
+        <td>
+          {% if p.stack.n %}
+            {{ '%.1f'|format(p.stack.mean) }} BB mean
+            <span class="dim">{{ '%.0f'|format(p.stack.lo) }}–{{ '%.0f'|format(p.stack.hi) }} BB
+            over {{ p.stack.n }} reads</span>
+          {% else %}<span class="dim">no stack read</span>{% endif %}
+        </td></tr>
+      <tr><th>Hole cards seen</th>
+        <td>{{ p.cards_seen }}
+          <span class="dim">cards are only visible for hero, or at showdown</span></td></tr>
+      <tr><th>Stakes</th>
+        <td>{% for s in p.stakes %}<span class="pill">{{ s.pool }}
+          ${{ '%g'|format(s.sb) }}/${{ '%g'|format(s.bb) }}{% if s.ante %}
+          (${{ '%g'|format(s.ante) }}){% endif %} · {{ s.hands }}</span>
+        {% endfor %}</td></tr>
+      {% if p.dealt_unknown %}
+      <tr><th>Excluded as unknowable</th>
+        <td>{{ p.dealt_unknown }}
+          <span class="dim">clean hands whose deal was never observed, so
+          "dealt in" cannot be told from "folded before the first frame"</span></td></tr>
+      {% endif %}
+    </tbody>
+  </table>
+  <p class="note">Rates are over <strong>clean hands only</strong>, and the
+  denominator is printed beside each one. {{ p.flagged }} flagged hand(s) are
+  excluded and counted rather than dropped: occlusion clusters by table and
+  seat, so a rate quoted without its exclusions is biased exactly where it
+  matters.</p>
+  <p class="note"><strong>Not here yet:</strong> WTSD%, 3bet%, VPIP and the
+  rest of the usual battery. Every one of them is a function of who acted and
+  in what order, and turn order is not recoverable at the rates this parses
+  at — 13–27% of turns last under a second, so a sampled frame falls between
+  them. Those stats arrive with v1.5 burst sampling, not with a better query.</p>
+</section>
+
+<section class="card">
+  <h2>Most recent sessions <span class="dim">({{ sessions|length }})</span></h2>
+  {% if not sessions %}
+    <p class="dim">None.</p>
+  {% else %}
+  <table class="grid">
+    <thead><tr>
+      <th>table</th><th>stakes</th><th class="num">hands</th>
+      <th class="num">clean</th><th>seat</th><th class="num">mean stack</th>
+      <th>when</th>
+    </tr></thead>
+    <tbody>
+    {% for s in sessions %}
+      <tr>
+        <td><a href="/video/{{ s.video_id }}">{{ s.game }} {{ s.pool }}
+          {{ s.table_no }}</a>
+          {% if s.max_seats %}<span class="dim">{{ s.max_seats }}-max</span>{% endif %}</td>
+        <td>${{ '%g'|format(s.sb) }}/${{ '%g'|format(s.bb) }}</td>
+        <td class="num">{{ s.hands }}</td>
+        <td class="num">{{ s.hands_ok }}</td>
+        <td class="num {% if ',' in (s.seats or '') %}err{% endif %}">{{ s.seats }}</td>
+        <td class="num">{% if s.mean_stack %}{{ '%.0f'|format(s.mean_stack) }} BB
+          {% else %}—{% endif %}</td>
+        <td class="dim mono">{{ s.t_from|hms }}–{{ s.t_to|hms }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <p class="note">Most recent first, by when the recording was ingested and
+  then by position within it — a screen recording carries no wall clock, so
+  that is the only honest ordering. The times are offsets into the video, so a
+  session can be found again by scrubbing there. More than one seat in a single
+  session is shown in red: a player's seat is fixed for a session, so two means
+  either a geometry misread or a bad merge.</p>
+  {% endif %}
+</section>
+
+<section class="card">
+  <h2>How this identity was resolved <span class="dim">({{ p.aliases|length }} reads)</span></h2>
+  <table class="grid">
+    <thead><tr><th>read as</th><th>source</th><th class="num">hands</th>
+      <th class="num">agreement</th></tr></thead>
+    <tbody>
+    {% for a in p.aliases %}
+      <tr><td class="mono">{{ a.name }}</td><td>{{ a.source }}</td>
+        <td class="num">{{ a.reads }}</td>
+        <td class="num">{% if a.confidence is not none %}{{ '%.0f'|format(100 * a.confidence) }}%{% else %}—{% endif %}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <p class="note">These raw reads were clustered into one person. This is the
+  audit trail for the identity itself — if two names here are not the same
+  player, every number above is wrong, and this is where that shows.</p>
+</section>
+
+<section class="card">
+  <h2>Hands <span class="dim">({{ hands|length }})</span></h2>
+  <table class="grid">
+    <thead><tr><th>hand</th><th>table</th><th>seat</th><th>board</th>
+      <th class="num">stack</th><th>end</th><th>validity</th><th>at</th></tr></thead>
+    <tbody>
+    {% for h in hands %}
+      <tr>
+        <td><a class="mono" href="/hand/{{ h.hand_id }}">{{ h.hand_id[:8] }}</a></td>
+        <td>{{ h.pool }} {{ h.table_no }}</td>
+        <td class="num">{{ h.seat }}</td>
+        <td class="mono">{{ h.board or '—' }}</td>
+        <td class="num">{% if h.stack %}{{ '%.0f'|format(h.stack) }}{% else %}?{% endif %}</td>
+        <td>{% if h.dealt_in == 0 %}<span class="dim">not dealt in</span>
+            {% elif h.dealt_in is none %}<span class="dim">unknown</span>
+            {% elif h.has_cards %}held cards{% else %}folded{% endif %}</td>
+        <td><span class="pill v-{{ h.validity }}">{{ h.validity }}</span></td>
+        <td class="dim mono">{{ h.t_start_ms|hms }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endblock %}

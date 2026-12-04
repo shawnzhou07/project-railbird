@@ -24,8 +24,9 @@ everything needed should come up from a clean checkout.
 - Detect occlusion: when the screen is blocked (overlays, dialogs, the
   mouse, a window raised over another), mark affected hands invalid or
   partial rather than guessing. Surface a per-hand error/confidence rate.
-- Identify opponents that persist across tables within a single video.
-  Linking identities across videos is v2 — see Player identity.
+- Identify opponents that persist across tables AND across recordings.
+  Identity is resolved over the whole corpus at once, not per video —
+  see Player identity.
 - Render one hand as plain text, enough to eyeball that it is correct.
 - Web app: upload a video, see ingest state and progress, see errors and
   the percentage of hands that failed or came back partial, and browse
@@ -38,25 +39,41 @@ higher fps around detected action, plus an explicit uncertainty on every
 interval. Design the schema for it in v1, populate it in v1.5.
 
 **v2 — opponent search and stats**
-Search by opponent; per-street aggregates (preflop/flop/turn/river),
-WTSD%, 3bet%, and the rest of the usual battery, computed across sessions.
+Search by opponent — DONE, pulled forward into v1: `/opponents`, matching
+the resolved name and every raw read behind it, plus a per-opponent profile
+with the sessions they were faced in, most recent first.
+
+Still v2, and blocked on v1.5 rather than on query work: per-street
+aggregates (preflop/flop/turn/river), WTSD%, 3bet% and the rest of the
+usual battery. Every one of those is a function of who acted and in what
+order, and `actions` is a lower bound rather than a transcript until burst
+sampling lands. Do not compute them from what is there now — the
+denominator would not be defensible. `db/queries.py` reports only what the
+records witness, and says so on the page.
 
 **v3 — assisted review**
 Ask questions over the corpus ("any hands that stand out against this
 opponent?") and generate per-opponent notes.
 
 ## Scope note — read before building the player registry
-Reconstructing the user's own hands for review is the core goal and is
-uncontroversial. Opponent identity tracking across sessions, and the v2
-aggregate stats built on it, are the part that runs into GGPoker's rules
-on third-party data collection and assistance — this is the shape of thing
-their terms prohibit, and enforcement is account-level.
+DECIDED (2026-12-04, by the user): opponents are tracked across tables and
+across sessions, and that is the DEFAULT. The user's position is that
+GGPoker does not prohibit this. An earlier draft of this note treated it as
+likely to breach their third-party-data rules; that judgement was the
+user's to make and they have made it. Do not re-litigate it, and do not
+quietly narrow the feature on those grounds.
 
-That is the user's decision to make, not a reason to stop building. But it
-constrains the architecture: keep opponent identity and opponent-derived
-stats behind a single seam (`registry.py` plus the `players` /
-`player_observations` tables) so the whole capability can be disabled
-without touching ingest, hand reconstruction, or hero-only review.
+The seam stays, for engineering reasons rather than legal ones, and they
+are good enough on their own: opponent identity is the one part of this
+system built on OCR of 30px text that has no ground truth to check against,
+so it must be possible to turn off and re-run independently of everything
+else. Keep opponent identity and opponent-derived stats behind a single
+seam — `registry.py`, `db/queries.py`, and the `players` /
+`player_observations` / `player_aliases` tables — so the capability can be
+disabled without touching ingest, hand reconstruction, or hero-only review.
+`link_players=False` (CLI `--no-link`, the web app's checkbox) is that
+switch; it skips resolution but still records raw names per hand, so
+turning it off is not a privacy mode and must not be described as one.
 
 ## Verified findings — do not rediscover these
 
@@ -199,7 +216,26 @@ identical once written, and they mean different things:
 ### Player identity resolution
 Seat names are OCR'd from small text and come back noisy, so one opponent
 becomes several strings. Never key stats on a raw string: resolve to a
-`player_id` first. The ladder, cheapest rung first:
+`player_id` first.
+
+**Scope: the whole corpus, in one pass.** `pipeline.relink` reads every
+JSONL artifact and resolves them together, because an opponent met in two
+recordings can only be joined by something that can see both at once.
+`parse` also resolves within the video it is parsing, so each artifact
+stands on its own, and relink then supersedes it. Both are the same
+`resolve`, at two scopes. Consequences worth knowing before touching this:
+- Ingesting a new video changes identities in the videos already loaded,
+  so the hand tables are cleared and replayed on every ingest. Cheap at
+  this scale (hundreds of hands); revisit if that stops being true.
+- `player_id` is derived from the cluster, so re-resolving mints new ids
+  and abandons the old. Never store anything against a `player_id` that
+  cannot be rebuilt — except `notes` and `identity_decisions`, which are
+  user data and are keyed so they survive.
+- The same-hand and same-session vetoes in `_compatible` key on globally
+  unique hand and session ids, so they do the right thing across videos
+  with no change.
+
+The ladder, cheapest rung first:
 
 1. **Within-session per-seat consensus (v1).** A seat held for N frames
    gives N reads of one name. Vote across them — modal string, or
@@ -207,10 +243,16 @@ becomes several strings. Never key stats on a raw string: resolve to a
    single biggest win and it is a dozen lines. Seat number is a
    WITHIN-session anchor only and is discarded afterwards; people sit
    elsewhere on other days and that is irrelevant here.
-2. **Per-character confidence as wildcards (v1).** Use Tesseract's TSV
-   output, not plain text. A low-confidence character becomes a wildcard,
-   so `Fish_S?ayer88` matches both candidates. Much stronger than plain
-   edit distance, nearly free.
+2. **Per-character confidence as wildcards — MEASURED AND REJECTED.** Do
+   not build this. TSV reports confidence per WORD and a seat name is one
+   word; hOCR does report per character, and it does not discriminate:
+   median 98.6 on characters that were right against 97.9 on characters
+   that were wrong, with no wrong character below 70. Tesseract is
+   confidently wrong, so wildcarding the doubtful characters wildcards
+   nothing. What replaced it, and works: character-wise voting ACROSS
+   tables (`registry.vote`) — the errors are systematic per seat, so
+   per-seat voting locks a mistake in while cross-table voting recovers
+   the name exactly. See the docstring in `registry.py` for the numbers.
 3. **OCR-weighted fuzzy match (v2).** Edit distance where confusion pairs
    (0/O, 1/l/I, 8/B, 5/S, rn/m) cost a fraction of an arbitrary
    substitution.
@@ -253,8 +295,8 @@ duration on the `videos` row so the parse is attributable to something.
                         progress, error summary, parser version
     table_sessions      a table observed over a contiguous span
     hands               hand_id PK (deterministic), table_session,
-                        start/end frame + time, board, pot, hero_seat,
-                        validity, confidence
+                        frame_start/end AND t_start_ms/t_end_ms, board,
+                        pot, hero_seat, validity, confidence
     hand_players        hand_id, seat, player_id, position, stack,
                         hole_cards (null unless known)
     actions             hand_id, street, seq, player_id, action, amount,
@@ -262,7 +304,9 @@ duration on the `videos` row so the parse is attributable to something.
     occlusions          hand_id, frame span, region, cause, what it cost
     player_observations raw per-hand OCR of a seat name, with confidence
     players             resolved identity  [REGISTRY SEAM — see scope note]
-    player_aliases      observation -> player mapping, auto or manual
+    player_aliases      raw read -> player, auto or manual. Keyed on the
+                        NAME alone: identity resolves corpus-wide, so one
+                        name is one player across every recording
     identity_decisions  pairwise same/not-same verdicts, auto or manual,
                         USER DATA  [REGISTRY SEAM]
     evidence            cropped PNG of a field's source region, kept for
@@ -286,14 +330,23 @@ Three decisions in that sketch worth stating plainly:
    permanently.
 
 3. **Timing columns exist from v1, unpopulated.** `t_ms` with
-   `t_uncertainty_ms` alongside it. At 1fps uncertainty is ±500ms, which
-   is useless for snap-vs-tank and must be visible as such rather than
-   implied by a bare timestamp.
+   `t_uncertainty_ms` alongside it, on `actions`. At 1fps uncertainty is
+   ±500ms, which is useless for snap-vs-tank and must be visible as such
+   rather than implied by a bare timestamp.
+
+   `hands.t_start_ms` / `t_end_ms` ARE populated, and are not the same
+   thing: they say where in the video a hand sits, not how long an action
+   took. Use them, not `frame_start`, for anything a human reads or sorts
+   on. A frame index counts SAMPLED frames, so it changes meaning with
+   `--fps` and is not comparable between two parses of one video.
 
 ### Services
     railbird/           parse pipeline (below), pure Python, no web deps
-    railbird/db/        schema, JSONL -> SQLite loader, queries
-    server/             FastAPI: upload, job status, hand browse/search
+    railbird/db/        schema.sql, load.py (JSONL -> SQLite),
+                        queries.py (opponent search + aggregates)
+                        [queries.py is REGISTRY SEAM]
+    server/             FastAPI: upload, job status, hand browse,
+                        opponent search + profiles
     web/                server-rendered templates; no SPA for v1
 
 Ingest is a background job writing progress to the `videos` row; the upload
