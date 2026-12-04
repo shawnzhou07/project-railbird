@@ -22,6 +22,10 @@ FRAME = ROOT / "frames" / "pv_001.png"
 FRAME_565 = ROOT / "frames" / "survey20" / "s565.png"
 # Five seconds later: the same hand, now at showdown with two hands face up.
 FRAME_SHOWDOWN = ROOT / "frames" / "pv_006.png"
+# Purple 01 mid-hand, read by eye: Jay321 in for 0.5 BB and folding, el_parcero
+# in for 1 BB, lanbo_one raising to 2 BB, 1.8 BB already in the middle, and
+# only those last two still live. Every number here came from the screenshot.
+FRAME_BETS = ROOT / "frames" / "pv_011.png"
 
 
 def test_title_parsing():
@@ -283,6 +287,51 @@ def test_occlusion_causes():
     print(f"occlusion causes         ok ({total}/{total} readable plates clean)")
 
 
+def test_bet_labels_on_real_frame():
+    """Chip amounts on the felt, and the arithmetic that checks them.
+
+    GG prints its own "Total Pot" caption, so the bets plus the collected pile
+    must add up to it. That is an end-to-end check no single reading can fake.
+    """
+    if not FRAME_BETS.exists():
+        print("bet labels               SKIP (no frames/pv_011.png)")
+        return
+    import cv2
+
+    from railbird.frame import read_frame
+
+    table = read_frame(cv2.imread(str(FRAME_BETS)), 11).tables[1]
+    bets = {s.seat: s.committed for s in table.seats if s.committed is not None}
+    assert sorted(bets.values()) == [0.5, 1.0, 2.0], bets
+    assert table.centre_pile == 1.8, table.centre_pile
+    assert table.pot == 5.3, table.pot
+    assert abs(table.centre_pile + sum(bets.values()) - table.pot) < 0.051
+    print(f"bet labels               ok (bets {sorted(bets.values())} "
+          f"+ pile {table.centre_pile} == pot {table.pot})")
+
+
+def test_folded_plates_read_as_dim():
+    """GG dims a seat's plate once it is out of the hand. On this frame only
+    el_parcero and lanbo_one are still in, and both of them are betting."""
+    if not FRAME_BETS.exists():
+        print("folded plates            SKIP (no frames/pv_011.png)")
+        return
+    import cv2
+
+    from railbird.frame import read_frame
+
+    table = read_frame(cv2.imread(str(FRAME_BETS)), 11).tables[1]
+    live = {s.seat for s in table.seats if s.has_cards}
+    betting = {s.seat for s in table.seats if s.committed and s.committed >= 1.0}
+    assert len(live) == 2, {s.seat: s.has_cards for s in table.seats}
+    assert betting <= live, (betting, live)
+    # A seat GG labelled "Fold" can never be lit -- two independent signals.
+    folded_pill = {s.seat for s in table.seats if s.action == "fold"}
+    assert not (folded_pill & live), (folded_pill, live)
+    print(f"folded plates            ok ({len(live)} live, "
+          f"{len(table.seats) - len(live)} dim, fold pill agrees)")
+
+
 def main():
     test_title_parsing()
     test_stack_parsing()
@@ -295,6 +344,8 @@ def main():
     test_pot_parsing()
     test_frame_state_on_real_frame()
     test_occlusion_causes()
+    test_bet_labels_on_real_frame()
+    test_folded_plates_read_as_dim()
     print("\nall cv checks passed")
 
 

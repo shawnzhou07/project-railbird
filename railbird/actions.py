@@ -1,0 +1,199 @@
+"""Reconstruct a hand's actions from what persists on the felt.
+
+The honest constraint first: at 1fps this is a LOWER BOUND on the action, not
+a transcript. Two actions inside one sampling interval are seen as one state
+change, and the order of simultaneous changes across seats is not observed at
+all. Every action produced here says so in its confidence, and `gaps()` reports
+how much of the hand went unobserved so a caller can judge the rest.
+
+What it reads, in order of how much it can be trusted:
+
+1. Committed chips. Each seat's bet sits on the felt for the whole street, so a
+   rise from one frame to the next is direct evidence that the seat acted, and
+   the amount is the bet size. This is the backbone -- 370 labels were read
+   across the 60-frame slice against 37 action pills.
+2. The plate going dim. GG dims a seat once it is out of the hand, measured as
+   a clean split (live peaks at V 253, folded at V 154). A live->dim transition
+   is a fold, and it agreed with every one of the 17 "Fold" pills read.
+3. The action pill. Transient -- caught in 22 of 60 frames -- so it cannot
+   carry the reconstruction, but it is the ONLY evidence of a check, which
+   moves no chips and does not dim the plate.
+
+Blinds are not inferred from chip movement: they are already on the felt at the
+first frame, so an opening commitment matching the title's sb/bb is recorded as
+a post rather than as a bet nobody was seen to make.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from .model import Action, Street, TableId
+
+BOARD_STREET: list[tuple[int, Street]] = [
+    (0, "preflop"), (3, "flop"), (4, "turn"), (5, "river"),
+]
+
+# A reading is only believed when it is confirmed, so confidences here say what
+# backed the action rather than how sharp the pixels were.
+CONF_CHIPS_AND_PILL = 0.9      # the amount moved and GG named the action
+CONF_CHIPS = 0.7               # the amount moved; the kind is inferred
+CONF_DIM = 0.7                 # the plate went dim
+CONF_PILL_ONLY = 0.5           # only the transient label, no persistent change
+
+# Chip labels are read to one decimal, so two readings of one amount can differ
+# by a rounding step without either being wrong.
+EPS = 0.051
+
+
+def street_of(board_len: int) -> Street:
+    street: Street = "preflop"
+    for n, name in BOARD_STREET:
+        if board_len >= n:
+            street = name
+    return street
+
+
+@dataclass
+class Gap:
+    """A stretch of a hand that was not observed closely enough to transcribe."""
+    frame_start: int
+    frame_end: int
+    reason: str
+
+
+def _blind_kind(amount: float, table: TableId | None, posted: set[str]) -> str | None:
+    """Whether a preflop commitment is a blind being posted.
+
+    A blind cannot be told from a voluntary bet by its size alone: a limp is
+    exactly one big blind, the same as the big blind itself. What separates
+    them is that each blind is posted ONCE per hand, so the first commitment of
+    each size is the post and any later one of that size is a call. `posted`
+    carries that across frames.
+    """
+    # UNITS: chip labels on the felt are denominated in big blinds ("0.5 BB"),
+    # while TableId carries the stakes in dollars ($0.25/$0.50). Comparing them
+    # directly makes the small blind's 0.5 BB label match the $0.50 big blind.
+    # Everything below is in big blinds.
+    if table is None or not table.bb:
+        return None
+    for name, value in (("sb", table.sb / table.bb), ("bb", 1.0)):
+        if value and abs(amount - value) < EPS and name not in posted:
+            posted.add(name)
+            return "post"
+    return None
+
+
+def reconstruct(tables, frames, table: TableId | None) -> tuple[list[Action], list[Gap]]:
+    """Derive actions for one hand.
+
+    `tables` are that hand's per-frame TableStates in order and `frames` their
+    frame numbers. Returns the actions and the gaps that could not be read.
+    """
+    actions: list[Action] = []
+    gaps: list[Gap] = []
+    if not tables:
+        return actions, gaps
+
+    seq = 0
+    committed: dict[int, float] = {}      # seat -> chips in, this street
+    live: dict[int, bool] = {}            # seat -> plate lit, last time it was judged
+    street = street_of(len(tables[0].board))
+    opened = False                        # has anyone voluntarily bet this street
+    posted: set[str] = set()              # which blinds have been seen posted
+    folded: set[int] = set()
+
+    for idx, (t, frame) in enumerate(zip(tables, frames)):
+        now = street_of(len(t.board))
+        if now != street:
+            # Chips are swept into the middle between streets, so nothing
+            # carries over. Starting clean is what keeps a new street's first
+            # bet from reading as a raise over the last street's total.
+            street, committed, opened = now, {}, False
+
+        for s in sorted(t.seats, key=lambda x: x.seat):
+            was_live = live.get(s.seat)
+            if s.has_cards is not None:
+                if was_live is True and s.has_cards is False:
+                    actions.append(Action(
+                        street=street, seq=seq, seat=s.seat, kind="fold",
+                        frame=frame, confidence=(
+                            CONF_CHIPS_AND_PILL if s.action == "fold" else CONF_DIM),
+                    ))
+                    seq += 1
+                    folded.add(s.seat)
+                elif was_live is False and s.has_cards is True:
+                    # Nobody comes back from a fold. Either the plate was
+                    # misjudged or this seat index is being shared by two
+                    # players, and both are worth saying out loud.
+                    folded.discard(s.seat)
+                    gaps.append(Gap(frame, frame,
+                                    f"seat {s.seat} read as live again after folding"))
+                live[s.seat] = s.has_cards
+
+            if s.committed is None:
+                continue
+            before = committed.get(s.seat, 0.0)
+            if s.committed <= before + EPS:
+                committed[s.seat] = max(before, s.committed)
+                continue
+
+            # The seat put chips in. What KIND depends on what it had to match.
+            to_match = max([v for k, v in committed.items() if k != s.seat],
+                           default=0.0)
+            blind = (_blind_kind(s.committed, table, posted)
+                     if street == "preflop" and not opened else None)
+            if blind:
+                kind = blind
+            elif not opened and to_match <= EPS:
+                kind, opened = "bet", True
+            elif s.committed <= to_match + EPS:
+                kind = "call"
+            else:
+                kind, opened = "raise", True
+
+            # GG's own label wins over the inference when both are present --
+            # it knows whether a matching amount was a call or an all-in.
+            named = s.action if s.action in ("bet", "raise", "call", "allin") else None
+            confidence = CONF_CHIPS
+            if named:
+                kind, confidence = named, CONF_CHIPS_AND_PILL
+
+            if s.seat in folded:
+                gaps.append(Gap(frame, frame,
+                                f"seat {s.seat} committed chips after folding; "
+                                f"{kind} {s.committed:g} BB not recorded"))
+                committed[s.seat] = s.committed
+                continue
+            actions.append(Action(
+                street=street, seq=seq, seat=s.seat, kind=kind,
+                # The amount a seat is in FOR on this street, not the increment:
+                # that is how a raise is quoted, and it is what was measured.
+                amount=s.committed, frame=frame, confidence=confidence,
+            ))
+            seq += 1
+            committed[s.seat] = s.committed
+
+        # A check moves no chips and does not dim the plate, so the transient
+        # label is the only thing that can ever show one.
+        for s in sorted(t.seats, key=lambda x: x.seat):
+            if s.action != "check":
+                continue
+            if any(a.seat == s.seat and a.street == street and a.kind == "check"
+                   and a.frame == frame for a in actions):
+                continue
+            actions.append(Action(
+                street=street, seq=seq, seat=s.seat, kind="check",
+                frame=frame, confidence=CONF_PILL_ONLY,
+            ))
+            seq += 1
+
+        if idx and frames[idx] - frames[idx - 1] > 1:
+            gaps.append(Gap(frames[idx - 1], frames[idx],
+                            "frames not sampled; actions inside are unobserved"))
+
+    if len(frames) > 1:
+        gaps.append(Gap(frames[0], frames[-1],
+                        f"sampled at {len(frames)} frames over "
+                        f"{frames[-1] - frames[0] + 1}; order within a frame is not observed"))
+    return actions, gaps

@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 
+from . import bets as bets_mod
 from . import cards as cards_mod
 from . import occlusion as occlusion_mod
 from . import seats as seats_mod
@@ -75,6 +76,14 @@ RING_CENTRE = (0.50, 0.55)
 # that, and still a third of the ~0.09 gap between neighbouring chairs.
 SNAP_TOL = 0.03
 
+# A chip label nearer the middle than this is the collected pile, not a bet.
+# Measured: the pile sits at (0.50, 0.60) and the innermost seat bet at radius
+# 0.19, so the gap is wide.
+PILE_RADIUS = 0.09
+# How far off a seat's ray a bet may sit. Chairs are ~0.70 rad apart on a
+# 9-ring, so half that still cannot reach the neighbour.
+BET_ANGLE_TOL = 0.35
+
 
 @dataclass
 class SeatState:
@@ -92,6 +101,12 @@ class SeatState:
     is_hero: bool = False
     is_dealer: bool = False
     action: str | None = None
+    # Chips this seat has pushed out on the current street. Unlike the action
+    # label this persists until the street is collected, so it is readable from
+    # any frame in the street rather than only the one the label flashed on.
+    committed: float | None = None
+    # Still in the hand. None = could not be judged, which is not "folded".
+    has_cards: bool | None = None
     hole_cards: list[str] = field(default_factory=list)
     hole_confidence: float | None = None
 
@@ -110,6 +125,11 @@ class TableState:
     board_confidence: float | None = None
     pot: float | None = None
     pot_text: str = ""
+    # Chips already collected into the middle, read off the felt. Distinct from
+    # `pot`, which is GG's own "Total Pot" caption: the caption includes the
+    # live bets, the pile does not, and having both is what makes it possible
+    # to tell a misread from a genuine disagreement.
+    centre_pile: float | None = None
     dealer_seat: int | None = None
     notes: list[str] = field(default_factory=list)
 
@@ -292,6 +312,47 @@ def split_cards(card_list, chairs: list[tuple[int, tuple[float, float]]]):
     return board, hole
 
 
+def assign_bets(state: TableState, labels) -> None:
+    """Attach each chip label on the felt to the seat that pushed it out.
+
+    A bet is laid on the ray from the middle of the table toward its seat, so
+    matching on RING ANGLE is what identifies the owner -- not nearest
+    neighbour, which hands a bet to whichever plate happens to be closest when
+    two seats sit side by side. A label close to the middle is the collected
+    pile and belongs to no seat.
+    """
+    cx, cy = RING_CENTRE
+    for label in labels:
+        radius = math.dist(label.anchor, (cx, cy))
+        if radius < PILE_RADIUS:
+            # Keep the largest: the collected pile is a single label, and the
+            # rake/jackpot captions that share the middle read smaller.
+            if state.centre_pile is None or label.amount > state.centre_pile:
+                state.centre_pile = label.amount
+            continue
+        if not state.seats:
+            continue
+        angle = ring_angle(label.anchor)
+        seat = min(state.seats,
+                   key=lambda st: _angle_gap(angle, ring_angle(st.anchor)))
+        if _angle_gap(angle, ring_angle(seat.anchor)) > BET_ANGLE_TOL:
+            state.notes.append(
+                f"bet {label.amount:g} BB: on the felt but not aligned to a seat")
+            continue
+        # Two labels on one ray means one of them was misread; keep neither
+        # rather than guessing which.
+        if seat.committed is not None and seat.committed != label.amount:
+            state.notes.append(f"seat {seat.seat}: two different bet amounts read")
+            seat.committed = None
+            continue
+        seat.committed = label.amount
+
+
+def _angle_gap(a: float, b: float) -> float:
+    d = abs(a - b) % (2 * math.pi)
+    return min(d, 2 * math.pi - d)
+
+
 def read_table(frame: np.ndarray, window: windows_mod.TableWindow, slot: int) -> TableState:
     title = title_mod.read_title(frame, window)
     state = TableState(
@@ -324,7 +385,7 @@ def read_table(frame: np.ndarray, window: windows_mod.TableWindow, slot: int) ->
         tmp.append(SeatState(
             seat=i, anchor=sr.anchor, name=sr.name, name_text=sr.name_text,
             stack=sr.stack, stack_text=sr.stack_text, is_hero=sr.is_hero,
-            is_dealer=False, action=sr.action,
+            is_dealer=False, action=sr.action, has_cards=sr.has_cards,
             stack_box=sr.stack_box, name_box=sr.name_box,
         ))
     state.seats = sorted(tmp, key=lambda s: s.seat)
@@ -391,6 +452,8 @@ def read_table(frame: np.ndarray, window: windows_mod.TableWindow, slot: int) ->
     state.pot, state.pot_text = read_pot(win)
     if state.pot is None:
         state.notes.append("pot: unreadable")
+
+    assign_bets(state, bets_mod.read_labels(win))
 
     found = seats_mod.find_dealer(win)
     if found is None:

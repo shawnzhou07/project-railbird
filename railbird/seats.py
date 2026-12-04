@@ -70,8 +70,9 @@ NAME_S_MAX = 40
 GLYPH_H_MIN, GLYPH_H_MAX = 0.35, 1.8   # multiples of stack height
 
 # --- Action badge -------------------------------------------------------------
-# GG paints the last action over the top of the seat plate: red for Fold, amber
-# for the rest. Measured on a folded seat, the badge sits 1.3-4.0 stack-heights
+# GG paints the last action over the top of the seat plate, colour-coded by
+# action: red for Fold, cyan for Bet/Raise, amber for the rest. Measured on a
+# folded seat, the badge sits 1.3-4.0 stack-heights
 # above the stack line and is about as wide. A saturated red blob is NOT enough
 # on its own -- a red avatar ring sits in the same band and is the same size --
 # so the badge is only accepted once OCR reads a known action word.
@@ -79,6 +80,10 @@ BADGE_TOP, BADGE_BOTTOM = 4.2, 1.2      # multiples of stack height, above stack
 BADGE_HALF_W = 0.075                    # fraction of window width
 BADGE_RED = (((0, 150, 110), (8, 255, 255)), ((172, 150, 110), (180, 255, 255)))
 BADGE_AMBER = (((16, 150, 140), (32, 255, 255)),)
+# Cyan, for Bet and Raise. Measured by cropping to confirmed pills and taking
+# the median hue: Fold came back 176-178 (red), check 23 (amber), and Bet/Raise
+# 95-96, which no mask covered -- so every aggressive action was being missed.
+BADGE_CYAN = (((88, 110, 110), (104, 255, 255)),)
 # Gate on badge SHAPE, not on how much badge-coloured pixel is in the band. A
 # fraction test passes on 87% of seat-reads because a country flag and a round
 # avatar ring share the band and the colours; requiring a wide, short blob is
@@ -86,6 +91,16 @@ BADGE_AMBER = (((16, 150, 140), (32, 255, 255)),)
 BADGE_MIN_W = 0.040      # fraction of window width
 BADGE_MIN_H = 0.013      # fraction of window height
 BADGE_MIN_ASPECT = 1.5
+BADGE_PAD = 3            # pixels of margin around the pill, for OCR
+# --- Folded or live --------------------------------------------------------
+# GG dims a seat's whole plate once the player is out of the hand. Measured on
+# one frame of Purple 01, over the cyan pixels of the stack line: two live
+# seats peaked at V 253-254, six folded ones at V 154-160. Nothing lands in
+# between, so the test is the peak rather than the mean, which the dimmed
+# antialiasing drags around.
+LIT_V = 200
+LIT_HUE = (85, 115)      # the cyan of stack text
+LIT_S_MIN = 80
 ACTIONS = {
     "fold": "fold", "check": "check", "call": "call", "bet": "bet",
     "raise": "raise", "allin": "allin", "all in": "allin", "all-in": "allin",
@@ -161,6 +176,9 @@ class SeatRead:
     action_text: str
     stack_box: tuple[int, int, int, int]   # absolute, in frame coordinates
     name_box: tuple[int, int, int, int]
+    # Whether the plate is lit, i.e. the seat is still in the hand. None means
+    # it could not be judged, which is not the same as folded.
+    has_cards: bool | None = None
 
     @property
     def ok(self) -> bool:
@@ -294,6 +312,24 @@ def _name_ink(crop: np.ndarray, stack_h: int, hero: bool) -> np.ndarray | None:
                 max(0, left - pad) : right + 1 + pad]
 
 
+def plate_lit(win: np.ndarray, box: tuple[int, int, int, int]) -> bool | None:
+    """Whether a seat is still in the hand, from how brightly its plate is lit.
+
+    Returns None when there is nothing to judge -- an empty crop, or no cyan
+    stack text found -- so that "not detected" stays distinct from "folded".
+    """
+    bx, by, bw, bh = box
+    crop = win[max(0, by):by + bh, max(0, bx):bx + bw]
+    if crop.size == 0:
+        return None
+    hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV).reshape(-1, 3)
+    sel = hsv[(hsv[:, 1] >= LIT_S_MIN)
+              & (hsv[:, 0] >= LIT_HUE[0]) & (hsv[:, 0] <= LIT_HUE[1])]
+    if sel.size == 0:
+        return None
+    return bool(sel[:, 2].max() >= LIT_V)
+
+
 def _mask_any(hsv: np.ndarray, ranges) -> np.ndarray:
     out = np.zeros(hsv.shape[:2], np.uint8)
     for lo, hi in ranges:
@@ -323,12 +359,19 @@ def parse_action(text: str) -> str | None:
     return None
 
 
-def _badge_crop(win: np.ndarray, cx: float, by: int, bh: int) -> np.ndarray | None:
-    """The action-badge region above a seat, or None if no badge is painted.
+def _badge_crops(win: np.ndarray, cx: float, by: int, bh: int) -> list[np.ndarray]:
+    """Every pill-shaped candidate in the action-badge band above a seat.
 
     Gates on badge SHAPE, not on how much badge-coloured pixel is in the band:
     a fraction test passes on 87% of seat-reads because a country flag and a
     round avatar ring share the band and the colours.
+
+    Returns a LIST, not the best one. A third of the bands that hold any
+    qualifying blob hold two (measured: 31 of 84), because the seat-number
+    badge and the country flag are pill-shaped and badge-coloured too. Choosing
+    the largest threw away the real action a third of the time; OCR'ing all of
+    them and keeping whichever parses as an action word is what works, and the
+    crops are batched into one tesseract call anyway.
     """
     wh, ww = win.shape[:2]
     y0 = max(0, int(by - BADGE_TOP * bh))
@@ -337,30 +380,42 @@ def _badge_crop(win: np.ndarray, cx: float, by: int, bh: int) -> np.ndarray | No
     x1 = min(ww, int(cx + BADGE_HALF_W * ww))
     crop = win[y0:y1, x0:x1]
     if crop.size == 0:
-        return None
+        return []
     hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
-    mask = _mask_any(hsv, BADGE_RED) | _mask_any(hsv, BADGE_AMBER)
+    mask = (_mask_any(hsv, BADGE_RED) | _mask_any(hsv, BADGE_AMBER)
+            | _mask_any(hsv, BADGE_CYAN))
     n, _, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
-    if not any(
-        stats[i, cv2.CC_STAT_WIDTH] >= BADGE_MIN_W * ww
-        and stats[i, cv2.CC_STAT_HEIGHT] >= BADGE_MIN_H * wh
-        and stats[i, cv2.CC_STAT_WIDTH] / max(stats[i, cv2.CC_STAT_HEIGHT], 1) >= BADGE_MIN_ASPECT
-        for i in range(1, n)
-    ):
-        return None
-    return _prep(crop)
+    out = []
+    for i in range(1, n):
+        w = stats[i, cv2.CC_STAT_WIDTH]
+        h = stats[i, cv2.CC_STAT_HEIGHT]
+        if not (w >= BADGE_MIN_W * ww and h >= BADGE_MIN_H * wh
+                and w / max(h, 1) >= BADGE_MIN_ASPECT):
+            continue
+        # Crop to the pill, not to the band. The band also holds the seat number
+        # and the country flag, and OCR across all three comes back as noise
+        # ("f29[ Fold am", "CO Neue", "at Oo"); the pill alone reads "Fold".
+        px, py = stats[i, cv2.CC_STAT_LEFT], stats[i, cv2.CC_STAT_TOP]
+        pill = crop[max(0, py - BADGE_PAD):py + h + BADGE_PAD,
+                    max(0, px - BADGE_PAD):px + w + BADGE_PAD]
+        if pill.size:
+            out.append((w * h, _prep(pill)))
+    out.sort(key=lambda t: -t[0])        # biggest first; it is the likeliest
+    return [c for _, c in out]
 
 
 def _read_badge(win: np.ndarray, cx: float, by: int, bh: int) -> tuple[str | None, str]:
     """Read the action badge above a seat's stack line, if one is painted."""
-    crop = _badge_crop(win, cx, by, bh)
-    if crop is None:
+    crops = _badge_crops(win, cx, by, bh)
+    if not crops:
         return None, ""
-    # psm 8 (one word), not 7: the band also holds the seat-number badge and the
-    # country flag, and psm 7 returns nothing at all on that mix, while psm 8
-    # picks the badge out ("f29[ Fold am" -> fold).
-    text = _ocr(crop, psm="8")
-    return parse_action(text), text
+    # psm 8 (one word), not 7: psm 7 wants a line and returns nothing on a
+    # single short word in a box.
+    texts = ocr_batch(crops, psm="8")
+    for text in texts:
+        if parse_action(text):
+            return parse_action(text), text
+    return None, texts[0] if texts else ""
 
 
 @lru_cache(maxsize=1)
@@ -481,20 +536,29 @@ def read_seats(frame: np.ndarray, window: TableWindow) -> list[SeatRead]:
     names = ocr_batch(name_crops, "7")
 
     # Phase 3 -- action badges, only for seats where one is actually painted.
+    # A seat can contribute several candidate pills; they all go into the one
+    # OCR call and the first that reads as an action word wins.
     badge_crops, badge_at = [], {}
     for i, (box, _, _, _, _) in enumerate(pending):
         bx, by, bw, bh = box
-        crop = _badge_crop(win, bx + bw / 2, by, bh)
-        if crop is not None:
-            badge_at[i] = len(badge_crops)
-            badge_crops.append(crop)
+        cands = _badge_crops(win, bx + bw / 2, by, bh)
+        if cands:
+            badge_at[i] = range(len(badge_crops), len(badge_crops) + len(cands))
+            badge_crops.extend(cands)
     badges = ocr_batch(badge_crops, "8")
 
     seats: list[SeatRead] = []
     for i, (box, stack_text, is_hero, nbox, name_i) in enumerate(pending):
         bx, by, bw, bh = box
         name_text = names[name_i] if name_i is not None else ""
-        action_text = badges[badge_at[i]] if i in badge_at else ""
+        action, action_text = None, ""
+        for j in badge_at.get(i, ()):
+            text = badges[j]
+            if not action_text:
+                action_text = text
+            if parse_action(text):
+                action, action_text = parse_action(text), text
+                break
         seats.append(
             SeatRead(
                 anchor=(round((bx + bw / 2) / ww, 4), round((by + bh / 2) / wh, 4)),
@@ -503,8 +567,9 @@ def read_seats(frame: np.ndarray, window: TableWindow) -> list[SeatRead]:
                 name=name_text.strip() or None,
                 name_text=name_text,
                 is_hero=is_hero,
-                action=parse_action(action_text) if action_text else None,
+                action=action,
                 action_text=action_text,
+                has_cards=plate_lit(win, (bx, by, bw, bh)),
                 stack_box=(wx + bx, wy + by, bw, bh),
                 name_box=(wx + nbox[0], wy + nbox[1], nbox[2], nbox[3]),
             )

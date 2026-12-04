@@ -24,6 +24,7 @@ import collections
 from dataclasses import dataclass, field
 
 from .frame import FrameState, TableState
+from . import actions as actions_mod
 from .model import Hand, Occlusion, Seat, TableId, hand_id, table_session_id
 
 # A table that vanishes for longer than this starts a new session when it comes
@@ -299,10 +300,11 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
             stack_confidence=None,
             hole_cards=list(cards) if cards else None,
             is_hero=(idx == hero),
-            # NOT detected yet: nothing here reads whether a seat still holds
-            # cards, so this is the model default rather than an observation.
-            # It needs the greyed-plate / no-card-back test, which is not built.
-            has_cards=True,
+            # Live if the plate was ever lit during the hand: a seat that folds
+            # is dim for every frame after, so the hand-level answer is whether
+            # they were dealt in at all, not their state at the last frame.
+            has_cards=any(r.has_cards for r in reads if r.has_cards is not None)
+            or not any(r.has_cards is not None for r in reads),
             is_dealer=idx == button_seat,
         ))
 
@@ -323,6 +325,14 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
         pot=pot,
         occlusions=_occlusions(g),
     )
+
+    acts, gaps = actions_mod.reconstruct(tables, [o.frame for o in g], session.table)
+    hand.actions = acts
+    for gap in gaps:
+        hand.occlusions.append(Occlusion(
+            frame_start=gap.frame_start, frame_end=gap.frame_end,
+            region="actions", cause=gap.reason,
+            cost="actions are a lower bound, not a transcript"))
     hand.validity, missing = _validity(hand, truncated_start, truncated_end)
     for what in missing:
         hand.occlusions.append(Occlusion(
