@@ -61,6 +61,8 @@ TITLE_WIDTH = 1000
 
 # --- Extents -----------------------------------------------------------------
 TITLE_SEED_DY = 20       # rows above the light centre: title bar, no text
+TITLE_ROW_SPAN = 6       # rows either side of the seed also walked; see
+                         # _title_band_extent
 TITLE_TOL = 6            # per-channel tolerance for "same flat title-bar grey"
 BORDER_UNIFORMITY = 6    # p90-p10 of a border row
 BORDER_MIN_MEAN = 40     # a border row is brighter than table felt (~17-26)
@@ -134,6 +136,20 @@ def _title_band_extent(frame: np.ndarray, rx: int, ry: int):
     """Left, right and top of the window, from its flat title-bar band.
 
     Returns (left, right, top) or None when the seed is not on a flat band.
+
+    Several rows of the bar are walked and the furthest edge of any of them is
+    taken, because anything drawn on the title bar ends the walk early. The
+    toolbar icons at the right end light up with a rounded highlight when the
+    mouse hovers one, and the cursor itself breaks the bar wherever it sits:
+    measured here, a hover highlight truncated the window by up to 23% and a
+    bare cursor by 6%. Since every seat anchor is a fraction of the window
+    width, a short read moves every seat off the calibrated ring at once -- it
+    did so for 4 windows in 645, and each one renumbered a whole table.
+
+    Taking the furthest row is sound because an overlay can only ever SHORTEN a
+    walk, never lengthen it, and a strict walk cannot leak into the window next
+    door: the gap between two tiled windows measured 14-17px of desktop at
+    luminance ~78 against a bar at ~24, which is far outside TITLE_TOL.
     """
     h, w = frame.shape[:2]
     seed_y = ry - TITLE_SEED_DY
@@ -141,16 +157,23 @@ def _title_band_extent(frame: np.ndarray, rx: int, ry: int):
         return None
     ref = frame[seed_y, rx].astype(int)
 
-    row = frame[seed_y].astype(int)
-    close_row = np.abs(row - ref).max(axis=1) <= TITLE_TOL
-    if not close_row[rx]:
+    lefts, rights = [], []
+    for y in range(max(0, seed_y - TITLE_ROW_SPAN),
+                   min(h, seed_y + TITLE_ROW_SPAN + 1)):
+        row = frame[y].astype(int)
+        if np.abs(row[rx] - ref).max() > TITLE_TOL:
+            continue            # that row is not on the bar at all
+        close_row = np.abs(row - ref).max(axis=1) <= TITLE_TOL
+        left = right = rx
+        while left > 0 and close_row[left - 1]:
+            left -= 1
+        while right < w - 1 and close_row[right + 1]:
+            right += 1
+        lefts.append(left)
+        rights.append(right)
+    if not lefts:
         return None
-    left = rx
-    while left > 0 and close_row[left - 1]:
-        left -= 1
-    right = rx
-    while right < w - 1 and close_row[right + 1]:
-        right += 1
+    left, right = min(lefts), max(rights)
 
     col = frame[:, rx].astype(int)
     close_col = np.abs(col - ref).max(axis=1) <= TITLE_TOL

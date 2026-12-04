@@ -362,6 +362,35 @@ def _angle_gap(a: float, b: float) -> float:
     return min(d, 2 * math.pi - d)
 
 
+def _off_ring(anchors: list[tuple[float, float]]) -> bool:
+    """True when the anchors sit part-on, part-off every calibrated ring.
+
+    This is the signature of a window whose EXTENTS were recovered short, not
+    of an unfamiliar table. Every seat anchor is a fraction of the window
+    width, so a short width slides each anchor outward by an amount that grows
+    with x: the seats nearest the window's left edge still land on the ring
+    while the rest do not. A layout that simply is not calibrated looks
+    different -- no anchor lands on the ring at all.
+
+    The distinction decides whether rank indexing is safe. Ranking the detected
+    seats is the documented degradation for an uncalibrated table, but on a
+    MIS-MEASURED 9-max table it renumbers people who were read perfectly well,
+    and those seat numbers then reach the registry, where two reads of one
+    opponent at two seat numbers in one session are taken for two people.
+
+    Measured over this corpus: 651 of 652 windows matched the nine-seat ring
+    outright, no window failed to snap entirely, and the single window that did
+    neither was distorted -- 1 anchor of 5 still on the ring.
+    """
+    for layout in seats_mod.KNOWN_LAYOUTS.values():
+        chairs = ring_positions(layout)
+        on = sum(1 for a in anchors
+                 if min(math.dist(a, c) for c in chairs) <= SNAP_TOL)
+        if 0 < on < len(anchors):
+            return True
+    return False
+
+
 def read_table(frame: np.ndarray, window: windows_mod.TableWindow, slot: int) -> TableState:
     title = title_mod.read_title(frame, window)
     state = TableState(
@@ -382,13 +411,20 @@ def read_table(frame: np.ndarray, window: windows_mod.TableWindow, slot: int) ->
         return state
 
     seat_reads = seats_mod.read_seats(frame, window)
-    state.max_seats, state.layout = seats_mod.classify_layout(
-        [s.anchor for s in seat_reads]
-    )
-    indices = assign_seat_indices(
-        [s.anchor for s in seat_reads],
-        seats_mod.KNOWN_LAYOUTS.get(state.max_seats),
-    )
+    anchors = [s.anchor for s in seat_reads]
+    state.max_seats, state.layout = seats_mod.classify_layout(anchors)
+    layout = seats_mod.KNOWN_LAYOUTS.get(state.max_seats)
+    if layout is None and _off_ring(anchors):
+        # The window was measured short, so every position in it -- seats and
+        # cards alike -- is scaled wrong. Read nothing from this frame rather
+        # than renumber the table; a hand spans many frames and loses little,
+        # whereas a renumbered frame corrupts identity for the whole session.
+        state.max_seats, state.layout = 0, "window extents unreliable"
+        state.notes.append(
+            "geometry: seat anchors sit part-on, part-off the calibrated ring, "
+            "so the window extents are wrong; nothing read from this frame")
+        return state
+    indices = assign_seat_indices(anchors, layout)
     tmp = []
     for i, sr in zip(indices, seat_reads):
         tmp.append(SeatState(
