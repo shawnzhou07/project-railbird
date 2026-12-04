@@ -149,3 +149,28 @@ def test_clusters_that_refuse_to_merge_get_different_ids():
     players = resolve(obs)
     assert len(players) == 2, [(p.name, p.player_id) for p in players]
     assert len({p.player_id for p in players}) == 2, [p.player_id for p in players]
+
+
+def test_one_stray_seat_does_not_split_an_identity():
+    """A seat number comes from geometry, and one bad frame renumbers a whole
+    table (frame._off_ring). A single hand at an odd seat must not veto a merge.
+
+    Taken from the corpus: TundraMark held seat 1 at Purple 06 across three
+    sessions, and ONE hand in one of those sessions read as seat 0. Greedy
+    clustering decides the conflict the moment it meets it, when both sides are
+    a single hand and nothing distinguishes them -- so it split 30 consistent
+    hands off from 12. The reconcile pass revisits that with the counts in.
+    """
+    obs = ([Observation("sess-A", f"h{i}", 1, ["TundraMark"]) for i in range(12)]
+           + [Observation("sess-A", "hx", 0, ["TundraMark"])]
+           + [Observation("sess-B", f"g{i}", 1, ["TundraMark"]) for i in range(18)])
+    players = resolve(obs)
+    assert len(players) == 1, [(p.name, len(p.hand_ids)) for p in players]
+    assert len(players[0].hand_ids) == 31
+
+    # But a seat backed by real evidence still argues two people, and two
+    # seats filled in ONE hand always do.
+    both = ([Observation("sess-A", f"h{i}", 1, ["TundraMark"]) for i in range(12)]
+            + [Observation("sess-A", f"h{i}", 6, ["TundraMark"]) for i in range(12)])
+    assert len(resolve(both)) == 2
+    print("stray seat               ok (merged; real second seat still splits)")

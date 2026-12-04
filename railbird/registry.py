@@ -58,6 +58,16 @@ from .model import Hand
 # player). Midpoint, so neither side is close to it.
 MERGE_THRESHOLD = 0.63
 
+# How many hands a group must hold in a session before its seat there counts as
+# evidence that someone else was sitting in it. One is not enough: a seat number
+# comes from geometry, and a single frame of bad geometry renumbers a whole
+# table for that frame (see frame._off_ring), so a lone hand at an odd seat is
+# far more likely a misread than a second person. Measured on the two-video
+# corpus, three opponents -- TundraMark, waszkiw, Mathew Lewis -- were each
+# split into two identities by exactly one such hand vetoing a merge of 12-30
+# consistent ones. Someone who really sat at a table appears in several hands.
+CONFLICT_MIN_HANDS = 2
+
 
 @dataclass
 class Observation:
@@ -163,6 +173,73 @@ def _player_id(name: str, key: str) -> str:
     return hashlib.sha1(f"{name}\x1f{key}".encode()).hexdigest()[:16]
 
 
+def _session_seats(group) -> dict:
+    """session -> {seat: hands} for one group."""
+    out: dict = {}
+    for o in group:
+        out.setdefault(o.table_session_id, collections.Counter())[o.seat] += 1
+    return out
+
+
+def _compatible(a: list, b: list, threshold: float) -> bool:
+    """May these two groups be the same person?
+
+    Two rules, and the difference between them is the whole point.
+
+    SAME HAND, different seat -- absolute. Both seats were occupied at one
+    table at one instant, so they are two people no matter how alike the names
+    read. No amount of evidence makes that one person.
+
+    SAME SESSION, different HANDS, different seat -- a judgement. A player's
+    seat is fixed for a session, so this normally means two people. But a seat
+    number comes from geometry, and one frame of bad geometry renumbers the
+    whole table at once (frame._off_ring), so a group holding a single hand at
+    an odd seat is more likely a misread than a second player. It takes
+    CONFLICT_MIN_HANDS agreeing hands to argue against a merge -- which anyone
+    who genuinely sat at that table will have.
+    """
+    if max(similarity(x.consensus, y.consensus) for x in a for y in b) < threshold:
+        return False
+    seats_by_hand = {}
+    for o in a:
+        seats_by_hand.setdefault(o.hand_id, set()).add(o.seat)
+    for o in b:
+        if o.seat not in seats_by_hand.get(o.hand_id, {o.seat}):
+            return False        # both seats filled in the same hand
+    sa, sb = _session_seats(a), _session_seats(b)
+    for session in set(sa) & set(sb):
+        ca, cb = sa[session], sb[session]
+        if ca.most_common(1)[0][0] == cb.most_common(1)[0][0]:
+            continue
+        if sum(ca.values()) >= CONFLICT_MIN_HANDS and \
+                sum(cb.values()) >= CONFLICT_MIN_HANDS:
+            return False        # both sat there often enough to be believed
+    return True
+
+
+def _reconcile(groups: list[list], threshold: float) -> list[list]:
+    """Second pass: merge groups the greedy pass could not have merged.
+
+    Clustering is greedy and single-pass, so it decides a conflict at the
+    moment it first sees one -- when both sides may be a single hand and there
+    is no way to tell which is the misread. By the end there is: the counts are
+    in. This pass revisits those decisions with the whole picture.
+    """
+    merged = True
+    while merged:
+        merged = False
+        for i in range(len(groups)):
+            for j in range(i + 1, len(groups)):
+                if _compatible(groups[i], groups[j], threshold):
+                    groups[i] = groups[i] + groups[j]
+                    del groups[j]
+                    merged = True
+                    break
+            if merged:
+                break
+    return groups
+
+
 def resolve(observations: list[Observation], *,
             threshold: float = MERGE_THRESHOLD) -> list[Player]:
     """Cluster observations into players.
@@ -197,6 +274,8 @@ def resolve(observations: list[Observation], *,
 
     if hero_group:
         groups.insert(0, hero_group)
+
+    groups = _reconcile(groups, threshold)
 
     players = []
     for group in groups:
