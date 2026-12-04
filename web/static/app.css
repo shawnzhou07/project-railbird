@@ -65,3 +65,15 @@ pre.hand { background:#0e1016; border:1px solid var(--line); border-radius:8px;
 .err { color:var(--bad) }
 .err-box { background:#1b0f0f; border:1px solid #7a2520; color:#ffb4ad;
   padding:.75rem; border-radius:6px; font-size:.8rem; overflow-x:auto }
+
+/* Evidence crops. The images are tiny source regions (a name plate, a stack
+   line) and are shown at 2x with pixelated scaling: these are the pixels the
+   parser actually saw, so smoothing them would hide the very artefact -- a
+   badge edge, a cursor -- that explains the read. */
+.ev-grid { display:grid; gap:.9rem; margin-top:.8rem;
+  grid-template-columns:repeat(auto-fill, minmax(230px, 1fr)) }
+figure.ev { margin:0; background:#0e1016; border:1px solid var(--line);
+  border-radius:8px; padding:.6rem }
+figure.ev img { display:block; width:100%; height:auto; border-radius:4px;
+  image-rendering:pixelated; background:#000 }
+figure.ev figcaption { margin-top:.5rem; font-size:.75rem; line-height:1.5 }

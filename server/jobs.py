@@ -85,8 +85,14 @@ def run(paths: Paths, video_id: str, video_path: Path, *, fps: float = 1.0,
             (video_id,))
         conn.commit()
         out = paths.out / f"{video_id}.jsonl"
+        # Crops of every low-confidence field, same as the CLI writes. Source
+        # videos may be discarded after parsing, and once one is gone its frame
+        # numbers stop being checkable -- the crop is then the only surviving
+        # answer to "why did it read that?". Without this the web app ingested
+        # videos whose flagged fields could never be reviewed at all.
         result = parse(video_path, out=out, fps=fps, workers=workers,
-                       link_players=link_players, on_progress=on_progress)
+                       link_players=link_players, on_progress=on_progress,
+                       evidence_dir=paths.out / "evidence")
         if result.players:
             load_players(conn, result.players)
         load_jsonl(conn, out)

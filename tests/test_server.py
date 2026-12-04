@@ -19,7 +19,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from railbird.db.load import connect, load_jsonl, load_players  # noqa: E402
 from railbird.export import write_hands  # noqa: E402
-from railbird.model import Hand, Seat, TableId  # noqa: E402
+from railbird.model import Evidence, Hand, Seat, TableId  # noqa: E402
 from railbird.registry import link  # noqa: E402
 from server import app as appmod  # noqa: E402
 
@@ -36,8 +36,11 @@ def _seed():
             table_session_id="sess-1", table=TABLE,
             frame_start=i * 10, frame_end=i * 10 + 9, validity=validity,
             max_seats=9, hero_seat=0, button_seat=1, board=board, pot=10.0 + i,
-            seats=[Seat(seat=0, name_raw="Zayveapoker_777", is_hero=True, stack=100.0),
+            seats=[Seat(seat=0, name_raw="Zayveapoker_777", is_hero=True,
+                        stack=100.0, name_confidence=0.6),
                    Seat(seat=1, name_raw="G Stepanyan", stack=200.0, is_dealer=True)],
+            evidence=[Evidence(path=f"hand{i:012d}_seat-0_name_f{i}.png",
+                               frame=i, region="seat:0", field="name")],
         ))
     players = link(hands)
     artifact = appmod.paths.out / f"{VIDEO}.jsonl"
@@ -138,3 +141,39 @@ def test_pages_render_for_a_cli_loaded_video():
     page = client.get("/video/novideo")
     assert page.status_code == 200, page.text[:400]
     assert "novideo" in page.text
+
+
+def test_evidence_crops_are_reachable_and_contained():
+    """The crops are the only surviving answer to "why did it read that?" once
+    a source video is gone, so they have to be visible from the hand page --
+    they were written and indexed but unreachable from the browser before.
+
+    The filename comes from the artifact rather than the user, but it is still
+    proved to be inside the evidence folder: CLAUDE.md asks for traversal to be
+    designed out rather than argued about.
+    """
+    _seed()
+    client = TestClient(appmod.app)
+    ev_dir = appmod.paths.out / "evidence"
+    ev_dir.mkdir(parents=True, exist_ok=True)
+    name = "hand000000000000_seat-0_name_f0.png"
+    # A 1x1 PNG is enough; the route serves bytes, it does not decode them.
+    (ev_dir / name).write_bytes(bytes.fromhex(
+        "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"
+        "0000000a49444154789c6300010000050001"
+        "0d0a2db40000000049454e44ae426082"))
+
+    page = client.get("/hand/hand000000000000")
+    assert page.status_code == 200
+    assert f"/evidence/{name}" in page.text, "crop not linked from the hand page"
+    assert "Zayveapoker_777" in page.text, "read value not shown beside the crop"
+
+    got = client.get(f"/evidence/{name}")
+    assert got.status_code == 200 and got.headers["content-type"] == "image/png"
+
+    # Only the basename is honoured, and the result must sit under evidence/.
+    for bad in ("../railbird.db", "..%2f..%2frailbird.db", "/etc/passwd"):
+        r = client.get(f"/evidence/{bad}")
+        assert r.status_code in (400, 404), (bad, r.status_code)
+    assert client.get("/evidence/nope.png").status_code == 404
+    print("evidence crops           ok (linked, served, contained)")

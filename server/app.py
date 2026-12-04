@@ -18,7 +18,8 @@ import sqlite3
 from pathlib import Path
 
 from fastapi import FastAPI, Form, HTTPException, Request, UploadFile
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse,
+                               RedirectResponse)
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
@@ -185,8 +186,53 @@ def hand(request: Request, hand_id: str):
     for h in read_hands(artifact):
         if h.hand_id == hand_id:
             return templates.TemplateResponse(request, "hand.html", {
-                "hand": h, "text": render(h), "video_id": video_id})
+                "hand": h, "text": render(h), "video_id": video_id,
+                "evidence": _evidence_view(h)})
     raise HTTPException(404, "hand not in artifact")
+
+
+def _evidence_view(hand) -> list[dict]:
+    """Pair each saved crop with the value that was read from it.
+
+    The crop alone shows the pixels; what makes it worth looking at is seeing
+    them NEXT TO what the parser made of them, which is how a bad read stops
+    being a mystery -- a name crop showing an action badge over the plate
+    explains a low-confidence name at a glance.
+    """
+    by_seat = {s.seat: s for s in hand.seats}
+    out = []
+    for e in hand.evidence:
+        seat = None
+        if (e.region or "").startswith("seat:"):
+            try:
+                seat = int(e.region.split(":", 1)[1])
+            except ValueError:
+                seat = None
+        st = by_seat.get(seat)
+        read, conf = None, None
+        if st is not None and e.field == "name":
+            read, conf = st.name_raw, st.name_confidence
+        elif st is not None and e.field == "stack":
+            read, conf = st.stack, st.stack_confidence
+        out.append({"path": e.path, "field": e.field, "frame": e.frame,
+                    "region": e.region, "seat": seat,
+                    "read": read, "confidence": conf})
+    return sorted(out, key=lambda d: (d["seat"] is None, d["seat"] or 0,
+                                      d["field"], d["frame"]))
+
+
+@app.get("/evidence/{name}")
+def evidence_crop(name: str):
+    """Serve one saved crop.
+
+    The filename comes out of the artifact rather than from the user, but it
+    is still joined and then proved to be inside the evidence folder: CLAUDE.md
+    asks for traversal to be designed out rather than reasoned about.
+    """
+    target = resolve_under(paths.out / "evidence", Path(name).name)
+    if not target.is_file():
+        raise HTTPException(404, "no such crop")
+    return FileResponse(target, media_type="image/png")
 
 
 def main() -> int:
