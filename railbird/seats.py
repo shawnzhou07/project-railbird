@@ -68,7 +68,57 @@ NAME_V_MIN = 90
 NAME_S_MAX = 40
 GLYPH_H_MIN, GLYPH_H_MAX = 0.35, 1.8   # multiples of stack height
 
-STACK_RE = re.compile(r"^\s*(\d+(?:[.,]\d+)?)\s*[B8б6][B8б6]\s*$", re.I)
+# --- Action badge -------------------------------------------------------------
+# GG paints the last action over the top of the seat plate: red for Fold, amber
+# for the rest. Measured on a folded seat, the badge sits 1.3-4.0 stack-heights
+# above the stack line and is about as wide. A saturated red blob is NOT enough
+# on its own -- a red avatar ring sits in the same band and is the same size --
+# so the badge is only accepted once OCR reads a known action word.
+BADGE_TOP, BADGE_BOTTOM = 4.2, 1.2      # multiples of stack height, above stack
+BADGE_HALF_W = 0.075                    # fraction of window width
+BADGE_RED = (((0, 150, 110), (8, 255, 255)), ((172, 150, 110), (180, 255, 255)))
+BADGE_AMBER = (((16, 150, 140), (32, 255, 255)),)
+# Gate on badge SHAPE, not on how much badge-coloured pixel is in the band. A
+# fraction test passes on 87% of seat-reads because a country flag and a round
+# avatar ring share the band and the colours; requiring a wide, short blob is
+# what actually distinguishes a badge, and it saves an OCR call per seat.
+BADGE_MIN_W = 0.040      # fraction of window width
+BADGE_MIN_H = 0.013      # fraction of window height
+BADGE_MIN_ASPECT = 1.5
+ACTIONS = {
+    "fold": "fold", "check": "check", "call": "call", "bet": "bet",
+    "raise": "raise", "allin": "allin", "all in": "allin", "all-in": "allin",
+    "post": "post", "ante": "ante", "straddle": "post",
+}
+
+# --- Seat layouts -------------------------------------------------------------
+# Calibrated from this corpus: every table observed (Purple 01/08/17/27/31) uses
+# the same nine-seat ring, and the anchors are stable to about +/-0.01.
+#
+# GG also runs 6-max tables. No 6-max table appears anywhere in this recording,
+# so its anchors are NOT listed: inventing coordinates for a layout never seen
+# would be a guess dressed as a calibration. classify_layout falls back to
+# counting distinct anchors, which identifies capacity without any hardcoded
+# layout at all -- that is what should be trusted until 6-max footage exists.
+NINE_MAX = (
+    (0.40, 0.26), (0.60, 0.26),
+    (0.19, 0.32), (0.81, 0.32),
+    (0.075, 0.54), (0.925, 0.54),
+    (0.21, 0.79), (0.79, 0.79),
+    (0.50, 0.91),
+)
+KNOWN_LAYOUTS = {9: NINE_MAX}
+ANCHOR_TOL = 0.03
+
+# Two patterns, deliberately. SHAPE decides "is this a seat at all" and only
+# asks for a digit followed by a BB-ish suffix; VALUE decides "what is the
+# stack" and is strict. A seat whose stack OCRs as "67./ BB" is still a seat --
+# it is recorded with stack=None rather than dropped, because a missing seat and
+# an unreadable seat mean different things and only one of them is recoverable
+# later. Dropping it also silently shrinks the seat roster, which is what
+# tracker.py keys a table session on.
+STACK_SHAPE_RE = re.compile(r"^[^A-Za-z]*\d[^A-Za-z]*\s*[B8б6][B8б6]\s*$", re.I)
+STACK_VALUE_RE = re.compile(r"^\s*(\d+(?:[.,]\d+)?)\s*[B8б6][B8б6]\s*$", re.I)
 
 
 @dataclass
@@ -86,6 +136,8 @@ class SeatRead:
     name: str | None
     name_text: str
     is_hero: bool
+    action: str | None                     # 'fold', 'check', 'allin', ... or None
+    action_text: str
     stack_box: tuple[int, int, int, int]   # absolute, in frame coordinates
     name_box: tuple[int, int, int, int]
 
@@ -112,9 +164,18 @@ def _prep(crop: np.ndarray, up: int = 4) -> np.ndarray:
     return binary
 
 
+def looks_like_stack(text: str) -> bool:
+    """Is this cyan line a seat's stack at all? Card backs and chip labels are not."""
+    return bool(STACK_SHAPE_RE.match(text))
+
+
 def parse_stack(text: str) -> float | None:
-    """Read "203.6 BB" as 203.6. Tolerates tesseract's B/8/6 confusion."""
-    m = STACK_RE.match(text)
+    """Read "203.6 BB" as 203.6, or None if a character came back unreadable.
+
+    Tolerates tesseract's B/8/6 confusion in the suffix, but never guesses at
+    the digits: "67./ BB" is None, not 67.0.
+    """
+    m = STACK_VALUE_RE.match(text)
     if m is None:
         return None
     try:
@@ -189,6 +250,84 @@ def _name_ink(crop: np.ndarray, stack_h: int, hero: bool) -> np.ndarray | None:
                 max(0, left - pad) : right + 1 + pad]
 
 
+def _mask_any(hsv: np.ndarray, ranges) -> np.ndarray:
+    out = np.zeros(hsv.shape[:2], np.uint8)
+    for lo, hi in ranges:
+        out |= cv2.inRange(hsv, np.array(lo, np.uint8), np.array(hi, np.uint8))
+    return out
+
+
+def parse_action(text: str) -> str | None:
+    """Map badge text onto an action, or None if it is not one.
+
+    Matches on whole tokens, not substrings. The badge crop also contains the
+    seat number and the country flag, so OCR noise is normal, and a bare
+    substring test lets a short word like "bet" fire on any garbage containing
+    those three letters. Two-word actions are checked against the joined text.
+    """
+    cleaned = "".join(ch if ch.isalnum() or ch in " -" else " " for ch in text.lower())
+    joined = " ".join(cleaned.split())
+    if not joined:
+        return None
+    tokens = set(joined.replace("-", " ").split())
+    for word, action in ACTIONS.items():
+        if " " in word or "-" in word:
+            if word in joined:
+                return action
+        elif word in tokens:
+            return action
+    return None
+
+
+def _read_badge(win: np.ndarray, cx: float, by: int, bh: int) -> tuple[str | None, str]:
+    """Read the action badge above a seat's stack line, if one is painted."""
+    wh, ww = win.shape[:2]
+    y0 = max(0, int(by - BADGE_TOP * bh))
+    y1 = max(y0 + 1, int(by - BADGE_BOTTOM * bh))
+    x0 = max(0, int(cx - BADGE_HALF_W * ww))
+    x1 = min(ww, int(cx + BADGE_HALF_W * ww))
+    crop = win[y0:y1, x0:x1]
+    if crop.size == 0:
+        return None, ""
+    hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+    mask = _mask_any(hsv, BADGE_RED) | _mask_any(hsv, BADGE_AMBER)
+    n, _, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
+    if not any(
+        stats[i, cv2.CC_STAT_WIDTH] >= BADGE_MIN_W * ww
+        and stats[i, cv2.CC_STAT_HEIGHT] >= BADGE_MIN_H * wh
+        and stats[i, cv2.CC_STAT_WIDTH] / max(stats[i, cv2.CC_STAT_HEIGHT], 1) >= BADGE_MIN_ASPECT
+        for i in range(1, n)
+    ):
+        return None, ""
+    # psm 8 (one word), not 7: the band also holds the seat-number badge and the
+    # country flag, and psm 7 returns nothing at all on that mix, while psm 8
+    # picks the badge out ("f29[ Fold am" -> fold).
+    text = _ocr(_prep(crop), psm="8")
+    return parse_action(text), text
+
+
+def classify_layout(anchors) -> tuple[int, str]:
+    """Infer a table's capacity from the seat anchors seen on it.
+
+    Returns (max_seats, how). `anchors` should be every distinct anchor observed
+    across a table session, not one frame: a seat is only visible while someone
+    sits in it, so a single frame undercounts.
+
+    Matching a known layout is preferred because it is exact even when seats sit
+    empty for the whole session. Otherwise the count of distinct anchors is
+    returned, which needs no calibration and works for layouts never seen.
+    """
+    anchors = list(anchors)
+    for seats, layout in KNOWN_LAYOUTS.items():
+        if all(
+            any(abs(ax - lx) < ANCHOR_TOL and abs(ay - ly) < ANCHOR_TOL
+                for lx, ly in layout)
+            for ax, ay in anchors
+        ):
+            return seats, f"matched the {seats}-max ring"
+    return len(anchors), "counted distinct anchors (layout not in KNOWN_LAYOUTS)"
+
+
 def read_seats(frame: np.ndarray, window: TableWindow) -> list[SeatRead]:
     """Read every occupied seat in one window. Returns only validated seats."""
     if window.bbox is None:
@@ -203,9 +342,9 @@ def read_seats(frame: np.ndarray, window: TableWindow) -> list[SeatRead]:
         if sc.size == 0:
             continue
         stack_text = _ocr(_prep(sc))
-        stack = parse_stack(stack_text)
-        if stack is None:
+        if not looks_like_stack(stack_text):
             continue   # not a stack line: card back, chip label, UI furniture
+        stack = parse_stack(stack_text)   # may be None: seat kept, value not guessed
 
         cx = bx + bw / 2
         ny0 = max(0, int(by - NAME_TOP * bh))
@@ -228,6 +367,8 @@ def read_seats(frame: np.ndarray, window: TableWindow) -> list[SeatRead]:
                 name_text = _ocr(big)
         name = name_text.strip() or None
 
+        action, action_text = _read_badge(win, cx, by, bh)
+
         seats.append(
             SeatRead(
                 anchor=(round(cx / ww, 4), round((by + bh / 2) / wh, 4)),
@@ -236,6 +377,8 @@ def read_seats(frame: np.ndarray, window: TableWindow) -> list[SeatRead]:
                 name=name,
                 name_text=name_text,
                 is_hero=is_hero,
+                action=action,
+                action_text=action_text,
                 stack_box=(wx + bx, wy + by, bw, bh),
                 name_box=(wx + nx0, wy + ny0, nx1 - nx0, ny1 - ny0),
             )
