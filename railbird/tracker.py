@@ -319,7 +319,19 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
     seats = []
     for idx in sorted(per_seat):
         reads = per_seat[idx]
-        name, agree = _modal([r.name for r in reads])
+        # A frame where GG painted an action badge over this seat is a bad
+        # witness for the NAME: the badge is drawn across the name plate, so
+        # what OCR returns is part badge, part name. Measured over this video,
+        # a read taken while a badge was up disagreed with its own seat's
+        # modal name 65.1% of the time (54 of 83) against 7.1% without one --
+        # nine times worse. They are excluded from the vote rather than
+        # dropped: the read still exists, and the badge it was blocked by is
+        # the action that badge was painted to announce.
+        #
+        # Falls back to every read when a badge was up for the whole hand,
+        # since a noisy name beats no name at all.
+        clean = [r for r in reads if r.action is None]
+        name, agree = _modal([r.name for r in (clean or reads)])
         # The earliest readable stack in the hand: the starting stack is the
         # one worth recording, since everything after it is mid-action.
         stack = next((r.stack for r in reads if r.stack is not None), None)

@@ -19,10 +19,10 @@ T2 = TableId("NLHA", "Purple", "17", 0.25, 0.50, 0.10, bracket_n=9)
 FLOP = ["Ah", "Kd", "7c"]
 
 
-def _seat(i, name, stack, hero=False):
+def _seat(i, name, stack, hero=False, action=None):
     return SeatState(seat=i, anchor=(0.5, 0.9), name=name, name_text=name,
                      stack=stack, stack_text="", is_hero=hero, is_dealer=False,
-                     action=None)
+                     action=action)
 
 
 def _table(table, *, board=(), pot=None, dealer=None, seats=(), notes=()):
@@ -278,3 +278,39 @@ def test_a_card_cannot_be_in_two_places():
     clean = _three_hands(FLOP, hole=["Qs", "2s"])
     assert clean.validity == "ok", [o.cost for o in clean.occlusions]
     print("duplicate card           ok (contradiction, not omission)")
+
+
+def test_a_badge_over_the_plate_does_not_get_a_vote():
+    """GG paints the action badge across the name plate, so a frame with one up
+    is a bad witness for the name -- OCR returns part badge, part name.
+
+    Measured on the corpus: a read taken while a badge was up disagreed with
+    its own seat's modal name 65.1% of the time (54 of 83) against 7.1% with
+    no badge. Here the badge frames are the MAJORITY, so a plain vote would
+    adopt the mangled string; the clean minority must still win.
+    """
+    rows = []
+    for f in range(12):
+        # Three clean reads, nine mangled by a 'Post Blind(s)' badge.
+        if f < 3:
+            st = _seat(0, "Zayveapoker_777", 100.0, hero=True)
+        else:
+            st = _seat(0, "Zayveapoker_/77", 100.0, hero=True, action="post")
+        rows.append(_table(T1, board=FLOP, pot=1.0, dealer=0, seats=[st]))
+    hands = build_hands(table_sessions(_states(rows), "vid")[0])
+    assert hands, "no hand built"
+    seat = hands[0].seats[0]
+    assert seat.name_raw == "Zayveapoker_777", seat.name_raw
+    assert seat.name_confidence == 1.0, seat.name_confidence
+    print("badge over the plate     ok (excluded from the name vote)")
+
+
+def test_an_all_badge_hand_still_gets_a_name():
+    """If a badge was up for every frame there is nothing clean to fall back
+    to, and a noisy name beats no name at all."""
+    rows = [_table(T1, board=FLOP, pot=1.0, dealer=0,
+                   seats=[_seat(0, "Tootall69", 50.0, hero=True, action="post")])
+            for _ in range(6)]
+    hands = build_hands(table_sessions(_states(rows), "vid")[0])
+    assert hands and hands[0].seats[0].name_raw == "Tootall69"
+    print("badge for the whole hand ok (falls back rather than losing it)")
