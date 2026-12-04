@@ -236,6 +236,53 @@ def test_frame_state_on_real_frame():
     print("frame composition        ok (4 tables, hero@0, board/hole split)")
 
 
+def test_occlusion_causes():
+    """Clean plates must classify clean, or every hand gets a false cause.
+
+    Measured: clean name plates sit at 0.0-0.1% overlay colour and blocked
+    ones at 1.0-10.2%, so the two do not overlap.
+    """
+    import numpy as np
+    from railbird.occlusion import GOLD_MIN_FRAC, classify, gold_fraction
+
+    # Flat dark plate and plain white text: nothing in the way.
+    plate = np.full((30, 200, 3), 24, np.uint8)
+    assert gold_fraction(plate) == 0.0
+    assert classify(plate) is None
+    plate[10:20, 20:180] = 240
+    assert classify(plate) is None
+    assert classify(np.zeros((0, 0, 3), np.uint8)) is None
+
+    # A band of GG's warm overlay colour across the plate is an occlusion.
+    blocked = np.full((30, 200, 3), 24, np.uint8)
+    blocked[12:18, :] = (40, 180, 240)          # BGR amber
+    assert gold_fraction(blocked) > GOLD_MIN_FRAC
+    found = classify(blocked)
+    assert found is not None and found.cause
+
+    if not FRAME.exists():
+        print("occlusion causes         ok (synthetic only; no frames)")
+        return
+    # On a real frame every readable name must come back clean.
+    import cv2
+    from railbird.seats import read_seats
+    from railbird.windows import detect_windows
+
+    frame = cv2.imread(str(FRAME))
+    wins = detect_windows(frame, green_v_min=80)
+    clean = total = 0
+    for w in wins:
+        for seat in read_seats(frame, w):
+            if not seat.name:
+                continue
+            nx, ny, nw, nh = seat.name_box
+            total += 1
+            clean += classify(frame[ny:ny+nh, nx:nx+nw]) is None
+    assert total >= 20, total
+    assert clean == total, f"{total - clean} readable plates called occluded"
+    print(f"occlusion causes         ok ({total}/{total} readable plates clean)")
+
+
 def main():
     test_title_parsing()
     test_stack_parsing()
@@ -247,6 +294,7 @@ def main():
     test_seat_indexing()
     test_pot_parsing()
     test_frame_state_on_real_frame()
+    test_occlusion_causes()
     print("\nall cv checks passed")
 
 

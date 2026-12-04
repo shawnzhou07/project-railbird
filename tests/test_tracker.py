@@ -116,7 +116,7 @@ def test_hand_consensus_and_validity():
     # nothing -- a window clipped by the screen edge -- is recorded as an
     # occlusion but must NOT by itself make the hand partial, or
     # `WHERE validity = 'ok'` stops meaning anything.
-    mid = [_table(T1, pot=3.3, dealer=2, board=FLOP, notes=["window clipped: bottom"],
+    mid = [_table(T1, pot=3.3, dealer=2, board=FLOP, notes=["window: clipped at bottom"],
                   seats=[_seat(4, "Hero", 48.0, hero=True)])] * 5
     rows2 = ([_table(T1, pot=9.9, dealer=1, board=FLOP,
                      seats=[_seat(4, "Hero", 48.0, hero=True)])] * 5
@@ -127,7 +127,7 @@ def test_hand_consensus_and_validity():
     assert len(built) == 3, [(h.frame_start, h.frame_end) for h in built]
     middle = built[1]
     assert middle.validity == "ok", (middle.validity, middle.occlusions)
-    assert any(o.region == "window clipped" for o in middle.occlusions)
+    assert any(o.region == "window" for o in middle.occlusions)
     # Deterministic: the same parse yields the same ids.
     again = build_hands(table_sessions(_states(rows), "vid")[0])
     assert [x.hand_id for x in again] == [x.hand_id for x in hands]

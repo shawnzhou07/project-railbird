@@ -26,6 +26,7 @@ import cv2
 import numpy as np
 
 from . import cards as cards_mod
+from . import occlusion as occlusion_mod
 from . import seats as seats_mod
 from . import title as title_mod
 from . import windows as windows_mod
@@ -303,11 +304,11 @@ def read_table(frame: np.ndarray, window: windows_mod.TableWindow, slot: int) ->
         layout="",
     )
     if window.clipped:
-        state.notes.append("window clipped: " + ",".join(window.clipped))
+        state.notes.append("window: clipped at " + ", ".join(window.clipped))
     if title.table_id is None:
-        state.notes.append("title unreadable")
+        state.notes.append("title: unreadable")
     if window.bbox is None:
-        state.notes.append("no window extents; seats and cards not attempted")
+        state.notes.append("window: no extents recovered; seats and cards not attempted")
         return state
 
     seat_reads = seats_mod.read_seats(frame, window)
@@ -370,17 +371,34 @@ def read_table(frame: np.ndarray, window: windows_mod.TableWindow, slot: int) ->
         st.hole_confidence = min((c.confidence for c in got), default=None)
         st.hole_cards = [str(c) for c in got]
 
+    # Why an unreadable field was unreadable. Only runs where something failed,
+    # so it costs nothing on a clean table.
+    for st in state.seats:
+        for box, field in ((st.name_box, "name"), (st.stack_box, "stack")):
+            value = st.name if field == "name" else st.stack
+            if value is not None or not box:
+                continue
+            bx, by, bw, bh = box
+            found = occlusion_mod.classify(frame[by:by + bh, bx:bx + bw])
+            if found is None:
+                continue
+            state.notes.append(f"seat {st.seat}: {field} blocked by {found.cause}")
+            # A badge over the name costs the name but still tells us the
+            # action it was painted there to announce.
+            if found.action and st.action is None:
+                st.action = found.action
+
     state.pot, state.pot_text = read_pot(win)
     if state.pot is None:
-        state.notes.append("pot unreadable")
+        state.notes.append("pot: unreadable")
 
     found = seats_mod.find_dealer(win)
     if found is None:
         # The dealing animation slides a card back over the disc. That is an
         # occlusion, not an absent button, and it is recorded as one.
-        state.notes.append("dealer button not visible")
+        state.notes.append("dealer button: not visible")
     elif not state.seats:
-        state.notes.append("dealer button found but no seats to attach it to")
+        state.notes.append("dealer button: found but no seats to attach it to")
     else:
         rel, _ = found
         near = min(state.seats, key=lambda s: math.dist(rel, s.anchor))
