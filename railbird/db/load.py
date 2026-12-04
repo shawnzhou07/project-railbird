@@ -1,0 +1,130 @@
+"""Build the SQLite query layer by replaying the JSONL.
+
+The database is derived and disposable: rebuild() drops and recreates
+everything EXCEPT the user-authored tables, which are preserved across
+rebuilds because they cannot be regenerated from any parse.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+
+from ..export import read_hands
+from ..model import Hand
+
+SCHEMA = Path(__file__).with_name("schema.sql")
+
+# Rebuilt from JSONL. Anything not listed here is user data and is kept.
+DERIVED_TABLES = [
+    "evidence", "occlusions", "actions", "hand_players",
+    "player_observations", "hands", "table_sessions", "videos",
+]
+
+
+def connect(db_path: str | Path) -> sqlite3.Connection:
+    db_path = Path(db_path)
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    conn.executescript(SCHEMA.read_text())
+    return conn
+
+
+def rebuild(conn: sqlite3.Connection) -> None:
+    """Clear derived data, keeping identity_decisions, notes, players and
+    aliases -- those are user-authored or user-confirmed."""
+    conn.execute("PRAGMA foreign_keys = OFF")
+    for table in DERIVED_TABLES:
+        conn.execute(f"DELETE FROM {table}")
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.commit()
+
+
+def load_jsonl(conn: sqlite3.Connection, path: str | Path, video_id: str | None = None) -> int:
+    """Load one JSONL artifact. Returns the number of hands loaded."""
+    n = 0
+    seen_sessions: set[str] = set()
+    seen_videos: set[str] = set()
+    for hand in read_hands(path):
+        _load_hand(conn, hand, seen_videos, seen_sessions)
+        n += 1
+    conn.commit()
+    return n
+
+
+def _load_hand(conn, hand: Hand, seen_videos: set[str], seen_sessions: set[str]) -> None:
+    if hand.video_id not in seen_videos:
+        conn.execute(
+            "INSERT OR IGNORE INTO videos (video_id, parser_version, status) VALUES (?, ?, 'done')",
+            (hand.video_id, hand.parser_version),
+        )
+        seen_videos.add(hand.video_id)
+
+    if hand.table_session_id not in seen_sessions:
+        t = hand.table
+        conn.execute(
+            """INSERT OR IGNORE INTO table_sessions
+               (table_session_id, video_id, game, pool, table_no, sb, bb, ante,
+                max_seats, frame_start, frame_end)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+            (hand.table_session_id, hand.video_id, t.game, t.pool, t.table_no,
+             t.sb, t.bb, t.ante, t.max_seats, hand.frame_start, hand.frame_end),
+        )
+        seen_sessions.add(hand.table_session_id)
+    else:
+        # A session spans its hands; widen as later hands arrive.
+        conn.execute(
+            "UPDATE table_sessions SET frame_end = MAX(frame_end, ?) WHERE table_session_id = ?",
+            (hand.frame_end, hand.table_session_id),
+        )
+
+    conn.execute(
+        """INSERT OR REPLACE INTO hands
+           (hand_id, video_id, table_session_id, frame_start, frame_end,
+            validity, confidence, hero_seat, button_seat, board, pot)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+        (hand.hand_id, hand.video_id, hand.table_session_id, hand.frame_start,
+         hand.frame_end, hand.validity, hand.confidence, hand.hero_seat,
+         hand.button_seat, " ".join(hand.board) if hand.board else None, hand.pot),
+    )
+
+    for s in hand.seats:
+        conn.execute(
+            """INSERT OR REPLACE INTO hand_players
+               (hand_id, seat, player_id, stack, stack_confidence, hole_cards,
+                is_hero, has_cards, is_dealer)
+               VALUES (?,?,?,?,?,?,?,?,?)""",
+            (hand.hand_id, s.seat, s.player_id, s.stack, s.stack_confidence,
+             " ".join(s.hole_cards) if s.hole_cards else None,
+             int(s.is_hero), int(s.has_cards), int(s.is_dealer)),
+        )
+        # Raw OCR goes to its own table, uncleaned. Stats never join on it.
+        if s.name_raw is not None:
+            conn.execute(
+                """INSERT OR REPLACE INTO player_observations
+                   (hand_id, seat, name_raw, name_confidence) VALUES (?,?,?,?)""",
+                (hand.hand_id, s.seat, s.name_raw, s.name_confidence),
+            )
+
+    for a in hand.actions:
+        conn.execute(
+            """INSERT OR REPLACE INTO actions
+               (hand_id, street, seq, seat, kind, amount, frame, t_ms,
+                t_uncertainty_ms, confidence) VALUES (?,?,?,?,?,?,?,?,?,?)""",
+            (hand.hand_id, a.street, a.seq, a.seat, a.kind, a.amount, a.frame,
+             a.t_ms, a.t_uncertainty_ms, a.confidence),
+        )
+
+    for o in hand.occlusions:
+        conn.execute(
+            """INSERT INTO occlusions (hand_id, frame_start, frame_end, region, cause, cost)
+               VALUES (?,?,?,?,?,?)""",
+            (hand.hand_id, o.frame_start, o.frame_end, o.region, o.cause, o.cost),
+        )
+
+    for e in hand.evidence:
+        conn.execute(
+            "INSERT INTO evidence (hand_id, path, frame, region, field) VALUES (?,?,?,?,?)",
+            (hand.hand_id, e.path, e.frame, e.region, e.field),
+        )

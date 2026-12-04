@@ -1,0 +1,146 @@
+"""Hand record data model.
+
+This is the shape of one line of the canonical JSONL artifact. It is the
+source of truth; the SQLite database is derived from it and is disposable.
+
+Every extracted field carries a confidence, because every field came from a
+pixel region and some of them are wrong. Fields that could not be read are
+None -- never a plausible-looking guess.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from dataclasses import asdict, dataclass, field
+from typing import Any, Literal
+
+SCHEMA_VERSION = 1
+
+Validity = Literal["ok", "partial", "invalid"]
+Street = Literal["preflop", "flop", "turn", "river"]
+ActionKind = Literal["fold", "check", "call", "bet", "raise", "allin", "post", "ante"]
+
+
+@dataclass
+class TableId:
+    """Identity of a table, parsed from its title bar.
+
+    table_no stays a string: the UI zero-pads it ("Purple 08"), and int()
+    would make 08 and 8 different tables.
+    """
+
+    game: str
+    pool: str
+    table_no: str
+    sb: float
+    bb: float
+    ante: float | None
+    max_seats: int
+
+    def key(self) -> str:
+        ante = "" if self.ante is None else f"{self.ante:g}"
+        return f"{self.game}|{self.pool}|{self.table_no}|{self.sb:g}|{self.bb:g}|{ante}|{self.max_seats}"
+
+
+@dataclass
+class Occlusion:
+    """A region that could not be read, and what it cost."""
+
+    frame_start: int
+    frame_end: int
+    region: str              # e.g. "seat:4", "board", "pot"
+    cause: str | None = None # e.g. "dialog", "window-overlap", "cursor"
+    cost: str | None = None  # what became unknowable
+
+
+@dataclass
+class Evidence:
+    """A cropped source image, kept because the video gets deleted."""
+
+    path: str                # relative to out/evidence/
+    frame: int
+    region: str
+    field: str               # which record field it backs
+
+
+@dataclass
+class Seat:
+    seat: int
+    name_raw: str | None = None       # OCR as read; NEVER cleaned in place
+    name_confidence: float | None = None
+    player_id: str | None = None      # resolved later; None until then
+    stack: float | None = None
+    stack_confidence: float | None = None
+    hole_cards: list[str] | None = None   # ["As", "Kd"]; None if unknown
+    is_hero: bool = False
+    has_cards: bool = True
+    is_dealer: bool = False
+
+
+@dataclass
+class Action:
+    street: Street
+    seq: int
+    seat: int
+    kind: ActionKind
+    amount: float | None = None
+    frame: int | None = None
+    t_ms: int | None = None
+    # At 1fps this is +/-500ms, which is useless for snap-vs-tank. It is
+    # stored explicitly so that fact is visible rather than implied.
+    t_uncertainty_ms: int | None = None
+    confidence: float | None = None
+
+
+@dataclass
+class Hand:
+    hand_id: str
+    video_id: str
+    table_session_id: str
+    table: TableId
+    frame_start: int
+    frame_end: int
+    validity: Validity = "ok"
+    confidence: float | None = None
+    hero_seat: int | None = None
+    button_seat: int | None = None
+    seats: list[Seat] = field(default_factory=list)
+    board: list[str] = field(default_factory=list)   # up to 5, in order
+    pot: float | None = None
+    actions: list[Action] = field(default_factory=list)
+    occlusions: list[Occlusion] = field(default_factory=list)
+    evidence: list[Evidence] = field(default_factory=list)
+    parser_version: str | None = None
+    schema_version: int = SCHEMA_VERSION
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> "Hand":
+        d = dict(d)
+        d["table"] = TableId(**d["table"])
+        d["seats"] = [Seat(**s) for s in d.get("seats", [])]
+        d["actions"] = [Action(**a) for a in d.get("actions", [])]
+        d["occlusions"] = [Occlusion(**o) for o in d.get("occlusions", [])]
+        d["evidence"] = [Evidence(**e) for e in d.get("evidence", [])]
+        return cls(**d)
+
+
+def table_session_id(video_id: str, table: TableId, frame_start: int) -> str:
+    """Identity of one contiguous span of a table being visible.
+
+    Rejoining the same table later in a recording is a NEW session: stacks,
+    seating and opponents have all moved on. Hence frame_start in the key.
+    """
+    return _digest(video_id, table.key(), str(frame_start))
+
+
+def hand_id(video_id: str, table_session: str, frame_start: int) -> str:
+    """Deterministic: the same parse of the same video yields the same id,
+    so re-parses diff cleanly instead of looking like all-new hands."""
+    return _digest(video_id, table_session, str(frame_start))
+
+
+def _digest(*parts: str) -> str:
+    return hashlib.sha1("\x1f".join(parts).encode()).hexdigest()[:16]
