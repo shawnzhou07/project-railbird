@@ -276,6 +276,17 @@ def _name_ink(crop: np.ndarray, stack_h: int, hero: bool) -> np.ndarray | None:
         left -= 1
     while right < w - 1 and cols[right + 1]:
         right += 1
+    # The dilation above is for BRIDGING the gaps between letters; it also
+    # pushes the run about half a kernel (~8px) past the outermost glyph on
+    # each side. The OCR reads unfiltered grey, so whatever chrome sits in that
+    # gutter gets read as a character -- the rim of the seat plate curves
+    # through the top-left corner and came back as a leading '-', '~' or quote
+    # on 8.8% of names, splitting 'G Stepanyan' into two players. Tighten the
+    # run back to where the located glyphs actually start and end.
+    real = np.flatnonzero(located[:, left : right + 1].sum(axis=0) > 0)
+    if not len(real):
+        return None
+    left, right = left + int(real[0]), left + int(real[-1])
     rows = np.flatnonzero(located[:, left : right + 1].sum(axis=1) > 0)
     if not len(rows):
         return None
