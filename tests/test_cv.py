@@ -17,7 +17,9 @@ from railbird.seats import (NINE_MAX, classify_layout, looks_like_stack,
                             parse_action, parse_stack)
 from railbird.title import parse_title
 
-FRAME = Path(__file__).resolve().parents[1] / "frames" / "pv_001.png"
+ROOT = Path(__file__).resolve().parents[1]
+FRAME = ROOT / "frames" / "pv_001.png"
+FRAME_565 = ROOT / "frames" / "survey20" / "s565.png"
 
 
 def test_title_parsing():
@@ -78,6 +80,39 @@ def test_layout_classification():
     print("layout classification    ok")
 
 
+def test_rank_templates():
+    from railbird.cards import templates
+    for corner in (False, True):
+        have = set(templates(corner))
+        # '0' stands in for a ten: its '1' is too thin to survive detection,
+        # and no other rank contains a zero.
+        assert have == set("23456789JQKA0"), (corner, sorted(have))
+    print("rank templates           ok")
+
+
+def test_cards_on_real_frames():
+    if not (FRAME.exists() and FRAME_565.exists()):
+        print("card reads               skipped (frames absent)")
+        return
+    import cv2
+    from railbird.cards import read_cards
+    from railbird.windows import detect_windows
+
+    # Boards and hole cards read off the frames by eye.
+    expected = {
+        (FRAME, 3): "Jc Th 6h 7c 9h",     # board, includes a ten
+        (FRAME, 1): "Qh 9d",              # hero hole cards, corner-rank path
+        (FRAME_565, 2): "2d 5s Kd 5d Jc",  # board
+        (FRAME_565, 0): "Ad Kd",          # hero hole cards
+    }
+    for (path, slot), want in expected.items():
+        frame = cv2.imread(str(path))
+        wins = detect_windows(frame, green_v_min=80)
+        got = " ".join(str(c) for c in read_cards(frame, wins[slot]))
+        assert got == want, f"{path.name} slot {slot}: got {got!r}, want {want!r}"
+    print("card reads               ok (2 boards, 2 hole-card pairs)")
+
+
 def test_on_real_frame():
     if not FRAME.exists():
         print(f"pixel stages             skipped (no {FRAME.name}; run the ffmpeg slice)")
@@ -116,7 +151,9 @@ def main():
     test_stack_parsing()
     test_action_parsing()
     test_layout_classification()
+    test_rank_templates()
     test_on_real_frame()
+    test_cards_on_real_frames()
     print("\nall cv checks passed")
 
 
