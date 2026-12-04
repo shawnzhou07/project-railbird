@@ -332,6 +332,32 @@ def test_folded_plates_read_as_dim():
           f"{len(table.seats) - len(live)} dim, fold pill agrees)")
 
 
+def test_hero_is_not_the_acting_player():
+    """GG rings the seat whose turn it is with a gold glow in the same hue
+    range as the hero's orange name. Exactly one seat per table is the hero,
+    and the highlighted seat must keep its own name rather than having the
+    orange ink mask applied to its white text.
+    """
+    if not FRAME_BETS.exists():
+        print("hero vs highlight        SKIP (no frames/pv_011.png)")
+        return
+    import cv2
+
+    from railbird.frame import read_frame
+
+    state = read_frame(cv2.imread(str(FRAME_BETS)), 11)
+    for table in state.tables:
+        heroes = [s for s in table.seats if s.is_hero]
+        assert len(heroes) == 1, (table.slot, [s.name for s in heroes])
+        # The hero's name is the same person at every table in one video.
+        assert heroes[0].name and "ayve" in heroes[0].name.lower(), heroes[0].name
+    # lanbo_one is the acting seat on this frame, gold ring and all.
+    table = state.tables[1]
+    acting = [s for s in table.seats if s.name and "anbo" in s.name]
+    assert acting and not acting[0].is_hero, [(s.name, s.is_hero) for s in table.seats]
+    print("hero vs highlight        ok (1 hero per table, acting seat keeps its name)")
+
+
 def main():
     test_title_parsing()
     test_stack_parsing()
@@ -346,6 +372,7 @@ def main():
     test_occlusion_causes()
     test_bet_labels_on_real_frame()
     test_folded_plates_read_as_dim()
+    test_hero_is_not_the_acting_player()
     print("\nall cv checks passed")
 
 

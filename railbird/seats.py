@@ -52,7 +52,20 @@ NAME_HALF_W = 0.090      # fraction of window width, each side of centre
 # Detection: a tight core-orange range, enough to tell hero from opponent.
 HERO_LO = (8, 120, 120)
 HERO_HI = (20, 255, 255)
-HERO_MIN_FRAC = 0.02     # fraction of name-box pixels that must be orange
+# Orange in the name box is NOT enough on its own, the same lesson the dealer
+# button and the action badge both taught: GG rings the seat whose turn it is
+# with a gold glow that lands in the very same hue range. Measured over four
+# frames x four tables, the orange fraction of the WHOLE box cannot separate
+# them -- true hero 0.057-0.124, ring-highlighted 0.049-0.067, fully
+# overlapping -- but the CENTRE of the box can, because that is where the
+# hero's glyphs are and where the ring, which hugs the plate border, is not:
+#     true hero          centre 0.155-0.300
+#     ring-highlighted   centre 0.000-0.002
+# Left as the acting player's seat, this cost that seat its NAME on every
+# frame it was highlighted: the orange ink mask was applied to white text and
+# returned the ring instead of the glyphs ("G Stepanyan" -> None).
+HERO_CENTRE = (0.25, 0.75)
+HERO_MIN_FRAC = 0.05     # fraction of CENTRE name-box pixels that must be orange
 # Ink: the same hue but far looser S and V. The hero name measures H 11-12 with
 # S down to 9 and V down to 52 at the antialiased glyph edges, so the detection
 # range keeps only the core of each stroke and OCR loses characters.
@@ -520,7 +533,11 @@ def read_seats(frame: np.ndarray, window: TableWindow) -> list[SeatRead]:
         if nc.size:
             hsv = cv2.cvtColor(nc, cv2.COLOR_BGR2HSV)
             orange = cv2.inRange(hsv, np.array(HERO_LO, np.uint8), np.array(HERO_HI, np.uint8))
-            is_hero = bool(orange.mean() / 255.0 >= HERO_MIN_FRAC)
+            lo, hi = HERO_CENTRE
+            nh_, nw_ = orange.shape
+            centre = orange[int(nh_ * lo):int(nh_ * hi), int(nw_ * lo):int(nw_ * hi)]
+            is_hero = bool(centre.size
+                           and centre.mean() / 255.0 >= HERO_MIN_FRAC)
 
         crop = None
         if nc.size:
