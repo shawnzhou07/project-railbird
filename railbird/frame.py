@@ -54,6 +54,10 @@ POT_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*[B8]{2}\s*$", re.I)
 # Distance is used rather than a board band because it needs no layout table.
 HOLE_RADIUS = 0.20
 MAX_HOLE_CARDS = 2
+# Measured: the two cards of a hand sit 0.050-0.058 apart as a fraction of
+# window width, board cards 0.084-0.087. The threshold goes in that gap.
+PAIR_GAP = 0.070
+PAIR_BAND = 0.06
 BOARD_MAX = 5
 
 # --- Seat ring ----------------------------------------------------------------
@@ -114,6 +118,23 @@ class FrameState:
     width: int
     height: int
     tables: list[TableState] = field(default_factory=list)
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "FrameState":
+        """Rebuild from dataclasses.asdict output, for the frame-state cache."""
+        d = dict(d)
+        tables = []
+        for t in d.pop("tables", []):
+            t = dict(t)
+            t["table"] = TableId(**t["table"]) if t.get("table") else None
+            t["bbox"] = tuple(t["bbox"]) if t.get("bbox") else None
+            t["clipped"] = tuple(t.get("clipped") or ())
+            t["seats"] = [
+                SeatState(**{**s, "anchor": tuple(s["anchor"])})
+                for s in t.get("seats", [])
+            ]
+            tables.append(TableState(**t))
+        return cls(tables=tables, **d)
 
 
 def ring_angle(rel: tuple[float, float]) -> float:
@@ -184,11 +205,21 @@ def read_pot(win: np.ndarray) -> tuple[float | None, str]:
         return None, ""
     hsv = cv2.cvtColor(band, cv2.COLOR_BGR2HSV)
     mask = seats_mod._mask_any(hsv, POT_AMBER)
-    if not mask.any():
+    ys, xs = np.where(mask > 0)
+    if len(xs) == 0:
         return None, ""
-    ink = cv2.bitwise_not(mask)
-    ink = cv2.resize(ink, None, fx=4, fy=4, interpolation=cv2.INTER_CUBIC)
-    ink = cv2.copyMakeBorder(ink, 12, 12, 12, 12, cv2.BORDER_CONSTANT, value=255)
+    # The mask LOCATES the text; the OCR then runs on the unfiltered grayscale
+    # inside that box. Reading the mask itself loses the antialiasing Tesseract
+    # relies on and misreads digits with confidence -- measured on 14 pills, it
+    # turned every "10.6" into "10.5" or "16.5". Same split as seats.py uses for
+    # names: mask to find the box, OCR what is really there.
+    pad = max(2, int(0.004 * ww))
+    x0b, x1b = max(0, xs.min() - pad), min(band.shape[1], xs.max() + pad + 1)
+    y0b, y1b = max(0, ys.min() - pad), min(band.shape[0], ys.max() + pad + 1)
+    crop = cv2.cvtColor(band[y0b:y1b, x0b:x1b], cv2.COLOR_BGR2GRAY)
+    crop = cv2.resize(crop, None, fx=4, fy=4, interpolation=cv2.INTER_CUBIC)
+    _, ink = cv2.threshold(crop, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+    ink = cv2.copyMakeBorder(ink, 16, 16, 16, 16, cv2.BORDER_CONSTANT, value=255)
     text = seats_mod._ocr(ink, psm="7")
     m = POT_RE.search(text)
     if not m:
@@ -199,27 +230,54 @@ def read_pot(win: np.ndarray) -> tuple[float | None, str]:
         return None, text
 
 
+def _runs(card_list):
+    """Group cards into runs of mutually adjacent cards, left to right."""
+    ordered = sorted(card_list, key=lambda c: (round(c.rel[1] / PAIR_BAND), c.rel[0]))
+    runs: list[list] = []
+    for c in ordered:
+        if (runs and abs(c.rel[1] - runs[-1][-1].rel[1]) <= PAIR_BAND
+                and c.rel[0] - runs[-1][-1].rel[0] <= PAIR_GAP):
+            runs[-1].append(c)
+        else:
+            runs.append([c])
+    return runs
+
+
 def split_cards(card_list, chairs: list[tuple[int, tuple[float, float]]]):
-    """Split cards into (board, {seat index: cards}) by nearest chair.
+    """Split cards into (board, {seat index: cards}).
+
+    Hole cards are assigned as a PAIR, by the pair's centroid, not card by card.
+    A seat anchor is the stack line, which sits BELOW the cards, so the left
+    card of a pair can be nearer the next chair round the ring than its own --
+    measured on a real all-in, MaxExploit's Ac landed 0.138 from the seat to
+    their left and 0.149 from their own, and the hand was split across two
+    players. The pair's centroid is unambiguous: 0.144 vs 0.154.
+
+    Grouping is by spacing, which separates cleanly: hole cards sit 0.050-0.058
+    apart and board cards 0.084-0.087, both as a fraction of window width.
 
     `chairs` is every chair the table HAS, not only the seats that read. A seat
     whose stack failed OCR is absent from the detected set, and splitting on
-    that set alone sends its exposed hole cards into the board -- measured, that
-    turned 8 window-reads into six-card boards. Cards at a chair are evidence
-    somebody is sitting there even when nothing else about the seat was legible.
+    that set alone sends its exposed hole cards into the board.
     """
     board = []
     hole: dict[int, list] = {}
-    for card in card_list:
+    for run in _runs(card_list):
+        # More than two adjacent cards cannot be a holdem hand.
+        if len(run) > MAX_HOLE_CARDS:
+            board.extend(run)
+            continue
+        cx = sum(c.rel[0] for c in run) / len(run)
+        cy = sum(c.rel[1] for c in run) / len(run)
         best, best_d = None, HOLE_RADIUS
         for idx, anchor in chairs:
-            d = math.dist(card.rel, anchor)
+            d = math.dist((cx, cy), anchor)
             if d < best_d:
                 best, best_d = idx, d
         if best is None:
-            board.append(card)
+            board.extend(run)
         else:
-            hole.setdefault(best, []).append(card)
+            hole.setdefault(best, []).extend(run)
     return board, hole
 
 

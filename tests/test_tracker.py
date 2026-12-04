@@ -1,0 +1,146 @@
+"""Tracker logic on synthetic frame states: sessions, boundaries, consensus.
+
+No pixels. Every case here is one the real 60-frame slice actually produced,
+reduced to the smallest sequence that reproduces it.
+"""
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from railbird.frame import FrameState, SeatState, TableState
+from railbird.model import TableId
+from railbird.tracker import (_stable_buttons, build_hands, hand_boundaries,
+                              table_sessions)
+
+T1 = TableId("NLHA", "Purple", "08", 0.25, 0.50, 0.10, bracket_n=9)
+T2 = TableId("NLHA", "Purple", "17", 0.25, 0.50, 0.10, bracket_n=9)
+FLOP = ["Ah", "Kd", "7c"]
+
+
+def _seat(i, name, stack, hero=False):
+    return SeatState(seat=i, anchor=(0.5, 0.9), name=name, name_text=name,
+                     stack=stack, stack_text="", is_hero=hero, is_dealer=False,
+                     action=None)
+
+
+def _table(table, *, board=(), pot=None, dealer=None, seats=(), notes=()):
+    return TableState(slot=0, bbox=(0, 0, 100, 100), clipped=(), title_text="",
+                      table=table, max_seats=9, layout="", seats=list(seats),
+                      board=list(board), pot=pot, dealer_seat=dealer,
+                      notes=list(notes))
+
+
+def _states(rows):
+    return [FrameState(frame_index=i, width=100, height=100, tables=[t])
+            for i, t in enumerate(rows, start=1)]
+
+
+def test_sessions_split_on_gaps():
+    """Identity is the title; contiguity is part of it. Rejoining a table later
+    in the same recording is a NEW session -- stacks and seating have moved on."""
+    rows = []
+    for f in range(1, 21):
+        tbl = T1 if f <= 5 or f >= 15 else None
+        rows.append(FrameState(frame_index=f, width=100, height=100,
+                               tables=[_table(tbl)] if tbl else []))
+    s = table_sessions(rows, "vid")
+    assert len(s) == 2, [(x.frame_start, x.frame_end) for x in s]
+    assert (s[0].frame_start, s[0].frame_end) == (1, 5)
+    assert (s[1].frame_start, s[1].frame_end) == (15, 20)
+    assert s[0].table_session_id != s[1].table_session_id
+
+    # Two tables in one frame are two sessions, not one.
+    both = [FrameState(frame_index=f, width=100, height=100,
+                       tables=[_table(T1), _table(T2)]) for f in range(1, 6)]
+    assert len(table_sessions(both, "vid")) == 2
+    print("table sessions           ok (gap split, per-table)")
+
+
+def test_button_flicker_is_not_a_move():
+    assert _stable_buttons([2, 2, 2, 3, 4, 3, 3]) == [2, 2, 2, None, None, 3, 3]
+    assert _stable_buttons([6, 6, None, 7, 7]) == [6, 6, None, 7, 7]
+    # A real move still registers.
+    s = table_sessions(_states(
+        [_table(T1, dealer=2, pot=3.3)] * 3 + [_table(T1, dealer=3, pot=3.3)] * 3
+    ), "vid")[0]
+    assert [b.reasons for b in hand_boundaries(s.observations)] == [["button moved 2->3"]]
+    print("button flicker           ok (excursion rejected, move kept)")
+
+
+def test_pot_fall_is_not_a_reset():
+    """A pot falls mid-hand when an uncalled bet is returned. Measured on the
+    real slice: 8.4 -> 6.3 with the board unchanged, and 61.8 -> 30.9."""
+    s = table_sessions(_states(
+        [_table(T1, board=FLOP, pot=8.4, dealer=2)] * 2
+        + [_table(T1, board=FLOP, pot=6.3, dealer=2)] * 2
+    ), "vid")[0]
+    assert hand_boundaries(s.observations) == []
+
+    # A drop to around the opening pot (blinds + antes = 3.3 BB) IS a reset.
+    s2 = table_sessions(_states(
+        [_table(T1, board=FLOP, pot=6.3, dealer=2)] * 2
+        + [_table(T1, pot=2.9, dealer=2)] * 2
+    ), "vid")[0]
+    reasons = [r for b in hand_boundaries(s2.observations) for r in b.reasons]
+    assert "pot reset 6.3->2.9" in reasons, reasons
+    assert "board cleared 3->0" in reasons, reasons
+    print("pot reset                ok (fall vs reset distinguished)")
+
+
+def test_hand_consensus_and_validity():
+    """Per-seat modal voting over a hand's frames -- identity ladder rung 1."""
+    reads = ["Fish_Slayer88", "Fish_S1ayer88", "Fish_Slayer88", "Fish_Slayer88"]
+    rows = [_table(T1, pot=3.3, dealer=2, board=FLOP,
+                   seats=[_seat(4, n, 48.0, hero=True)]) for n in reads]
+    rows += [_table(T1, pot=2.9, dealer=3, board=[],
+                    seats=[_seat(4, "Hero", 50.0, hero=True)])] * 3
+    hands = build_hands(table_sessions(_states(rows), "vid")[0])
+    assert len(hands) == 2, len(hands)
+    h = hands[0]
+    assert h.seats[0].name_raw == "Fish_Slayer88"
+    assert h.seats[0].name_confidence == 0.75, h.seats[0].name_confidence
+    assert h.seats[0].stack == 48.0          # earliest readable = starting stack
+    assert h.board == FLOP
+    assert h.hero_seat == 4 and h.button_seat == 2
+    assert h.max_seats == 9
+
+    # Both hands touch an edge of the observed span, so both are partial --
+    # recorded and flagged, never dropped.
+    assert all(x.validity == "partial" for x in hands)
+    costs = [o.cost for o in h.occlusions if o.cause == "incomplete record"]
+    assert "hand begins before the observed span" in costs, costs
+
+    # Validity judges the finished record, not the frames. A note that cost
+    # nothing -- a window clipped by the screen edge -- is recorded as an
+    # occlusion but must NOT by itself make the hand partial, or
+    # `WHERE validity = 'ok'` stops meaning anything.
+    mid = [_table(T1, pot=3.3, dealer=2, board=FLOP, notes=["window clipped: bottom"],
+                  seats=[_seat(4, "Hero", 48.0, hero=True)])] * 5
+    rows2 = ([_table(T1, pot=9.9, dealer=1, board=FLOP,
+                     seats=[_seat(4, "Hero", 48.0, hero=True)])] * 5
+             + mid
+             + [_table(T1, pot=2.9, dealer=3, board=[],
+                       seats=[_seat(4, "Hero", 50.0, hero=True)])] * 5)
+    built = build_hands(table_sessions(_states(rows2), "vid")[0])
+    assert len(built) == 3, [(h.frame_start, h.frame_end) for h in built]
+    middle = built[1]
+    assert middle.validity == "ok", (middle.validity, middle.occlusions)
+    assert any(o.region == "window clipped" for o in middle.occlusions)
+    # Deterministic: the same parse yields the same ids.
+    again = build_hands(table_sessions(_states(rows), "vid")[0])
+    assert [x.hand_id for x in again] == [x.hand_id for x in hands]
+    print("hand consensus           ok (modal name, validity, determinism)")
+
+
+def main():
+    test_sessions_split_on_gaps()
+    test_button_flicker_is_not_a_move()
+    test_pot_fall_is_not_a_reset()
+    test_hand_consensus_and_validity()
+    print("\nall tracker checks passed")
+
+
+if __name__ == "__main__":
+    main()

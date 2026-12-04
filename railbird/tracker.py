@@ -1,0 +1,379 @@
+"""Frame states -> table sessions -> hands.
+
+A table session is one contiguous span in which a table is visible in a
+window. Its identity is the parsed title, NOT the window: windows get closed,
+reopened and retiled, and the same screen position hosts different tables over
+time. Leaving a table and rejoining it later in the same recording is a NEW
+session even though the TableId is identical, because stacks, seating and
+opponents have all moved on -- contiguity is part of the identity, which is why
+frame_start is in the session key.
+
+Hands hang off the session, never off the video.
+
+What this module deliberately does NOT produce is the action sequence. At 1 fps
+the turn order cannot be reconstructed -- measured on this corpus, 13-27% of
+turns last under one second, so actions are missed outright rather than merely
+mistimed. Hands therefore carry seats, stacks, board, pot, button and any
+exposed cards, and `actions` stays empty until video.py samples adaptively.
+Emitting a plausible-looking action list from 1 fps data would be a guess.
+"""
+
+from __future__ import annotations
+
+import collections
+from dataclasses import dataclass, field
+
+from .frame import FrameState, TableState
+from .model import Hand, Occlusion, Seat, TableId, hand_id, table_session_id
+
+# A table that vanishes for longer than this starts a new session when it comes
+# back. One frame of absence is a detection miss; a real table change is not
+# that brief. Expressed in frames because the sampler's rate varies.
+SESSION_GAP = 3
+
+# Two boundary signals that land a frame apart are one boundary, not two: the
+# button is occluded by the dealing animation at exactly the moment the board
+# clears, so the two signals routinely disagree by a frame.
+MERGE_FRAMES = 2
+
+# A pot that merely FALLS has not necessarily reset. Measured on this corpus a
+# pot drops mid-hand when an uncalled bet is returned -- Purple 01 went
+# 8.4 -> 6.3 with the board still showing three cards and the button unmoved,
+# and Purple 27 went 61.8 -> 30.9, exactly halved, likewise mid-hand. Those are
+# "hand over", not "new hand".
+#
+# A real reset lands near the opening pot: blinds plus antes. Observed opening
+# pots were 2.7-4.1 BB against an estimate of 3.3, a ratio of at most 1.24,
+# while the nearest false candidate sat at 1.9x. The multiplier goes between.
+POT_RESET_FACTOR = 1.5
+
+# A button that moves and moves back one frame later did not move. Dealer
+# detection is 95-98% and its measured failure mode is exactly this: a
+# single-frame excursion to a neighbouring seat (Purple 01 read 2,3,4,3,3;
+# Purple 08 read 2,3,2,3,3). Requiring the new seat to hold for two consecutive
+# reads rejects the flicker without hiding a real move, which lasts a whole hand.
+BUTTON_HOLD = 2
+
+
+@dataclass
+class Observation:
+    """One table's state in one frame."""
+
+    frame: int
+    table: TableState
+
+
+@dataclass
+class TableSession:
+    table_session_id: str
+    video_id: str
+    table: TableId
+    frame_start: int
+    frame_end: int
+    observations: list[Observation] = field(default_factory=list)
+
+
+@dataclass
+class Boundary:
+    frame: int
+    reasons: list[str]
+
+
+def table_sessions(states: list[FrameState], video_id: str,
+                   gap: int = SESSION_GAP) -> list[TableSession]:
+    """Group frame states into contiguous per-table spans."""
+    by_key: dict[str, list[Observation]] = collections.defaultdict(list)
+    for fs in states:
+        for t in fs.tables:
+            if t.table is None:
+                continue          # unidentified window: no session to hang it on
+            by_key[t.table.key()].append(Observation(fs.frame_index, t))
+
+    sessions: list[TableSession] = []
+    for obs in by_key.values():
+        obs.sort(key=lambda o: o.frame)
+        run: list[Observation] = []
+        for o in obs:
+            if run and o.frame - run[-1].frame > gap:
+                sessions.append(_session(run, video_id))
+                run = []
+            run.append(o)
+        if run:
+            sessions.append(_session(run, video_id))
+    sessions.sort(key=lambda s: (s.frame_start, s.table.key()))
+    return sessions
+
+
+def _session(run: list[Observation], video_id: str) -> TableSession:
+    table = run[0].table.table
+    assert table is not None
+    start = run[0].frame
+    return TableSession(
+        table_session_id=table_session_id(video_id, table, start),
+        video_id=video_id,
+        table=table,
+        frame_start=start,
+        frame_end=run[-1].frame,
+        observations=list(run),
+    )
+
+
+def _opening_pot(t: TableState) -> float:
+    """Blinds plus antes, in big blinds -- what a fresh hand's pot looks like."""
+    bb = t.table.bb if t.table and t.table.bb else 1.0
+    sb = t.table.sb if t.table else 0.0
+    ante = (t.table.ante or 0.0) if t.table else 0.0
+    seats = t.max_seats or len(t.seats) or 9
+    return (sb + bb + seats * ante) / bb
+
+
+def _stable_buttons(raw: list[int | None]) -> list[int | None]:
+    """Drop single-frame button excursions; see BUTTON_HOLD."""
+    out: list[int | None] = []
+    for i, v in enumerate(raw):
+        if v is None:
+            out.append(None)
+            continue
+        run = 1
+        for j in range(i + 1, len(raw)):
+            if raw[j] != v:
+                break
+            run += 1
+        for j in range(i - 1, -1, -1):
+            if raw[j] != v:
+                break
+            run += 1
+        out.append(v if run >= BUTTON_HOLD else None)
+    return out
+
+
+def hand_boundaries(obs: list[Observation]) -> list[Boundary]:
+    """Frames at which a new hand begins, with the evidence for each.
+
+    Three independent signals, because no one of them fires on every hand:
+
+      button moved   the button advances exactly once per hand, so this is the
+                     primary signal -- but it is occluded by the dealing
+                     animation at precisely the moment it matters.
+      board cleared  unambiguous, but a hand that ends preflop never shows a
+                     board, so consecutive preflop-only hands would merge.
+      pot reset      catches those preflop-only hands; pots only grow within a
+                     hand.
+    """
+    reasons: dict[int, list[str]] = collections.defaultdict(list)
+
+    # Primary: the button. It advances exactly once per hand by the rules of the
+    # game, which no other signal here can claim. Gaps are stepped over rather
+    # than ending the comparison -- the button is occluded by the dealing
+    # animation at precisely the frame it moves, so insisting on consecutive
+    # readings loses the very transitions being looked for.
+    buttons = _stable_buttons([o.table.dealer_seat for o in obs])
+    last = None
+    for i, seat in enumerate(buttons):
+        if seat is None:
+            continue
+        if last is not None and seat != last:
+            reasons[obs[i].frame].append(f"button moved {last}->{seat}")
+        last = seat
+
+    # Also primary: board cards cannot disappear within a hand.
+    for prev, cur in zip(obs, obs[1:]):
+        if len(cur.table.board) < len(prev.table.board):
+            reasons[cur.frame].append(
+                f"board cleared {len(prev.table.board)}->{len(cur.table.board)}")
+
+    # Corroborating only, never on its own. On a table where every hand folds
+    # preflop, the pot after an uncalled bet is returned and the pot at the next
+    # hand's blinds are THE SAME NUMBER, so a reset-shaped drop cannot tell a
+    # finished hand from a fresh one. Measured on Purple 08 -- which never saw a
+    # flop in 60s -- trusting it alone invented two hands out of three.
+    for prev, cur in zip(obs, obs[1:]):
+        a, b = prev.table, cur.table
+        if (a.pot is not None and b.pot is not None and b.pot < a.pot
+                and b.pot <= _opening_pot(b) * POT_RESET_FACTOR
+                and any(abs(cur.frame - f) <= MERGE_FRAMES for f in reasons)):
+            reasons[cur.frame].append(f"pot reset {a.pot:g}->{b.pot:g}")
+
+    found = [Boundary(f, reasons[f]) for f in sorted(reasons)]
+
+    merged: list[Boundary] = []
+    for b in found:
+        if merged and b.frame - merged[-1].frame <= MERGE_FRAMES:
+            merged[-1].reasons.extend(b.reasons)
+        else:
+            merged.append(b)
+    return merged
+
+
+def _modal(values):
+    """Most common non-None value, and the fraction of reads that agreed."""
+    vals = [v for v in values if v is not None and v != ""]
+    if not vals:
+        return None, None
+    counts = collections.Counter(vals)
+    top, n = counts.most_common(1)[0]
+    return top, n / len(vals)
+
+
+def build_hands(session: TableSession) -> list[Hand]:
+    """Split a session into hands and fold each hand's frames into one record."""
+    obs = session.observations
+    cuts = {b.frame for b in hand_boundaries(obs)}
+
+    groups: list[list[Observation]] = [[]]
+    for o in obs:
+        if o.frame in cuts and groups[-1]:
+            groups.append([])
+        groups[-1].append(o)
+    groups = [g for g in groups if g]
+
+    return [
+        _hand(session, g,
+              truncated_start=(i == 0),
+              truncated_end=(i == len(groups) - 1))
+        for i, g in enumerate(groups)
+    ]
+
+
+def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
+          truncated_end: bool) -> Hand:
+    start, end = g[0].frame, g[-1].frame
+    tables = [o.table for o in g]
+
+    button_seat, _ = _modal([t.dealer_seat for t in tables])
+    max_seats, _ = _modal([t.max_seats for t in tables if t.max_seats])
+
+    # Board and pot only grow within a hand, so the fullest reading wins. This
+    # also rides out a frame where the board was briefly unreadable.
+    board = max((t.board for t in tables), key=len, default=[])
+    pots = [t.pot for t in tables if t.pot is not None]
+    pot = max(pots) if pots else None
+
+    # Per-seat consensus over the hand's frames: a seat held for N frames gives
+    # N reads of one name, and voting across them is the cheapest and largest
+    # win available on OCR noise (CLAUDE.md, identity ladder rung 1). The seat
+    # number is a WITHIN-session anchor only and is discarded once identities
+    # resolve; it says where someone sat, not who they are.
+    per_seat: dict[int, list] = collections.defaultdict(list)
+    for t in tables:
+        for s in t.seats:
+            per_seat[s.seat].append(s)
+
+    # Exactly one seat can be the hero. GG renders the hero's own name in
+    # orange, but the detector fires sporadically on other seats -- measured on
+    # Purple 17, the true hero scored 60/60 while three others scored 1-11 out
+    # of ~59. OR-ing across frames made all four hero; the clear winner does not.
+    votes = {idx: sum(r.is_hero for r in reads) / len(reads)
+             for idx, reads in per_seat.items()}
+    hero = max(votes, key=lambda i: votes[i], default=None)
+    if hero is None or votes[hero] <= 0.5:
+        hero = None
+
+    seats = []
+    for idx in sorted(per_seat):
+        reads = per_seat[idx]
+        name, agree = _modal([r.name for r in reads])
+        # The earliest readable stack in the hand: the starting stack is the
+        # one worth recording, since everything after it is mid-action.
+        stack = next((r.stack for r in reads if r.stack is not None), None)
+        cards, _ = _modal([tuple(r.hole_cards) for r in reads if r.hole_cards])
+        seats.append(Seat(
+            seat=idx,
+            name_raw=name,
+            name_confidence=agree,
+            stack=stack,
+            stack_confidence=None,
+            hole_cards=list(cards) if cards else None,
+            is_hero=(idx == hero),
+            # NOT detected yet: nothing here reads whether a seat still holds
+            # cards, so this is the model default rather than an observation.
+            # It needs the greyed-plate / no-card-back test, which is not built.
+            has_cards=True,
+            is_dealer=idx == button_seat,
+        ))
+
+    hand = Hand(
+        hand_id=hand_id(session.video_id, session.table_session_id, start),
+        video_id=session.video_id,
+        table_session_id=session.table_session_id,
+        table=session.table,
+        frame_start=start,
+        frame_end=end,
+        confidence=min((s.name_confidence for s in seats
+                        if s.name_confidence is not None), default=None),
+        max_seats=max_seats,
+        hero_seat=hero,
+        button_seat=button_seat,
+        seats=seats,
+        board=list(board),
+        pot=pot,
+        occlusions=_occlusions(g),
+    )
+    hand.validity, missing = _validity(hand, truncated_start, truncated_end)
+    for what in missing:
+        hand.occlusions.append(Occlusion(
+            frame_start=start, frame_end=end, region="hand",
+            cause="incomplete record", cost=what))
+    return hand
+
+
+def _occlusions(g: list[Observation]) -> list[Occlusion]:
+    """Everything the frames reported as blocked, collapsed into spans.
+
+    Occluded hands are RECORDED and FLAGGED, never dropped: a missing hand and
+    an unreadable hand look identical once written and mean different things.
+    This records what was blocked; _validity decides what it cost.
+    """
+    occ: list[Occlusion] = []
+    spans: dict[str, list[int]] = collections.defaultdict(list)
+    for o in g:
+        for note in o.table.notes:
+            spans[note].append(o.frame)
+    for note, frames in sorted(spans.items()):
+        region, _, cause = note.partition(": ")
+        occ.append(Occlusion(frame_start=min(frames), frame_end=max(frames),
+                             region=region, cause=cause or None))
+    return occ
+
+
+def _validity(hand: Hand, truncated_start: bool, truncated_end: bool) -> tuple[str, list[str]]:
+    """Judge the finished record, not the frames that produced it.
+
+    `partial` is not `invalid`, and neither follows from the mere presence of an
+    occlusion: a window clipped by the screen edge, or the button hidden for one
+    frame of thirty, costs nothing if the field was read anyway. Validity asks
+    what is actually MISSING from the record, so that `WHERE validity = 'ok'`
+    means something. Everything blocked is still listed in `occlusions`.
+    """
+    missing: list[str] = []
+    if truncated_start:
+        missing.append("hand begins before the observed span")
+    if truncated_end:
+        missing.append("hand ends after the observed span")
+    if hand.button_seat is None:
+        missing.append("button seat never read")
+    if hand.hero_seat is None:
+        missing.append("hero seat never read")
+    unread = [s.seat for s in hand.seats if s.name_raw is None]
+    if unread:
+        missing.append("seats present but unreadable: "
+                       + ", ".join(str(i) for i in unread))
+    # One card of a two-card hand is not a hand. It is kept -- it is real
+    # evidence of what was exposed -- but it must not read as complete.
+    half = [s.seat for s in hand.seats if s.hole_cards and len(s.hole_cards) < 2]
+    if half:
+        missing.append("only one of two hole cards read at seats: "
+                       + ", ".join(str(i) for i in half))
+
+    if not hand.seats or hand.table is None:
+        return "invalid", missing or ["no seats read"]
+    return ("partial" if missing else "ok"), missing
+
+
+def track(states: list[FrameState], video_id: str) -> tuple[list[TableSession], list[Hand]]:
+    sessions = table_sessions(states, video_id)
+    hands: list[Hand] = []
+    for s in sessions:
+        hands.extend(build_hands(s))
+    hands.sort(key=lambda h: (h.frame_start, h.table_session_id))
+    return sessions, hands
