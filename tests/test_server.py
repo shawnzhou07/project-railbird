@@ -53,7 +53,7 @@ def _seed():
         (VIDEO, "/tmp/seed.mov", "abc", 2346, 1736, 57.6, 45.0))
     conn.commit()
     load_jsonl(conn, artifact)
-    load_players(conn, players)
+    load_players(conn, players, VIDEO)
     conn.close()
 
 

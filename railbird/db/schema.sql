@@ -119,11 +119,19 @@ CREATE TABLE IF NOT EXISTS players (
     display_name    TEXT
 );
 
+-- Keyed on (video_id, name), NOT on name alone. Identities resolve within one
+-- video in v1 -- linking them across videos is v2 -- so the same opponent in
+-- two recordings is legitimately two player_ids, and a name cannot map to one
+-- player globally. With name as the sole key the second video's load stole the
+-- first's aliases: on a two-video corpus, 35 of 61 players ended up with no
+-- alias pointing at them at all.
 CREATE TABLE IF NOT EXISTS player_aliases (
-    name            TEXT PRIMARY KEY,
+    video_id        TEXT NOT NULL,
+    name            TEXT NOT NULL,
     player_id       TEXT NOT NULL REFERENCES players(player_id) ON DELETE CASCADE,
     source          TEXT NOT NULL,   -- consensus|fuzzy|manual
-    confidence      REAL
+    confidence      REAL,
+    PRIMARY KEY (video_id, name)
 );
 
 -- USER DATA. Survives rebuilds. Holds NOT-same verdicts as well as same,

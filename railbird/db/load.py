@@ -103,15 +103,23 @@ def load_video(conn: sqlite3.Connection, info, *, status: str,
     conn.commit()
 
 
-def load_players(conn: sqlite3.Connection, players) -> int:
-    """Write auto-resolved identities.
+def load_players(conn: sqlite3.Connection, players, video_id: str) -> int:
+    """Write the auto-resolved identities for ONE video.
 
     Only ever writes `source = 'consensus'` rows. A manual alias or a verdict
     in identity_decisions is user data and is never overwritten here -- it
     survives every rebuild, or a re-parse would re-ask questions the user has
     already answered.
+
+    Scoped to `video_id`, and that scope is the whole point. This clears stale
+    consensus rows before rewriting them, and the clear used to be global while
+    the function is called once per video -- so loading a second recording
+    deleted the first one's aliases outright. Identities resolve within a video
+    in v1 (across videos is v2), so each recording owns its own rows.
     """
-    conn.execute("DELETE FROM player_aliases WHERE source = 'consensus'")
+    conn.execute(
+        "DELETE FROM player_aliases WHERE source = 'consensus' AND video_id = ?",
+        (video_id,))
     n = 0
     for p in players:
         conn.execute(
@@ -120,14 +128,15 @@ def load_players(conn: sqlite3.Connection, players) -> int:
         )
         for name, _count in p.variants:
             taken = conn.execute(
-                "SELECT source FROM player_aliases WHERE name = ?", (name,)
-            ).fetchone()
+                "SELECT source FROM player_aliases WHERE video_id = ? AND name = ?",
+                (video_id, name)).fetchone()
             if taken and taken["source"] != "consensus":
                 continue        # a person decided this one; leave it alone
             conn.execute(
                 """INSERT OR REPLACE INTO player_aliases
-                   (name, player_id, source, confidence) VALUES (?,?,'consensus',?)""",
-                (name, p.player_id, p.confidence),
+                   (video_id, name, player_id, source, confidence)
+                   VALUES (?,?,?,'consensus',?)""",
+                (video_id, name, p.player_id, p.confidence),
             )
         n += 1
     conn.commit()

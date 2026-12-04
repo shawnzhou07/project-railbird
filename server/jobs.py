@@ -94,7 +94,7 @@ def run(paths: Paths, video_id: str, video_path: Path, *, fps: float = 1.0,
                        link_players=link_players, on_progress=on_progress,
                        evidence_dir=paths.out / "evidence")
         if result.players:
-            load_players(conn, result.players)
+            load_players(conn, result.players, video_id)
         load_jsonl(conn, out)
         conn.execute(
             "UPDATE videos SET status='done', progress=1.0 WHERE video_id=?",

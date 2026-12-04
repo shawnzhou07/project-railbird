@@ -111,7 +111,7 @@ def cmd_parse(args) -> int:
             load_video(conn, result.video, status="done", progress=1.0,
                        parser_version=PARSER_VERSION, path=str(args.video))
             if result.players:
-                load_players(conn, result.players)
+                load_players(conn, result.players, result.video.video_id)
             conn.close()
             print("loaded    %d hands into %s" % (n, args.db))
     return 0
@@ -161,7 +161,10 @@ def cmd_load(args) -> int:
     players = resolve(observe(hands))
     apply(hands, players)
     n = load_hands(conn, hands)
-    load_players(conn, players)
+    # Aliases are per video, so an artifact that somehow mixed videos would
+    # need one call each; a parse artifact never does.
+    for vid in sorted({h.video_id for h in hands}):
+        load_players(conn, players, vid)
     conn.close()
     print("loaded %d hands and %d players into %s" % (n, len(players), args.db))
     return 0
