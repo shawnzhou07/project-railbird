@@ -120,3 +120,21 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+def test_pages_render_for_a_cli_loaded_video():
+    """A video row built by `railbird load` has no path -- _load_hand knows
+    only the video_id. The pages must still render, or parsing on the CLI and
+    browsing in the web app cannot be combined.
+    """
+    conn = connect(appmod.paths.db)
+    conn.execute("INSERT OR REPLACE INTO videos (video_id, status, parser_version)"
+                 " VALUES ('novideo', 'done', 'v1-0')")
+    conn.commit()
+    conn.close()
+
+    client = TestClient(appmod.app)
+    assert client.get("/").status_code == 200
+    page = client.get("/video/novideo")
+    assert page.status_code == 200, page.text[:400]
+    assert "novideo" in page.text

@@ -1,10 +1,10 @@
 {% extends "base.html" %}
-{% block title %}{{ v.path.split('/')[-1] }} — railbird{% endblock %}
+{% block title %}{{ v.path.split('/')[-1] if v.path else v.video_id }} — railbird{% endblock %}
 {% block body %}
 <nav class="crumb"><a href="/">← recordings</a></nav>
 
 <section class="card">
-  <h1>{{ v.path.split('/')[-1] }}</h1>
+  <h1>{{ v.path.split('/')[-1] if v.path else v.video_id }}</h1>
   <div class="meta">
     <span class="pill {{ v.status }}">{{ v.status }}</span>
     <span>{{ v.width }}×{{ v.height }}</span>

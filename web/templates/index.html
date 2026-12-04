@@ -30,7 +30,7 @@
     <tbody>
     {% for v in videos %}
       <tr data-id="{{ v.video_id }}">
-        <td><a href="/video/{{ v.video_id }}">{{ v.path.split('/')[-1] }}</a>
+        <td><a href="/video/{{ v.video_id }}">{{ v.path.split('/')[-1] if v.path else v.video_id }}</a>
             <div class="mono dim">{{ v.video_id }}</div></td>
         <td class="dim">{{ v.width }}×{{ v.height }}<br>{{ '%.0f'|format(v.duration_s or 0) }}s</td>
         <td><span class="pill {{ v.status }}">{{ v.status }}</span></td>

@@ -55,6 +55,10 @@ POT_RESET_FACTOR = 1.5
 # exposure lasts: 3 frames at a fast showdown, 17-19 at a slow one, 6-14 for
 # the hero's own cards. Two agreeing frames separates them.
 MIN_CARD_FRAMES = 2
+# How many seats must light up at once to mean a deal. Two, so that a single
+# misread plate cannot start a hand: measured on the 60-frame slice, every real
+# deal raised the count by at least 3 and nothing inside a hand ever rose.
+DEAL_RISE = 2
 
 # A button that moves and moves back one frame later did not move. Dealer
 # detection is 95-98% and its measured failure mode is exactly this: a
@@ -156,6 +160,17 @@ def _stable_buttons(raw: list[int | None]) -> list[int | None]:
     return out
 
 
+def _median3(values: list[int]) -> list[int]:
+    """Three-frame median, to ride out the one-frame dip the deal animation
+    puts in the lit-seat count."""
+    if len(values) < 3:
+        return list(values)
+    out = list(values)
+    for i in range(1, len(values) - 1):
+        out[i] = sorted(values[i - 1:i + 2])[1]
+    return out
+
+
 def hand_boundaries(obs: list[Observation]) -> list[Boundary]:
     """Frames at which a new hand begins, with the evidence for each.
 
@@ -166,6 +181,10 @@ def hand_boundaries(obs: list[Observation]) -> list[Boundary]:
                      animation at precisely the moment it matters.
       board cleared  unambiguous, but a hand that ends preflop never shows a
                      board, so consecutive preflop-only hands would merge.
+      seats dealt in the count of lit plates only FALLS within a hand -- nobody
+                     un-folds -- so a rise is the next hand being dealt. Also
+                     primary, and it is the one signal that still fires when
+                     the button is occluded for a long stretch.
       pot reset      catches those preflop-only hands; pots only grow within a
                      hand.
     """
@@ -190,6 +209,24 @@ def hand_boundaries(obs: list[Observation]) -> list[Boundary]:
         if len(cur.table.board) < len(prev.table.board):
             reasons[cur.frame].append(
                 f"board cleared {len(prev.table.board)}->{len(cur.table.board)}")
+
+    # Also primary: the number of seats still in the hand. Within a hand it can
+    # only fall, because folding is irreversible -- the same kind of rule that
+    # makes the button trustworthy. A rise means cards were dealt.
+    #
+    # This matters most where the button fails. Over a 300s parse the button
+    # was invisible for stretches of up to 79 frames, and hands merged: one ran
+    # 103 frames against a 36-frame median, and 31 actions were flagged as
+    # coming from a seat that had already folded -- the signature of two hands
+    # read as one.
+    #
+    # The count is median-filtered first. The dealing animation slides cards
+    # over the plates and drops the count for a single frame (8, 3, 9), which
+    # would otherwise read as a fold and then a deal.
+    lit = _median3([sum(1 for st in o.table.seats if st.has_cards) for o in obs])
+    for i in range(1, len(lit)):
+        if lit[i] - lit[i - 1] >= DEAL_RISE:
+            reasons[obs[i].frame].append(f"seats dealt in {lit[i - 1]}->{lit[i]}")
 
     # Corroborating only, never on its own. On a table where every hand folds
     # preflop, the pot after an uncalled bet is returned and the pot at the next

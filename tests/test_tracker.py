@@ -144,3 +144,43 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+def _lit_seats(n, lit):
+    return [SeatState(seat=i, anchor=(0.5, 0.9), name=f"p{i}", name_text="",
+                      stack=None, stack_text="", is_hero=False, is_dealer=False,
+                      action=None, has_cards=i < lit)
+            for i in range(n)]
+
+
+def test_deal_rise_starts_a_hand_when_the_button_is_hidden():
+    """The lit-seat count only falls within a hand -- nobody un-folds -- so a
+    rise is the next hand being dealt. It is the one primary signal that
+    survives the button being occluded for a long stretch, which on a 300s
+    parse ran to 79 consecutive frames.
+    """
+    rows = [_table(T1, seats=_lit_seats(9, k), dealer=None)
+            for k in (6, 4, 2, 2, 8, 8)]
+    s = table_sessions(_states(rows), "vid")[0]
+    bounds = hand_boundaries(s.observations)
+    assert [b.frame for b in bounds] == [5], [(b.frame, b.reasons) for b in bounds]
+    assert any("seats dealt in" in r for r in bounds[0].reasons)
+    print("deal rise                ok (hand starts with no button at all)")
+
+
+def test_folding_alone_never_starts_a_hand():
+    """Within a hand the count only falls. A falling count must never cut."""
+    rows = [_table(T1, seats=_lit_seats(9, k), dealer=None)
+            for k in (9, 8, 6, 5, 3, 2)]
+    s = table_sessions(_states(rows), "vid")[0]
+    assert hand_boundaries(s.observations) == []
+
+
+def test_deal_animation_dip_is_not_a_deal():
+    """The dealing animation slides cards over the plates and drops the count
+    for a single frame (8, 3, 9). Without the median filter that reads as a
+    mass fold followed by a fresh deal."""
+    from railbird.tracker import _median3
+
+    assert _median3([8, 8, 3, 9, 8]) == [8, 8, 8, 8, 8]
+    assert _median3([1, 1, 8, 8]) == [1, 1, 8, 8]
