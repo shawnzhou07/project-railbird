@@ -79,7 +79,8 @@ HERO_INK_HI = (18, 255, 255)
 # the orange mask instead.
 NAME_V_MIN = 90
 NAME_S_MAX = 40
-GLYPH_H_MIN, GLYPH_H_MAX = 0.35, 1.8   # multiples of stack height
+GLYPH_H_MIN, GLYPH_H_MAX = 0.35, 1.8
+XPAD = 0   # multiples of stack height
 
 # --- Action badge -------------------------------------------------------------
 # GG paints the last action over the top of the seat plate, colour-coded by
@@ -280,7 +281,7 @@ def _name_ink(crop: np.ndarray, stack_h: int, hero: bool) -> np.ndarray | None:
         return None
     pad = 2
     y0, y1 = max(0, rows.min() - pad), rows.max() + 1 + pad
-    x0, x1 = max(0, left - pad), right + 1 + pad
+    x0, x1 = max(0, left - XPAD), right + 1 + XPAD
     # Mask to LOCATE, then hand back unfiltered GREY -- the same lesson the pot
     # reader learned, which had never been applied here. A binary mask has
     # already thrown the antialiasing away, and these glyphs are a dozen pixels
