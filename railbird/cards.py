@@ -20,6 +20,16 @@ width, so in practice only the '0' survives detection -- and a lone '0' matched
 A ten is therefore identified by its '0': no other rank contains one, so a
 matched '0' means the card is a ten. The pair rule is kept as well, for frames
 where the '1' is wide enough to be detected.
+
+Corner ranks come at TWO scales. GG draws the hero's own hole cards larger
+than the community cards -- measured over 1537 corner glyphs, board corners are
+18x22px at ink fraction 0.427 and hero corners 21x25px at 0.370, the same
+stroke on a bigger glyph. A template harvested from board cards therefore
+under-fits a hero corner by a fixed offset rather than at random: every hero
+'K' scored 0.222, just the wrong side of MATCH_ACCEPT, so the rank was rejected
+outright. Corner templates are consequently stored per scale, the hero one
+under a '<rank>#h' key, and both are scored. See scripts/harvest_corner_hero.py
+for how they are built and why 'Q' has no hero-scale template.
 """
 
 from __future__ import annotations
@@ -112,11 +122,18 @@ def match_rank(glyph: np.ndarray, corner: bool = False) -> tuple[str | None, flo
     size = (CORNER_W, CORNER_H) if corner else (GLYPH_W, GLYPH_H)
     g = cv2.resize(glyph, size, interpolation=cv2.INTER_AREA)
     g = (g > 127).astype(np.float32)
-    scored = sorted((float(np.abs(t - g).mean()), r) for r, t in templates(corner).items())
+    # A key may be '<rank>#h': the same rank harvested at hero-card scale,
+    # which GG draws larger than the board. Both are scored, the rank is the
+    # key's prefix.
+    scored = sorted((float(np.abs(t - g).mean()), k.split("#")[0])
+                    for k, t in templates(corner).items())
     best_d, best_r = scored[0]
     if best_d > MATCH_ACCEPT:
         return None, 0.0
-    runner = scored[1][0] if len(scored) > 1 else 1.0
+    # The runner-up must be a DIFFERENT rank, or the same rank's other scale
+    # would sit next to it and report a confidence of nearly zero on what is
+    # actually an unambiguous read.
+    runner = next((d for d, r in scored[1:] if r != best_r), 1.0)
     margin = (runner - best_d) / max(runner, 1e-6)
     return best_r, round(min(1.0, max(0.0, margin)), 3)
 
@@ -202,7 +219,7 @@ def _corner_boxes(win: np.ndarray):
         x, y, w, h, a = (int(stats[i, j]) for j in range(5))
         if (PIP_MIN_H * wh <= h <= PIP_MAX_H * wh
                 and PIP_MIN_W * ww <= w <= PIP_MAX_W * ww):
-            pips.append((i, x, y))
+            pips.append((i, x + w / 2, y))
         if not (CORNER_MIN_H * wh <= h <= CORNER_MAX_H * wh):
             continue
         if not (CORNER_MIN_W * ww <= w <= CORNER_MAX_W * ww):
@@ -212,8 +229,14 @@ def _corner_boxes(win: np.ndarray):
         cand.append((i, x, y, w, h))
     out = []
     for i, x, y, w, h in cand:
+        # Centres, not left edges: a pip is wider than the rank above it and
+        # sits centred under it, so their left edges differ by half the width
+        # difference. On a ten the rank glyph is the lone '0' while the pip is
+        # centred under '1'+'0', which pushed the edges 14px apart against a
+        # 13.9px limit and silently dropped the card.
+        cx = x + w / 2
         has_pip = any(
-            j != i and abs(x2 - x) < PIP_MAX_DX * ww and 0 < y2 - (y + h) < PIP_MAX_GAP * wh
+            j != i and abs(x2 - cx) < PIP_MAX_DX * ww and 0 < y2 - (y + h) < PIP_MAX_GAP * wh
             for j, x2, y2 in pips
         )
         if has_pip:

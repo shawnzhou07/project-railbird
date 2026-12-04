@@ -89,11 +89,23 @@ def test_layout_classification():
 def test_rank_templates():
     from railbird.cards import templates
     for corner in (False, True):
-        have = set(templates(corner))
+        keys = set(templates(corner))
         # '0' stands in for a ten: its '1' is too thin to survive detection,
         # and no other rank contains a zero.
-        assert have == set("23456789JQKA0"), (corner, sorted(have))
-    print("rank templates           ok")
+        ranks = {k.split("#")[0] for k in keys}
+        assert ranks == set("23456789JQKA0"), (corner, sorted(ranks))
+        hero = {k.split("#")[0] for k in keys if "#h" in k}
+        if not corner:
+            assert not hero, sorted(hero)      # big glyphs are one scale only
+            continue
+        # The hero's own cards are drawn larger, so corner ranks carry a second
+        # template at that scale. 'Q' must NOT: at hero scale its tail blurs
+        # away and it outscores '0' on a ten's zero, and a lone '0' is how a
+        # ten is identified at all.
+        assert hero, "corner templates lost their hero-scale entries"
+        assert "Q" not in hero
+        assert hero <= ranks
+    print("rank templates           ok (two corner scales, no hero Q)")
 
 
 def test_cards_on_real_frames():
@@ -395,3 +407,25 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+def test_pip_pairs_with_the_rank_above_it_by_centre():
+    """A ten's corner is a lone '0', but its pip is centred under '1'+'0' and
+    is wider than the glyph. Pairing on left edges put them 14px apart against
+    a 13.9px limit, so the card was dropped -- it cost the hero's second hole
+    card in real hands. Centres are 6.5px apart and pair comfortably.
+    """
+    import numpy as np
+    from railbird.cards import PIP_MAX_DX, _corner_boxes
+
+    wh, ww = 864, 1159                       # a real 2x2 window
+    win = np.zeros((wh, ww, 3), np.uint8)
+    win[638:638 + 24, 587:587 + 13] = 255    # the '0' of a ten
+    win[666:666 + 26, 573:573 + 28] = 255    # the suit pip, wider and centred
+
+    assert abs(573 - 587) > PIP_MAX_DX * ww          # left edges: too far apart
+    assert abs((573 + 14) - (587 + 6.5)) < PIP_MAX_DX * ww   # centres: fine
+
+    found = [(x, y, w, h) for x, y, w, h, _ in _corner_boxes(win)]
+    assert found == [(587, 638, 13, 24)], found
+    print("corner pip pairing       ok (centres, not left edges)")
