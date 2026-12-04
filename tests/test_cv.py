@@ -358,6 +358,22 @@ def test_hero_is_not_the_acting_player():
     print("hero vs highlight        ok (1 hero per table, acting seat keeps its name)")
 
 
+def test_pip_gate_is_wider_than_the_rank_gate():
+    """A suit pip is not a rank glyph. They shared one size gate, so a pip a
+    couple of pixels wider than the widest rank disqualified the rank above it
+    and the whole card vanished -- which is how the hero's second hole card
+    was lost in all 67 frames of one hand. Measured over 314 pips, widths run
+    to 0.0240 of window width against a 0.023 rank limit.
+    """
+    from railbird.cards import (CORNER_MAX_H, CORNER_MAX_W, PIP_MAX_H,
+                                PIP_MAX_W)
+
+    assert PIP_MAX_W > CORNER_MAX_W, (PIP_MAX_W, CORNER_MAX_W)
+    assert PIP_MAX_H > CORNER_MAX_H, (PIP_MAX_H, CORNER_MAX_H)
+    assert PIP_MAX_W >= 0.0240, PIP_MAX_W      # the widest pip measured
+    print("pip vs rank gate         ok (pip gate clears the measured range)")
+
+
 def main():
     test_title_parsing()
     test_stack_parsing()
@@ -373,6 +389,7 @@ def main():
     test_bet_labels_on_real_frame()
     test_folded_plates_read_as_dim()
     test_hero_is_not_the_acting_player()
+    test_pip_gate_is_wider_than_the_rank_gate()
     print("\nall cv checks passed")
 
 

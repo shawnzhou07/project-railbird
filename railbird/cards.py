@@ -49,6 +49,15 @@ CORNER_MIN_W, CORNER_MAX_W = 0.007, 0.023
 CORNER_FILL_MIN = 0.30
 PIP_MAX_DX = 0.012             # fraction of window width
 PIP_MAX_GAP = 0.020            # fraction of window height
+# A suit pip is not a rank glyph and must not be held to a rank's shape. It was
+# -- the same candidate list served as both -- so a pip a pixel or two wider
+# than the widest rank disqualified the rank above it, and the card vanished.
+# That is how the hero's second hole card was lost: a 2h whose heart measured
+# 28px against a 26.8px rank limit, in all 67 frames of the hand. Measured
+# over 314 pips: width 0.0009-0.0240, height up to 0.0303, so these gates sit
+# clear of the observed range on both sides.
+PIP_MIN_W, PIP_MAX_W = 0.004, 0.030
+PIP_MIN_H, PIP_MAX_H = 0.004, 0.036
 
 # --- Glyph detection, as a fraction of the window box -----------------------
 GLYPH_MIN_H, GLYPH_MAX_H = 0.045, 0.080
@@ -188,8 +197,12 @@ def _corner_boxes(win: np.ndarray):
     mask = cv2.inRange(hsv, np.array(WHITE_LO, np.uint8), np.array(WHITE_HI, np.uint8))
     n, labels, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
     cand = []
+    pips = []
     for i in range(1, n):
         x, y, w, h, a = (int(stats[i, j]) for j in range(5))
+        if (PIP_MIN_H * wh <= h <= PIP_MAX_H * wh
+                and PIP_MIN_W * ww <= w <= PIP_MAX_W * ww):
+            pips.append((i, x, y))
         if not (CORNER_MIN_H * wh <= h <= CORNER_MAX_H * wh):
             continue
         if not (CORNER_MIN_W * ww <= w <= CORNER_MAX_W * ww):
@@ -201,7 +214,7 @@ def _corner_boxes(win: np.ndarray):
     for i, x, y, w, h in cand:
         has_pip = any(
             j != i and abs(x2 - x) < PIP_MAX_DX * ww and 0 < y2 - (y + h) < PIP_MAX_GAP * wh
-            for j, x2, y2, _, _ in cand
+            for j, x2, y2 in pips
         )
         if has_pip:
             out.append((x, y, w, h, (labels[y : y + h, x : x + w] == i).astype(np.uint8) * 255))
