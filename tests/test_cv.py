@@ -618,3 +618,30 @@ def test_title_upscale_tracks_the_capture_scale():
     for bad in (0, None, -1):
         assert upscale_for(bad) == UPSCALE, bad
     print("title upscale by scale   ok (3x at 2x, 6x at 1x, clamped)")
+
+
+def test_hero_thresholds_only_loosen_on_a_small_capture():
+    """The 2x path must be left exactly as measured.
+
+    Hero detection keys on orange ink in the middle of the name plate. At 1x
+    the same name is drawn half as tall, so antialiasing blends it into the
+    plate: saturation holds (S p75=196 vs 223) but value drops (V p75=90 vs
+    117) and almost nothing clears a floor of 120. The hero's seat then goes
+    unread -- it gets the grey-text gate meant for opponents -- which flagged
+    67-78% of hands on both 1x recordings.
+
+    The looser pair must NOT apply at 2x, where a sweep showed it finding a
+    second hero in 2 of 20 windows that the documented pair got right.
+    """
+    from railbird.seats import (HERO_LO, HERO_LO_SMALL, HERO_MIN_FRAC,
+                                HERO_MIN_FRAC_SMALL, SMALL_CAPTURE_SCALE)
+
+    assert HERO_LO_SMALL[2] < HERO_LO[2], "the small-capture floor must be lower"
+    assert HERO_MIN_FRAC_SMALL < HERO_MIN_FRAC
+    # Hue and saturation are NOT relaxed: only value falls with scale.
+    assert HERO_LO_SMALL[:2] == HERO_LO[:2], \
+        "only the V floor moves; the ink keeps its hue and saturation at 1x"
+    # 2x sits above the switch, 1x below it.
+    assert SMALL_CAPTURE_SCALE < 1.0, "2x footage must take the documented path"
+    assert 0.5 < SMALL_CAPTURE_SCALE, "1x footage must take the loosened path"
+    print("hero thresholds by scale ok (2x untouched, 1x loosened)")

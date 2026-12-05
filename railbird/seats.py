@@ -65,6 +65,31 @@ HERO_HI = (20, 255, 255)
 # returned the ring instead of the glyphs ("G Stepanyan" -> None).
 HERO_CENTRE = (0.25, 0.75)
 HERO_MIN_FRAC = 0.05     # fraction of CENTRE name-box pixels that must be orange
+
+# Both hero thresholds above are measured on 2x footage, where they are exactly
+# right: over 20 windows they find the hero in 20 and never a second one.
+# A 1x capture draws the same orange name half as tall, so antialiasing blends
+# far more of it into the dark plate: the ink keeps its saturation (S p75=196
+# against 223) but loses its value (V p75=90 against 117), and almost nothing
+# clears a floor of 120. Over 20 1x windows the documented pair found a hero in
+# 7, which left the hero's own seat unread -- it is then OCR'd with the
+# grey-text gate meant for opponents, not the orange one -- and flagged
+# 67-78% of all hands on the two 1x recordings.
+#
+# The looser pair is NOT applied at 2x, because a sweep says it would make
+# things worse there, not better: V>=100 with frac>=0.03 finds a SECOND hero
+# in 2 of 20 2x windows, while the documented pair finds none. Measured:
+#
+#     thresholds              1x exactly-one     2x exactly-one
+#     V>=120 frac>=0.05 (2x)      7/20                20/20
+#     V>=100 frac>=0.03 (1x)     16/20                18/20  (2 false)
+#
+# So the floor is chosen by capture scale rather than relaxed for everyone.
+# 16/20 is an improvement, not a fix: 4 windows still find no hero and that
+# is not yet diagnosed.
+HERO_LO_SMALL = (8, 120, 100)
+HERO_MIN_FRAC_SMALL = 0.03
+SMALL_CAPTURE_SCALE = 0.75   # below this, a capture is not the 2x the above assume
 # Ink: the same hue but far looser S and V. The hero name measures H 11-12 with
 # S down to 9 and V down to 52 at the antialiased glyph edges, so the detection
 # range keeps only the core of each stroke and OCR loses characters.
@@ -501,6 +526,10 @@ def read_seats(frame: np.ndarray, window: TableWindow) -> list[SeatRead]:
         return []
     wx, wy, ww, wh = window.bbox
     win = frame[wy : wy + wh, wx : wx + ww]
+    # Hero thresholds by capture scale -- see HERO_LO_SMALL.
+    small = getattr(window, "scale", 1.0) < SMALL_CAPTURE_SCALE
+    hero_lo = HERO_LO_SMALL if small else HERO_LO
+    hero_min_frac = HERO_MIN_FRAC_SMALL if small else HERO_MIN_FRAC
 
     # Phase 1 -- which cyan lines are really stack lines.
     boxes, crops = [], []
@@ -530,12 +559,12 @@ def read_seats(frame: np.ndarray, window: TableWindow) -> list[SeatRead]:
         is_hero = False
         if nc.size:
             hsv = cv2.cvtColor(nc, cv2.COLOR_BGR2HSV)
-            orange = cv2.inRange(hsv, np.array(HERO_LO, np.uint8), np.array(HERO_HI, np.uint8))
+            orange = cv2.inRange(hsv, np.array(hero_lo, np.uint8), np.array(HERO_HI, np.uint8))
             lo, hi = HERO_CENTRE
             nh_, nw_ = orange.shape
             centre = orange[int(nh_ * lo):int(nh_ * hi), int(nw_ * lo):int(nw_ * hi)]
             is_hero = bool(centre.size
-                           and centre.mean() / 255.0 >= HERO_MIN_FRAC)
+                           and centre.mean() / 255.0 >= hero_min_frac)
 
         crop = None
         if nc.size:
