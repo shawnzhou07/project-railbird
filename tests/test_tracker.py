@@ -387,3 +387,37 @@ def test_one_misread_board_frame_does_not_split_a_hand():
     assert cleared(bounds([5, 5, 5, 5, 0])), \
         "a clear at the end of a session was filtered away"
     print("board clear              ok (blip rejected, real clear kept)")
+
+
+def test_a_table_the_hero_never_sat_at_does_not_flag_for_a_missing_hero():
+    """Filming a table is not a failed parse.
+
+    A recording can be made of tables the hero is only watching -- on the
+    waiting list, or filming. Every hand then has no hero, and judging that as
+    an incomplete record flagged 100% of one real 75-hand session while 367 of
+    373 seat stacks read cleanly.
+
+    The distinction is per table session, not per hand: inside one hand "no
+    hero found" looks identical whether they were absent or missed.
+    """
+    from railbird.model import Hand, Seat, TableId
+    from railbird.tracker import _validity
+
+    def a_hand():
+        return Hand(hand_id="h", video_id="v", table_session_id="ts",
+                    table=TableId(game="NLHA", pool="Purple", table_no="23",
+                                  sb=0.25, bb=0.5, ante=0.1, bracket_n=9),
+                    frame_start=0, frame_end=10, hero_seat=None,
+                    button_seat=3, seats=[Seat(seat=1, name_raw="x")],
+                    board=[])
+
+    seated, faults = _validity(a_hand(), False, False, hero_seated=True)
+    assert any("hero" in cost for _, cost in faults), \
+        "a hero who was at the table and went unread is still a fault"
+    assert seated == "partial"
+
+    watching, faults = _validity(a_hand(), False, False, hero_seated=False)
+    assert not any("hero" in cost for _, cost in faults), \
+        "a table the hero never sat at must not flag for a missing hero"
+    assert watching == "ok", "nothing else about the hand was wrong"
+    print("railing a table reads ok; a missed hero still flags")

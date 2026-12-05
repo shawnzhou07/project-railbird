@@ -372,16 +372,49 @@ def build_hands(session: TableSession, *,
         groups[-1].append(o)
     groups = [g for g in groups if g]
 
+    # Was the hero sitting at this table at all? A recording can be made of
+    # tables the hero is only watching -- on the waiting list, or just filming
+    # -- and then no hand has a hero because there is no hero to find. That is
+    # not a failed read, so it must not be judged as one. Decided over the
+    # whole session rather than per hand: within one hand the signal is just
+    # "no hero found", which is the same whether they were absent or missed.
+    session_seats: dict[int, list] = collections.defaultdict(list)
+    for o in obs:
+        for st in o.table.seats:
+            session_seats[st.seat].append(st)
+    hero_seated = _hero_seat(session_seats) is not None
+
     return [
         _hand(session, g, fps=fps,
               truncated_start=(i == 0),
-              truncated_end=(i == len(groups) - 1))
+              truncated_end=(i == len(groups) - 1),
+              hero_seated=hero_seated)
         for i, g in enumerate(groups)
     ]
 
 
+def _hero_seat(per_seat: dict[int, list]) -> int | None:
+    """The one seat that is the hero, by majority of its own reads, or None.
+
+    Exactly one seat can be the hero. GG renders the hero's own name in
+    orange, but the detector fires sporadically on other seats -- measured on
+    Purple 17, the true hero scored 60/60 while three others scored 1-11 out
+    of ~59. OR-ing across frames made all four hero; the clear winner does not.
+
+    Used at two scopes, and it must be the same rule at both: per hand, for
+    `hero_seat`, and per table session, to decide whether there was a hero to
+    find at all. A session judged by OR-ing instead kept 46 hands flagged for
+    a missing hero off ONE stray frame -- the very failure this vote exists to
+    prevent, reintroduced one scope up.
+    """
+    votes = {idx: sum(r.is_hero for r in reads) / len(reads)
+             for idx, reads in per_seat.items() if reads}
+    best = max(votes, key=lambda i: votes[i], default=None)
+    return None if best is None or votes[best] <= 0.5 else best
+
+
 def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
-          truncated_end: bool, fps: float = 1.0) -> Hand:
+          truncated_end: bool, fps: float = 1.0, hero_seated: bool = True) -> Hand:
     start, end = g[0].frame, g[-1].frame
     times = [o.t_ms for o in g if o.t_ms is not None]
     tables = [o.table for o in g]
@@ -405,15 +438,7 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
         for s in t.seats:
             per_seat[s.seat].append(s)
 
-    # Exactly one seat can be the hero. GG renders the hero's own name in
-    # orange, but the detector fires sporadically on other seats -- measured on
-    # Purple 17, the true hero scored 60/60 while three others scored 1-11 out
-    # of ~59. OR-ing across frames made all four hero; the clear winner does not.
-    votes = {idx: sum(r.is_hero for r in reads) / len(reads)
-             for idx, reads in per_seat.items()}
-    hero = max(votes, key=lambda i: votes[i], default=None)
-    if hero is None or votes[hero] <= 0.5:
-        hero = None
+    hero = _hero_seat(per_seat)
 
     seats = []
     for idx in sorted(per_seat):
@@ -510,7 +535,8 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
             frame_start=gap.frame_start, frame_end=gap.frame_end,
             region="actions", cause=gap.reason,
             cost="actions are a lower bound, not a transcript"))
-    hand.validity, faults = _validity(hand, truncated_start, truncated_end)
+    hand.validity, faults = _validity(hand, truncated_start, truncated_end,
+                                      hero_seated=hero_seated)
     for cause, cost in faults:
         hand.occlusions.append(Occlusion(
             frame_start=start, frame_end=end, region="hand",
@@ -541,8 +567,8 @@ INCOMPLETE = "incomplete record"
 CONTRADICTION = "contradictory record"
 
 
-def _validity(hand: Hand, truncated_start: bool,
-              truncated_end: bool) -> tuple[str, list[tuple[str, str]]]:
+def _validity(hand: Hand, truncated_start: bool, truncated_end: bool,
+              *, hero_seated: bool = True) -> tuple[str, list[tuple[str, str]]]:
     """Judge the finished record, not the frames that produced it.
 
     `partial` is not `invalid`, and neither follows from the mere presence of an
@@ -565,7 +591,19 @@ def _validity(hand: Hand, truncated_start: bool,
         faults.append((INCOMPLETE, "hand ends after the observed span"))
     if hand.button_seat is None:
         faults.append((INCOMPLETE, "button seat never read"))
-    if hand.hero_seat is None:
+    # Only a missing hero the table actually HAD is a fault. A session spent
+    # watching a table -- waiting for a seat, or filming it -- has no hero in
+    # any of its hands, and flagging all of them says the parse failed when it
+    # read everything there was. Measured on one such recording: 69 of 75
+    # hands flagged for this alone, 100% of the session, while 367 of 373 seat
+    # stacks read cleanly.
+    #
+    # The caller decides `hero_seated` over the whole table session, so a hero
+    # who sits down PART WAY through one still flags the hands before they
+    # arrived. That is the conservative direction -- it over-flags a few hands
+    # rather than hiding a real miss -- and it is the honest limit of a signal
+    # that cannot tell "absent" from "unread" within a single hand.
+    if hand.hero_seat is None and hero_seated:
         faults.append((INCOMPLETE, "hero seat never read"))
     unread = [s.seat for s in hand.seats if s.name_raw is None]
     if unread:
