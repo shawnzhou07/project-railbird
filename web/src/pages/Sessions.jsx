@@ -77,10 +77,21 @@ export default function Sessions() {
                       ? s.stakes.map((k, i) => <Pill key={i}>{stake(k)}</Pill>)
                       : <span className="dim">—</span>}</td>
                     <td className="num">
-                      {s.tables || '—'}
-                      {s.table_sessions > s.tables && (
-                        <span className="dim" title={`${s.table_sessions} table sessions: a table left and rejoined counts twice`}>
-                          {' '}/ {s.table_sessions}</span>
+                      {s.tables_at_once || '—'}
+                      {s.max_seats?.length === 1 && (
+                        <span className="dim"> · {s.max_seats[0]}-max</span>
+                      )}
+                      {/* Distinct tables and table sessions are real but they
+                          are not "how many tables was I playing" -- a table
+                          change makes them bigger without another window
+                          being open. Kept as detail, not as the headline. */}
+                      {s.tables > s.tables_at_once && (
+                        <div className="sub-line dim"
+                          title={`${s.tables} different tables over the session, in `
+                            + `${s.table_sessions} table sessions — a table left and `
+                            + `rejoined counts twice`}>
+                          {s.tables} played
+                        </div>
                       )}
                     </td>
                     <td className="num">{duration(s.duration_s)}</td>
@@ -138,9 +149,10 @@ export default function Sessions() {
           </section>
           <p className="note">Newest first by when the session was
           <em> played</em> — read from the recording's own metadata, not from
-          when it was ingested. <strong>tables</strong> counts distinct tables;
-          a second number means a table was left and rejoined, which is two
-          table sessions at one table.</p>
+          when it was ingested. <strong>tables</strong> is how many were open
+          at once, which is what multi-tabling means; where a second line says
+          “N played”, a table was changed, so more tables were seen over the
+          session than were ever on screen together.</p>
         </>
       )}
     </>

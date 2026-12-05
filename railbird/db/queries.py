@@ -206,6 +206,39 @@ def player_hands(conn: sqlite3.Connection, player_id: str,
 STALL_AFTER_S = 120
 
 
+def _tables_at_once(spans: list[tuple[int, int]]) -> int | None:
+    """How many tables were open AT THE SAME TIME, as a modal count.
+
+    Not the number of distinct tables played: leaving one table and sitting at
+    another makes two tables over a session that was only ever four-handed on
+    screen, and "5 tables" would be a lie about how the session was played.
+    Not the maximum either -- a handover where the new table opens a frame
+    before the old one closes would report one too many for ever after.
+
+    So it is the count held for the LONGEST, measured over a sweep of the
+    spans. Frame indices are only comparable inside one video, which is all
+    this is used for.
+    """
+    events: list[tuple[int, int]] = []
+    for start, end in spans:
+        if start is None or end is None:
+            continue
+        events.append((start, 1))
+        events.append((end + 1, -1))     # frame_end is inclusive
+    if not events:
+        return None
+    events.sort()
+    held: dict[int, int] = {}
+    live = 0
+    prev = events[0][0]
+    for pos, delta in events:
+        if pos > prev and live > 0:
+            held[live] = held.get(live, 0) + (pos - prev)
+        live += delta
+        prev = pos
+    return max(held, key=lambda k: held[k]) if held else None
+
+
 def _ingest_state(r: dict) -> None:
     """Describe an in-flight ingest: how long, how much longer, and whether
     it is still breathing.
@@ -281,6 +314,17 @@ def sessions(conn: sqlite3.Connection) -> list[dict]:
             """SELECT DISTINCT sb, bb, ante FROM table_sessions
                 WHERE video_id = ? AND bb IS NOT NULL
              ORDER BY bb, sb""", (r["video_id"],)))
+        spans = conn.execute(
+            """SELECT frame_start, frame_end FROM table_sessions
+                WHERE video_id = ?""", (r["video_id"],)).fetchall()
+        r["tables_at_once"] = _tables_at_once([tuple(x) for x in spans])
+        seats = [x[0] for x in conn.execute(
+            """SELECT DISTINCT max_seats FROM table_sessions
+                WHERE video_id = ? AND max_seats IS NOT NULL
+             ORDER BY max_seats""", (r["video_id"],))]
+        # Normally one value. Keep the list rather than picking, so a mixed
+        # session says so instead of quietly reporting one of two.
+        r["max_seats"] = seats
     return rows
 
 

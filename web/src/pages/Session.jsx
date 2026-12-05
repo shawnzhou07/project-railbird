@@ -1,7 +1,7 @@
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { api } from '../lib/api.js'
 import { useAsync } from '../lib/useAsync.js'
-import { duration, hms, stake } from '../lib/format.js'
+import { duration, elapsed, hms, stake } from '../lib/format.js'
 import { Failed, Loading, Pill, SessionName, Stat } from '../components.jsx'
 
 const FILTERS = ['all', 'ok', 'partial', 'invalid']
@@ -26,9 +26,30 @@ export default function Session() {
         <h1><SessionName session={s} /></h1>
         <div className="meta">
           {s.stakes.map((k, i) => <Pill key={i}>{stake(k)}</Pill>)}
-          <span>{s.tables} table{s.tables === 1 ? '' : 's'}</span>
+          <span>
+            {s.tables_at_once || '—'} table{s.tables_at_once === 1 ? '' : 's'}
+            {s.max_seats?.length === 1 && ` · ${s.max_seats[0]}-max`}
+          </span>
+          {s.tables > s.tables_at_once && (
+            <span className="dim"
+              title={`${s.table_sessions} table sessions — a table left and `
+                + 'rejoined counts twice'}>
+              {s.tables} played over the session
+            </span>
+          )}
           <span>{duration(s.duration_s)}</span>
-          <Pill kind={s.status}>{s.status}</Pill>
+          <Pill kind={s.stalled ? 'failed' : s.status}>
+            {s.stalled ? 'stalled' : s.status}</Pill>
+          {/* The list page says how long an ingest has been going; without it
+              here a running parse looks identical to a dead one, which is
+              exactly the confusion this page caused. */}
+          {(s.status === 'running' || s.status === 'pending') && (
+            <span className="dim mono">
+              {elapsed(s.elapsed_s)}
+              {s.eta_s != null && !s.stalled && <> · ~{elapsed(s.eta_s)} left</>}
+              {s.stalled && <> · no progress for {elapsed(s.since_beat_s)}</>}
+            </span>
+          )}
           <span className="dim">{s.width}×{s.height} · {Math.round(s.fps || 0)} fps source</span>
         </div>
         <div className="sub-line dim mono">

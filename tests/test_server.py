@@ -418,3 +418,33 @@ def test_reset_refuses_while_a_parse_is_running():
     assert client.post("/api/settings/reset",
                        data={"confirm": "RESET"}).status_code == 200
     print("reset guard              ok (never deletes under a live parse)")
+
+
+def test_tables_counts_what_was_open_at_once_not_what_was_played():
+    """"5 tables" for a session only ever four-handed on screen is a lie.
+
+    Distinct tables and table sessions are both real and both bigger than the
+    number of windows open: changing tables adds a distinct table, and leaving
+    one and rejoining it adds a table session. Neither is what multi-tabling
+    means, so the headline is the count held for the LONGEST.
+
+    Max would be wrong too, and this is the case that forces it: when a table
+    is changed, the new one can open a frame before the old one closes, and a
+    maximum would report one too many for ever after.
+    """
+    from railbird.db.queries import _tables_at_once
+
+    # Four steady tables; the fifth replaces one, overlapping by two frames.
+    steady = [(0, 999), (0, 999), (0, 999), (0, 500)]
+    handover = steady + [(499, 999)]
+    assert _tables_at_once(handover) == 4, "a handover must not read as five"
+    assert _tables_at_once(steady) == 4
+
+    # A table left and rejoined is two spans and still one table on screen.
+    assert _tables_at_once([(0, 100), (200, 300)]) == 1
+    assert _tables_at_once([]) is None
+    assert _tables_at_once([(None, None)]) is None
+
+    # Genuinely six-tabling reads as six.
+    assert _tables_at_once([(0, 900)] * 6) == 6
+    print("tables at once           ok (handover is not a fifth table)")
