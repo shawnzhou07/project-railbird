@@ -228,6 +228,18 @@ def start(paths: Paths, video_id: str, video_path: Path, **kw) -> threading.Thre
     while it waits -- a queued job must not look like a running one, or its
     elapsed clock counts time it has not had.
     """
+    # Mark it queued BEFORE the thread starts. A re-ingest otherwise keeps the
+    # status of its previous run, so a job waiting on the lock reads 'done'
+    # with a full progress bar -- which is the opposite of the truth.
+    conn = connect(paths.db)
+    try:
+        conn.execute(
+            "UPDATE videos SET status='pending', progress=0.0, error=NULL,"
+            " phase='queued', run_started_at=NULL WHERE video_id=?",
+            (video_id,))
+        conn.commit()
+    finally:
+        conn.close()
     t = threading.Thread(target=_run_serialised,
                          args=(paths, video_id, video_path),
                          kwargs=kw, daemon=True,

@@ -605,6 +605,14 @@ def test_ingests_run_one_at_a_time():
         running.remove(video_id)
         order.append(("exit", video_id))
 
+    conn = connect(appmod.paths.db)
+    for vid in ("aaaa", "bbbb"):
+        conn.execute(
+            "INSERT OR REPLACE INTO videos (video_id, status, progress)"
+            " VALUES (?, 'done', 1.0)", (vid,))
+    conn.commit()
+    conn.close()
+
     real = jobs.run
     jobs.run = fake_run
     try:
@@ -612,6 +620,14 @@ def test_ingests_run_one_at_a_time():
         b = jobs.start(appmod.paths, "bbbb", Path("/tmp/b.mov"))
         time.sleep(0.25)
         assert len(running) == 1, f"both started: {running}"
+        # The one still waiting must not advertise its PREVIOUS run's success.
+        conn = connect(appmod.paths.db)
+        states = dict(conn.execute(
+            "SELECT video_id, status FROM videos WHERE video_id IN ('aaaa','bbbb')"
+        ).fetchall())
+        conn.close()
+        assert set(states.values()) <= {"pending"}, \
+            f"a queued re-ingest still reads as its old run: {states}"
         gate.set()
         a.join(3.0)
         b.join(3.0)
@@ -620,4 +636,7 @@ def test_ingests_run_one_at_a_time():
     assert len(order) == 4, order
     # Whichever went first, it finished before the other began.
     assert order[1][0] == "exit" and order[1][1] == order[0][1], order
+    conn = connect(appmod.paths.db)
+    conn.execute("DELETE FROM videos WHERE video_id IN ('aaaa','bbbb')")
+    conn.commit(); conn.close()
     print("ingest serialisation     ok (second waits for the first)")
