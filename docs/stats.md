@@ -1,0 +1,437 @@
+# Statistics: definitions, math, and what railbird can actually compute
+
+Status: **specification only. Nothing here is implemented.**
+
+This is the reference for the v2 stat battery. It pins down the arithmetic so
+that when the data arrives the formulas are not re-argued, and — more usefully
+right now — it says which stats are blocked on what, because most of them are
+blocked on different things and several are blocked on something that is not
+on the roadmap at all.
+
+The definitions follow PokerTracker 3's Statistical Reference Guide, because
+that is the de facto standard and a stat that disagrees with PT4 is a stat
+nobody can sanity-check against anything. Where this document departs from
+PT3 it says so and why.
+
+---
+
+## 1. Three gates, not one
+
+It is tempting to read "v2 — opponent search and stats" as one piece of work.
+It is three, with different costs and different owners.
+
+**Gate A — action sequence.** Who acted, in what order, with what kind of
+action. This is what nearly every PT3 stat is a function of. railbird has an
+`actions` table and `actions.py` does reconstruct into it, but at 1 fps the
+result is a *lower bound on what happened*, not a transcript: 13–27% of turns
+last under a second, so a sampled frame falls between them and the action is
+never seen. Gate A opens with v1.5 adaptive burst sampling.
+
+**Gate B — per-street presence.** Who still held cards when the flop came
+down, when the turn came, at the end. This is NOT the same as Gate A and is
+much cheaper, because it does not require ordering. A frame where the board
+shows three cards tells you who was still in on the flop without telling you
+who bet first. railbird already samples those frames and already reads
+`has_cards` per seat per frame; it simply collapses them to one end-of-hand
+value and throws the rest away.
+
+Gate B is the sleeper. It unlocks `Saw Flop/Turn/River`, `WTSD`, `Fold
+[Flop/Turn/River]`, and every denominator built on "saw the flop" — which is
+a large fraction of the battery — and it needs a schema addition plus a few
+lines in `tracker.py`, not a new CV capability. Concretely: `tracker.py:403`
+already gathers every per-frame `has_cards` read for a seat into `lit`, then
+keeps `lit[-1]` and discards the rest. Each of those reads has a board length
+beside it, so "still held cards when the board showed 3" is already in hand
+and is being thrown away one line before it could be recorded.
+
+**Gate C — money.** Pot awards attributed to a player. railbird has no such
+field and no detector for one. `hands.pot` is the pot SIZE read off the felt,
+not who won it. Everything in the `$`/`BB`/`Won` family needs chip-stack
+deltas across the hand boundary or an explicit showdown-winner detector, and
+neither exists. Gate C is not currently on the roadmap and should be costed
+before anything promises `$/100`.
+
+| Gate | Needs | Status | Unlocks (count below) |
+|---|---|---|---|
+| A | action order + kind | v1.5 burst sampling | ~75 stats |
+| B | per-street seat presence | schema + tracker change | ~12 stats, many denominators |
+| C | pot attribution per player | **does not exist** | ~10 stats |
+
+Nothing is computable today beyond hand counts, position, hole cards and
+stakes. That is not a reason to delay the schema: the flag model below is
+what makes the rest cheap once the gates open.
+
+---
+
+## 2. The flag model, and why to copy it
+
+PT3 does not compute stats from hand histories at query time. It computes,
+once per hand per player at import, a wide row of booleans and small counts —
+`flg_p_3bet`, `flg_p_3bet_opp`, `cnt_p_raise` — and every statistic is then a
+pure aggregate over that row:
+
+```
+3Bet Preflop = sum(flg_p_3bet) / sum(flg_p_3bet_opp) * 100
+```
+
+Two properties make this the right shape here as well.
+
+**Opportunity flags are the whole trick.** Every rate is `did / could have`,
+and `could have` is the part that is easy to get subtly wrong and impossible
+to reconstruct later from a summary. Computing both at the same moment, from
+the same hand, in the same pass, is what keeps numerator and denominator
+honest.
+
+**It survives re-parsing.** railbird re-parses constantly; the whole layer-1
+design exists for that. If stats are flags on a derived table, a re-parse
+rebuilds them with no migration and the stats move with the CV. If stats are
+SQL over raw actions, every CV change silently changes every number with no
+way to see which.
+
+### Proposed table
+
+Derived, disposable, rebuilt from JSONL like everything in layer 2. One row
+per player per hand.
+
+```sql
+CREATE TABLE hand_player_stats (
+    hand_id      TEXT NOT NULL REFERENCES hands(hand_id) ON DELETE CASCADE,
+    seat         INTEGER NOT NULL,
+    player_id    TEXT REFERENCES players(player_id),
+
+    -- context
+    position     INTEGER,      -- seats off the button; see section 4
+    n_dealt      INTEGER,      -- players dealt into THIS hand
+
+    -- gate B: presence. NULL = could not be observed, never 0.
+    saw_flop     INTEGER,
+    saw_turn     INTEGER,
+    saw_river    INTEGER,
+    saw_showdown INTEGER,
+
+    -- gate A: action flags, one pair per stat. NULL = unobserved.
+    vpip         INTEGER,  vpip_opp         INTEGER,
+    pfr          INTEGER,  pfr_opp          INTEGER,
+    p_3bet       INTEGER,  p_3bet_opp       INTEGER,
+    f_3bet       INTEGER,  f_3bet_opp       INTEGER,
+    -- ... one pair per stat in section 5 ...
+
+    -- gate A: counts, for the aggression ratios
+    cnt_bet      INTEGER,  cnt_raise  INTEGER,
+    cnt_call     INTEGER,  cnt_fold   INTEGER,
+    cnt_check    INTEGER,
+
+    -- gate C
+    amount_won   REAL,         -- NULL until pot attribution exists
+    amount_blind REAL,
+    rake         REAL,
+
+    PRIMARY KEY (hand_id, seat)
+);
+```
+
+**`NULL` is a third value and must stay one.** PT3 has no notion of an
+unobservable hand because a text hand history is complete by construction.
+railbird's are not: occlusion means a flag can be genuinely unknown, and
+coercing that to 0 is the exact bias CLAUDE.md warns about — it would count an
+unobserved 3-bet opportunity as "had the chance and declined", which is a
+different claim. Every aggregate must therefore filter `IS NOT NULL` on both
+numerator and denominator and report how many rows it dropped.
+
+---
+
+## 3. Denominator rules
+
+Three filters stack, and every published number must state all three.
+
+1. **Validity.** Default to `hands.validity = 'ok'`. Flagged hands are kept
+   and excluded, never dropped — occlusion clusters by table and seat, so an
+   unstated exclusion biases precisely the per-position stats this is for.
+2. **Observability.** `WHERE flag IS NOT NULL AND opp_flag IS NOT NULL`, per
+   stat. A hand can be clean overall and still have an unreadable flop.
+3. **Field confidence.** Per field, per stat — not per hand. Measured on the
+   real corpus: requiring *every* field in a hand to clear 0.8 leaves **5 of
+   24** clean hands (21%). That is the cost of a per-hand gate, and most of it
+   is paid for nothing — a weak name read on an unrelated seat says nothing
+   about whether this player was dealt in, and a weak stack read says nothing
+   about whether they called. Gate on the fields the stat actually reads.
+
+Every stat therefore returns a triple, not a number:
+
+```
+value, denominator, excluded_by_reason
+3Bet Preflop: 7.1%  (n = 142 opportunities; 23 hands flagged, 9 unobserved)
+```
+
+---
+
+## 4. Position
+
+PT3 numbers position as seats off the button, with the blinds pinned so they
+compare across table sizes:
+
+| Position | Number |
+|---|---|
+| Button | 0 |
+| Cutoff | 1 |
+| Hijack | 2 |
+| … | 3–7 |
+| Big blind | 8 |
+| Small blind | 9 |
+
+railbird has `hands.button_seat` and each seat's number, so position is
+`(seat - button_seat) mod max_seats` counted backwards, then the two blinds
+overridden to 8 and 9. Two cautions:
+
+- It needs `button_seat`, whose documented failure mode is a single-frame
+  excursion to a neighbouring seat (see the note at `tracker.py:45`). A wrong
+  button shifts *every* position in that hand by one, so a position-split stat
+  inherits the button error rate directly. **That rate has not been measured**
+  — measure it before publishing any stat split by position, because an
+  unmeasured systematic shift is worse here than noise: it moves hands between
+  position buckets rather than blurring them.
+- It needs `n_dealt`, not `max_seats`. At a 9-max table with three sitting
+  out, the cutoff is not seat `button-1`. Use seats with `dealt_in = 1`.
+
+---
+
+## 5. The catalogue
+
+Notation: `/` is a rate, always `× 100` for a percentage. `opp` is the
+opportunity flag. Gate column says what blocks it.
+
+### 5.1 Preflop — the core four
+
+| Stat | Formula | Gate |
+|---|---|---|
+| **VPIP** | `vpip / hands` | A |
+| **PFR** | `pfr / hands` | A |
+| **3Bet P** | `p_3bet / p_3bet_opp` | A |
+| **Fold to PF 3Bet** | `fold_p_3bet / faced_p_3bet` | A |
+
+- **VPIP**: voluntarily put money in preflop. Blinds and antes do **not**
+  count; a big blind who checks has VPIP 0 for that hand. Denominator is
+  *all* hands dealt, not opportunities.
+- **PFR**: any preflop raise. Denominator is all hands dealt.
+- **3-bet**: a raise of a raise. Opportunity = faced exactly one raise and
+  could act. Counts all 3-bets regardless of who opened.
+- **4-bet** and above collapse into one flag: PT3 counts 4-bets, 5-bets and
+  higher together, once per street. If a player raises a 4-bet then folds to
+  a 6-bet, `Fold to 4Bet` is 100%.
+
+### 5.2 Preflop — positional and steal
+
+| Stat | Formula | Gate |
+|---|---|---|
+| **RFI** | `rfi / rfi_opp` | A |
+| **CCPF** (cold call) | `ccpf / ccpf_opp` | A |
+| **LWPC** | `limp_prev / (limp_prev + raise_prev + fold_prev)` | A |
+| **Att To Steal** | `steal / steal_opp` | A |
+| **Fold SB to Steal** | `sb_fold_steal / sb_steal_def_opp` | A |
+| **Fold BB to Steal** | `bb_fold_steal / bb_steal_def_opp` | A |
+| **Fold BB to SB Steal** | `bb_fold_sb_steal / bb_faced_sb_steal` | A |
+| **Steal Success** | `steal_won_immediately / steal` | A |
+| **VP$IP SB** | `vpip_sb / hands_as_sb` | A |
+
+Definitions that are easy to get wrong:
+
+- **Steal raise** = an *open* raise (folded to them) from cutoff, button or
+  small blind. Not any raise from those seats.
+- **Steal defence** = in the SB or BB facing a steal raise **with nobody
+  else having called or raised**. If the button opens and the SB calls, the
+  BB is *not* in a steal-defence spot. This conditional denominator is the
+  single most commonly mis-implemented item in the battery.
+- **Cold call** = calling a preflop raise with no money already in the pot.
+  A blind can never cold call, by definition.
+- **RFI opportunity** = the pot is unopened and it is their turn. A player
+  who never gets a folded-to-them spot has denominator 0, not 0%.
+
+### 5.3 Postflop — continuation betting
+
+| Stat | Formula | Gate |
+|---|---|---|
+| **CBet Flop** | `f_cbet / f_cbet_opp` | A |
+| **CBet Turn/River** | `t_cbet / t_cbet_opp` | A |
+| **Fold to F CBet** | `fold_f_cbet / (call + fold + raise vs f cbet)` | A |
+| **Call F CBet** | `call_f_cbet / faced_f_cbet` | A |
+| **Raise F CBet** | `raise_f_cbet / faced_f_cbet` | A |
+
+- **Continuation bet** = opening the betting on a street having made the last
+  bet or raise on the previous one. It is *chained*: you can only CBet the
+  turn if you CBet the flop, and the river if you CBet the turn. The
+  opportunity flags must enforce that chain or turn CBet% is meaningless.
+- Note PT3's `Fold to CBet` denominator is `call + fold + raise`, i.e. the
+  times they *acted* facing it — not every time a CBet occurred.
+
+### 5.4 Postflop — donk, float, check-raise
+
+| Stat | Formula | Gate |
+|---|---|---|
+| **Donk [T/R]** | `donk / donk_opp` | A |
+| **Float [T/R]** | `float / float_opp` | A |
+| **Check Raise [F/T/R]** | `xr / (xr + x_fold + x_call)` | A |
+| **Check Raise Total** | same, summed over streets | A |
+
+- **Donk bet** = betting out before the previous street's aggressor has a
+  chance to act. Requires knowing who the aggressor was — strictly Gate A.
+- **Float bet** = calling behind on one street, then betting when checked to
+  on the next.
+- **Check-raise** denominator is the three check-then-X outcomes, not all
+  hands where they checked — a check that nobody bets behind is not an
+  opportunity.
+
+### 5.5 Postflop — generic bet/call/fold/raise
+
+| Stat | Formula | Gate |
+|---|---|---|
+| **Bet [F/T/R]** | `bet / (bet + check)` | A |
+| **Call [F/T/R] Bet** | `call_bet / faced_bet` | A |
+| **Fold to [F/T/R] Bet** | `fold_bet / faced_bet` | A |
+| **Raise [F/T/R] Bet** | `raise_bet / faced_bet` | A |
+| **Fold to [F/T/R] Raise** | `fold_raise / faced_raise` | A |
+| **Raise [F/T/R] Total** | `raises / (folds + calls + raises)` | A |
+
+`Fold to Raise` counts **one opportunity per street** however many raises
+were faced: 3-bet then fold to a 4-bet scores 100%.
+
+### 5.6 Aggression
+
+| Stat | Formula | Gate |
+|---|---|---|
+| **AF** (street or total) | `(bets + raises) / calls` | A |
+| **AFq** (street or total) | `(bets + raises) / (bets + raises + calls + folds)` | A |
+
+Two things the formula hides:
+
+- **AF has no upper bound and divides by zero.** A player who never calls has
+  AF = ∞. Store numerator and denominator separately and render `—` or `∞`
+  rather than computing a float. This is why AFq is the better default: it is
+  bounded 0–100 and degrades gracefully.
+- **AF excludes folds, AFq includes them.** They are not rescalings of each
+  other and rank players differently.
+- "Total" means **post-flop only** in PT3. Preflop AF is separate.
+
+### 5.7 Showdown — Gate B, and the cheap win
+
+| Stat | Formula | Gate |
+|---|---|---|
+| **Saw Flop %** | `saw_flop / hands` | **B** |
+| **Saw [Flop/Turn/River]** | count | **B** |
+| **Fold [F/T/R]** | `folded_on_street / saw_street` | B + A |
+| **WTSD** | `saw_showdown / saw_flop` | **B** |
+| **W$SD** | `won_at_showdown / saw_showdown` | B + **C** |
+| **W$WSF** | `won_after_flop / saw_flop` | B + **C** |
+| **Win %** | `hands_won / hands` | **C** |
+
+`WTSD` and `Saw Flop %` need only presence, not ordering. They are the two
+most informative stats available before v1.5 and should be built first.
+
+`Fold [F/T/R]` is listed as B+A because "folded on the turn" needs the street
+the fold happened on; presence alone gives "was in on the turn, not on the
+river", which is nearly the same thing and may be an acceptable Gate-B
+approximation — but it must be labelled as derived-from-presence, because it
+cannot distinguish a fold from a disconnect or a sit-out.
+
+### 5.8 Money — Gate C, all of it
+
+| Stat | Formula | Gate |
+|---|---|---|
+| **Amount Won** | `sum(amount_won)` | C |
+| **$/Hand** | `amount_won / hands` | C |
+| **$/100** | `amount_won / (hands / 100)` | C |
+| **bb/100** | `bb_won / (hands / 100)` | C |
+| **Without Blind** | `amount_won + amount_blind` | C |
+| **Rake**, **MGR** | see PT3 | C |
+
+**A units trap worth stating loudly.** PT3's `BB/100` means **Big Bets** per
+100, where a Big Bet is *twice* the big blind — a fixed-limit convention.
+Modern no-limit usage is `bb/100`, big *blinds* per 100. The two differ by a
+factor of two and are written almost identically.
+
+railbird should use **bb/100 (big blinds)** and label it in lower case, and
+should never emit a stat called `BB/100`. Stacks are already read in big
+blinds (the "BB" suffix on the plate is the read anchor), so big blinds are
+also the natural unit here. This is a deliberate departure from PT3.
+
+### 5.9 Dimensions, not statistics
+
+`Player`, `Position`, `HoleCards`, `Final Hand`, `Limit`, `Blinds`, `Site`,
+`Hands`, `Times` are report *groupings* — they split a report into rows
+rather than computing anything. In railbird they are columns on
+`hand_player_stats` or joins to `table_sessions`. `Site` is constant
+(GGPoker). `Final Hand` needs hand evaluation against the full board, which
+is a pure function of cards already parsed and is cheap — but only meaningful
+for hands where hole cards were visible, i.e. hero and showdowns.
+
+---
+
+## 6. Sample size: the part that decides whether any of this is useful
+
+Every stat above is a sample proportion. The 95% confidence interval for a
+proportion `p` over `n` opportunities is approximately
+
+```
+p ± 1.96 × sqrt( p(1 - p) / n )
+```
+
+Rearranged for the `n` needed to reach a half-width `w`:
+
+```
+n = 1.96² × p(1 - p) / w²
+```
+
+| Stat | Typical p | Want ± | Opportunities needed | ≈ hands needed |
+|---|---|---|---|---|
+| VPIP | 0.25 | 3% | 800 | **800** |
+| PFR | 0.18 | 3% | 630 | **630** |
+| 3Bet P | 0.07 | 2% | 625 | **~2,200** |
+| WTSD | 0.28 | 4% | 484 | **~1,900** |
+| CBet Flop | 0.60 | 5% | 369 | **~1,800** |
+
+The right-hand column is the one that matters: 3-bet opportunities arise in
+roughly 25–30% of hands and flops in roughly 25%, so a stat with a
+conditional denominator needs several times more hands than its opportunity
+count suggests.
+
+**The corpus today is 166 hands.** The most forgiving stat in the battery
+needs five times that, and the interesting ones need an order of magnitude
+more. Two consequences for implementation:
+
+1. **Never show a bare percentage.** Show `n` beside every number, and grey
+   or suppress stats below a per-stat minimum. A 3-bet% computed from 11
+   opportunities is noise rendered as precision, and it is worse than showing
+   nothing because it looks like knowledge.
+2. **Prioritise by how fast a stat converges.** VPIP and PFR are usable after
+   a few sessions. The steal-defence and float family will not be usable
+   against a specific opponent for a very long time, and may never be — which
+   is an argument for pooling by player *type* rather than by player, and a
+   reason not to build the long tail of the battery first.
+
+---
+
+## 7. Where this departs from PT3
+
+| Item | PT3 | railbird | Why |
+|---|---|---|---|
+| `BB/100` | Big Bets (2× bb) | `bb/100`, big blinds | NL convention; stacks already in bb |
+| Unobserved flags | cannot occur | `NULL`, third state | CV can fail to see a street |
+| Denominators | implicit | returned with every value | occlusion is not random |
+| Small samples | shown regardless | suppressed below a minimum | corpus is 10²–10³, not 10⁶ |
+| Site | a dimension | constant | one site |
+
+---
+
+## 8. Build order
+
+1. **Gate B presence flags.** Schema + `tracker.py` keeping per-street
+   `has_cards` instead of collapsing it. Unlocks `Saw Flop %` and `WTSD`,
+   the two best stats available without action order, and the denominators
+   most of section 5.3–5.5 will need later.
+2. **`hand_player_stats` table and the loader that fills it**, with position
+   and `n_dealt`. Empty action flags at first; the shape is what matters.
+3. **Sample-size gating and denominator reporting in the UI**, before any
+   action stat exists. If this is retrofitted it will not get done.
+4. **Gate A**, with v1.5. Then section 5.1 first — VPIP, PFR, 3Bet, Fold to
+   3Bet converge fastest and are what a player actually reads.
+5. **Gate C** only if pot attribution is costed and built. Until then, no
+   stat in section 5.8 should appear in the UI, even greyed out.
