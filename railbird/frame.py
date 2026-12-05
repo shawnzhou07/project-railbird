@@ -240,17 +240,20 @@ def read_pot(win: np.ndarray) -> tuple[float | None, str]:
     return ocr_mod.drive([plan_pot(win)])[0]
 
 
-def _both(left, right):
-    """Run two one-stage plans in the same round, and return both results.
+def _together(plans: list):
+    """Run independent plans of one window in shared rounds, in plan order.
 
-    Plans are advanced by ocr.drive, which cannot see inside one; two
-    independent reads within a single window would otherwise cost a round
-    each.
+    ocr.drive aligns the stages of DIFFERENT windows; this aligns independent
+    reads WITHIN one, which drive cannot see inside. Used for the title and the
+    first seat stage, and for the pot and the chip labels: each pair would
+    otherwise cost the frame a round of its own.
+
+    Plans need not have the same number of rounds -- one that finishes early
+    simply stops contributing crops.
     """
     done: dict[int, object] = {}
-    sends: list[list[str] | None] = [None, None]
-    plans = [left, right]
-    while len(done) < 2:
+    sends: list[list[str] | None] = [None] * len(plans)
+    while len(done) < len(plans):
         asks, live = {}, []
         for i, plan in enumerate(plans):
             if plan is None or i in done:
@@ -264,11 +267,11 @@ def _both(left, right):
             live.append(i)
         if not live:
             break
-        # Same psm for both, by construction: the one case this serves is the
-        # pot pill and the chip labels, which are both psm 7 single lines. A
-        # mismatch would need two calls and is not worth the machinery.
+        # Same psm throughout, by construction: every read this serves is a
+        # psm-7 single line. A mismatch would need two calls per round and is
+        # not worth the machinery.
         psms = {asks[i][1] for i in live}
-        assert len(psms) == 1, f"_both needs one psm, got {psms}"
+        assert len(psms) == 1, f"_together needs one psm, got {psms}"
         batch, spans = [], {}
         for i in live:
             spans[i] = (len(batch), len(batch) + len(asks[i][0]))
@@ -277,7 +280,7 @@ def _both(left, right):
         for i in live:
             lo, hi = spans[i]
             sends[i] = texts[lo:hi]
-    return done.get(0), done.get(1)
+    return [done.get(i) for i in range(len(plans))]
 
 
 def plan_pot(win: np.ndarray):
@@ -448,12 +451,27 @@ def plan_table(frame: np.ndarray, window: windows_mod.TableWindow, slot: int,
                title: title_mod.TitleRead | None = None):
     """One window's read as an OCR plan -- see ocr.drive. -> TableState.
 
-    Its stages are the seat read's three rounds and then one for the pot and
-    the chip labels together, so a frame's four windows cost four tesseract
-    calls between them rather than four each.
+    Four rounds: the title and the first seat stage share one, the seat read's
+    other two stages take one each, and the pot and the chip labels share the
+    last. A frame's four windows therefore cost four tesseract calls between
+    them rather than four each.
+
+    The title is read here rather than before the drive so that it rides in an
+    existing round instead of adding one of its own. `title` lets a caller
+    hand in one it already has, which skips that read entirely.
     """
+    # The title and the first seat stage are independent, so they go into the
+    # same round -- see _together. The order of the notes below is unchanged
+    # by that: nothing is appended until both have come back.
+    plans = [seats_mod.plan_seats(frame, window)]
     if title is None:
-        title = title_mod.read_title(frame, window)
+        plans.insert(0, title_mod.plan_title(frame, window))
+    got = yield from _together(plans)
+    if title is None:
+        title, seat_reads = got
+    else:
+        (seat_reads,) = got
+
     state = TableState(
         slot=slot,
         bbox=window.bbox,
@@ -471,7 +489,6 @@ def plan_table(frame: np.ndarray, window: windows_mod.TableWindow, slot: int,
         state.notes.append("window: no extents recovered; seats and cards not attempted")
         return state
 
-    seat_reads = yield from seats_mod.plan_seats(frame, window)
     anchors = [s.anchor for s in seat_reads]
     state.max_seats, state.layout = seats_mod.classify_layout(anchors)
     layout = seats_mod.KNOWN_LAYOUTS.get(state.max_seats)
@@ -577,9 +594,8 @@ def plan_table(frame: np.ndarray, window: windows_mod.TableWindow, slot: int,
     # Pot and chip labels are each one round, so they are driven side by side
     # and share it. Both read the felt of a window that has already been
     # segmented, so neither depends on the other.
-    pot_plan = plan_pot(win)
-    label_plan = bets_mod.plan_labels(win)
-    (state.pot, state.pot_text), labels = yield from _both(pot_plan, label_plan)
+    (state.pot, state.pot_text), labels = yield from _together(
+        [plan_pot(win), bets_mod.plan_labels(win)])
     if state.pot is None:
         state.notes.append("pot: unreadable")
 
@@ -620,10 +636,8 @@ def read_frame(frame: np.ndarray, frame_index: int, *,
     # Titles first, for the whole frame at once: see title.read_titles. Every
     # window's strip goes through one tesseract call, and an unchanged strip
     # goes through none.
-    titles = title_mod.read_titles(frame, found)
     # Every window's read is driven in lockstep, so each stage of it costs the
     # frame one tesseract call rather than one per window. See ocr.drive.
-    state.tables = ocr_mod.drive([plan_table(frame, win, slot, title)
-                                  for slot, (win, title)
-                                  in enumerate(zip(found, titles))])
+    state.tables = ocr_mod.drive([plan_table(frame, win, slot)
+                                  for slot, win in enumerate(found)])
     return state

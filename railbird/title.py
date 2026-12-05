@@ -105,32 +105,20 @@ def ocr(image: np.ndarray) -> str:
     return ocr_batch([image], TESSERACT_PSM)[0]
 
 
-def read_titles(frame: np.ndarray, wins) -> list[TitleRead]:
-    """Read every window's title bar in ONE tesseract call.
+def plan_title(frame: np.ndarray, win: TableWindow):
+    """One window's title read as an OCR plan -- see ocr.drive. -> TitleRead.
 
-    A frame holds up to four windows and each paid its own spawn, which was 4
-    of the frame's 21 and 16% of its time for work that batches perfectly --
-    see ocr.ocr_batch.
-
-    Caching the text per strip was tried and dropped. Keyed on a digest of the
-    prepared image it is exact and cannot go stale, but it does not hit: the
-    strip is not pixel-stable second to second, so 20 of 80 reads hit on
-    consecutive frames and 3 of 80 on sparsely sampled ones, worth under 1% of
-    frame time once the reads are batched. Not worth the machinery.
+    One stage, which is the point: it shares a round with the first stage of
+    the same window's seat read, so a frame's titles cost no tesseract call of
+    their own at all. Four spawns a frame before it was batched, 16% of the
+    frame's time.
     """
-    prepared: list[np.ndarray | None] = []
-    for win in wins:
-        strip = crop_title_strip(frame, win)
-        prepared.append(None if strip.size == 0
-                        else preprocess(strip, getattr(win, "scale", 1.0)))
-
-    todo = [i for i, p in enumerate(prepared) if p is not None]
-    texts: list[str] = [""] * len(prepared)
-    for i, text in zip(todo, ocr_batch([prepared[i] for i in todo],
-                                       TESSERACT_PSM)):
-        texts[i] = text
-    return [TitleRead(text=t, table_id=parse_title(t) if t else None)
-            for t in texts]
+    strip = crop_title_strip(frame, win)
+    if strip.size == 0:
+        return TitleRead(text="", table_id=None)
+    prepared = preprocess(strip, getattr(win, "scale", 1.0))
+    text = (yield [prepared], TESSERACT_PSM)[0]
+    return TitleRead(text=text, table_id=parse_title(text))
 
 
 def parse_title(text: str) -> TableId | None:
