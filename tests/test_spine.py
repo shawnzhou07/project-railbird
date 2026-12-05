@@ -112,3 +112,67 @@ def _rebuild_hands():
 
 if __name__ == "__main__":
     main()
+
+
+class _FakeFrame:
+    shape = (8, 8, 3)
+
+    def tobytes(self):
+        return b"\0" * 192
+
+
+def _fake_read_one(job):
+    """Stand-in for the CV worker. Module level because a pool pickles it."""
+    import time
+
+    from railbird.frame import FrameState
+    i, t_ms, _shape, _buf = job
+    time.sleep(0.005)          # make the workers lag the feeder
+    state = FrameState(frame_index=i, width=8, height=8, tables=[])
+    state.t_ms = t_ms
+    return state
+
+
+def test_frames_are_not_all_held_in_memory_before_the_first_result(monkeypatch):
+    """read_states must keep only a bounded window of frames in flight.
+
+    It used to use ProcessPoolExecutor.map, which builds EVERY future before
+    yielding the first result -- so it drained the frame generator to the end
+    of the video before any frame came back, holding one raw frame per sampled
+    frame in the parent process. At 1 fps on a 12-minute 2346x1736 recording
+    that is ~700 x 12 MB = 8.5 GB. It exhausted memory, got the pool's children
+    killed under it, and left the parse hung with progress still on zero -- the
+    bar never moved because no result could be yielded until every frame was
+    read.
+
+    The symptom is invisible to a correctness test: the output was right, just
+    unreachable. So the bound itself is what is pinned here.
+    """
+    import railbird.pipeline as P
+    from railbird.video import VideoInfo
+
+    pulled = []
+
+    def fake_frames(*a, **kw):
+        for i in range(60):
+            pulled.append(i)
+            yield i, i * 1000, _FakeFrame()
+
+    monkeypatch.setattr(P, "iter_frames", fake_frames)
+    monkeypatch.setattr(P, "_read_one", _fake_read_one)
+    info = VideoInfo(path="x", width=8, height=8, fps=1.0, duration=60.0,
+                     sha256="a" * 64)
+
+    workers = 4
+    it = P.read_states("x", fps=1.0, info=info, workers=workers)
+    first = next(it)
+    # The window is workers * 2; what matters is that it is a small constant
+    # and not the length of the video.
+    assert len(pulled) <= workers * 3, (
+        f"{len(pulled)} of 60 frames read before the first result -- the whole "
+        "video is being buffered again")
+
+    states = [first] + list(it)
+    assert [s.frame_index for s in states] == list(range(60)), \
+        "frames must come back in video order whatever the workers do"
+    print("frame window             ok (bounded, ordered)")

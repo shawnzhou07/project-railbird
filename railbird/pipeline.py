@@ -10,6 +10,7 @@ neither should be baked in here.
 
 from __future__ import annotations
 
+import collections
 import os
 from collections.abc import Callable, Iterator
 from concurrent.futures import ProcessPoolExecutor
@@ -96,15 +97,36 @@ def read_states(path: str | Path, *, fps: float = 1.0, start: float = 0.0,
             yield state
         return
 
-    jobs = ((i, t, f.shape, f.tobytes()) for i, t, f in frames)
     done = 0
     with ProcessPoolExecutor(max_workers=workers) as pool:
-        for state in pool.map(_read_one, jobs, chunksize=1):
+        # NOT pool.map. Executor.map builds every future before it yields the
+        # first result, so it drains this generator to the end of the video
+        # before any frame comes back -- holding one raw frame per SAMPLED
+        # FRAME in the parent. At 1 fps that is ~12 MB x 700 frames for a
+        # twelve-minute recording, which exhausted memory, had the pool's
+        # children killed under it, and left the parse hung with its progress
+        # still on zero. Submitting into a bounded window keeps the promise
+        # the docstring makes.
+        inflight: collections.deque = collections.deque()
+        window = max(2, workers * 2)
+
+        def _finish():
+            nonlocal done
+            state = inflight.popleft().result()
             done += 1
             if on_progress:
                 on_progress(ParseProgress(done, total, state.t_ms or 0,
                                           len(state.tables)))
-            yield state
+            return state
+
+        for i, t, f in frames:
+            inflight.append(pool.submit(_read_one, (i, t, f.shape, f.tobytes())))
+            # Results are taken in submission order, so frames still come out
+            # in video order however the workers interleave.
+            if len(inflight) >= window:
+                yield _finish()
+        while inflight:
+            yield _finish()
 
 
 def parse(path: str | Path, *, out: str | Path | None = None, fps: float = 1.0,
