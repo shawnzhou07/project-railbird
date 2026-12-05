@@ -292,6 +292,48 @@ def api_settings():
     }
 
 
+@app.post("/api/sessions/{video_id}/reingest")
+def api_reingest(video_id: str, fps: float | None = Form(None)):
+    """Parse a stored recording again, in place.
+
+    This is the normal thing to do, not an error path: the CV keeps improving
+    and the JSONL is regenerated from scratch every time, so a recording is
+    expected to be re-parsed many times over its life. The video_id is
+    content-addressed, so a re-parse overwrites the same artifact and the same
+    rows rather than creating a second session for one recording.
+
+    It needs the recording itself. A session ingested on the CLI, or one whose
+    upload has been deleted, cannot be re-parsed from here -- the artifact is
+    not enough, because re-parsing is precisely what reads the pixels again.
+    """
+    conn = db()
+    try:
+        row = conn.execute(
+            "SELECT path, status, sample_fps FROM videos WHERE video_id = ?",
+            (video_id,)).fetchone()
+    finally:
+        conn.close()
+    if row is None:
+        raise HTTPException(404, "no such session")
+    if row["status"] in ("running", "pending"):
+        raise HTTPException(409, "that session is already being parsed")
+    if not row["path"]:
+        raise HTTPException(
+            409, "this session has no stored recording -- it was parsed on the "
+                 "CLI, so re-parse it there")
+    source = Path(row["path"])
+    if not source.is_file():
+        raise HTTPException(
+            409, "the recording for this session is no longer on disk, so it "
+                 "cannot be parsed again")
+    # Repeat the rate it was parsed at unless asked otherwise: a frame index
+    # counts SAMPLED frames, so changing the rate silently would make the new
+    # records incomparable with the old ones for no stated reason.
+    rate = fps if fps is not None else (row["sample_fps"] or 1.0)
+    start(paths, video_id, source, fps=max(0.1, min(rate, 8.0)))
+    return {"video_id": video_id, "fps": rate}
+
+
 @app.post("/api/settings/reset")
 def api_reset(confirm: str = Form("")):
     """Delete everything: database, artifacts, evidence crops and the stored
@@ -303,6 +345,23 @@ def api_reset(confirm: str = Form("")):
     """
     if confirm.strip().upper() != "RESET":
         raise HTTPException(400, "type RESET to confirm")
+    # Refuse while anything is parsing. The worker holds its own handles, so
+    # deleting the database and the recording underneath it does not stop it:
+    # it goes on writing into an unlinked inode, its updates reach nothing,
+    # and the job neither finishes nor fails. There is no way to interrupt a
+    # thread from here, so the only safe answer is not to start.
+    conn = db()
+    try:
+        busy = conn.execute(
+            "SELECT COUNT(*) FROM videos WHERE status IN ('running','pending')"
+        ).fetchone()[0]
+    finally:
+        conn.close()
+    if busy:
+        raise HTTPException(
+            409, f"{busy} recording(s) still parsing -- wait for them to finish, "
+                 "then reset. Deleting their files now would leave the parse "
+                 "running with nowhere to write.")
     removed = {"uploads": 0, "artifacts": 0, "crops": 0, "database": 0}
     for key, folder, pattern in (("uploads", paths.uploads, "*"),
                                  ("artifacts", paths.out, "*.jsonl"),

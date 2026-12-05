@@ -86,8 +86,9 @@ def run(paths: Paths, video_id: str, video_path: Path, *, fps: float = 1.0,
     try:
         conn.execute(
             "UPDATE videos SET status='running', progress=0.0, error=NULL,"
-            " heartbeat_at=datetime('now') WHERE video_id=?",
-            (video_id,))
+            " heartbeat_at=datetime('now'), sample_fps=?, parser_version=?"
+            " WHERE video_id=?",
+            (fps, PARSER_VERSION, video_id))
         conn.commit()
         out = paths.out / f"{video_id}.jsonl"
         # Crops of every low-confidence field, same as the CLI writes. Source

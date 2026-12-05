@@ -338,3 +338,83 @@ def test_jobs_left_running_by_a_dead_process_are_cleared_at_startup():
     assert rows == {"orphan": "failed", "queued": "failed"}, rows
     assert "again" in err, "the row must say what to do about it"
     print("orphan sweep             ok (no bar that never moves)")
+
+
+def test_reingest_reparses_in_place_and_repeats_the_rate():
+    """Re-parsing is the normal path, not a recovery step: the CV keeps
+    improving and the artifact is regenerated from scratch each time.
+
+    It must overwrite the SAME session -- video_id is content-addressed, so a
+    recording that is parsed five times is one session, not five -- and it
+    must repeat the sampling rate unless told otherwise, because a frame index
+    counts sampled frames and two rates are not comparable.
+    """
+    _seed()
+    seen = {}
+    real_start = appmod.start
+    appmod.start = lambda paths, vid, path, **kw: seen.update(kw, video_id=vid,
+                                                              path=str(path))
+    try:
+        client = TestClient(appmod.app)
+        movie = appmod.paths.uploads / "reparse.mov"
+        movie.write_bytes(b"not really a video")
+        conn = connect(appmod.paths.db)
+        conn.execute("UPDATE videos SET path=?, status='done', sample_fps=2.0"
+                     " WHERE video_id=?", (str(movie), VIDEO))
+        conn.commit(); conn.close()
+
+        body = client.post(f"/api/sessions/{VIDEO}/reingest").json()
+        assert body["video_id"] == VIDEO, "re-ingest must not mint a new session"
+        assert seen["fps"] == 2.0, f"did not repeat the stored rate: {seen}"
+        assert seen["path"] == str(movie)
+
+        seen.clear()
+        client.post(f"/api/sessions/{VIDEO}/reingest", data={"fps": "4"})
+        assert seen["fps"] == 4.0, "an explicit rate must win"
+
+        # Re-parsing reads the pixels again, so it needs the recording. The
+        # artifact alone cannot stand in for it.
+        conn = connect(appmod.paths.db)
+        conn.execute("UPDATE videos SET path=NULL WHERE video_id=?", (VIDEO,))
+        conn.commit(); conn.close()
+        r = client.post(f"/api/sessions/{VIDEO}/reingest")
+        assert r.status_code == 409 and "CLI" in r.json()["detail"]
+
+        conn = connect(appmod.paths.db)
+        conn.execute("UPDATE videos SET path=?, status='running' WHERE video_id=?",
+                     (str(movie), VIDEO))
+        conn.commit(); conn.close()
+        assert client.post(f"/api/sessions/{VIDEO}/reingest").status_code == 409
+        assert client.post("/api/sessions/nope/reingest").status_code == 404
+    finally:
+        appmod.start = real_start
+    print("re-ingest                ok (same session, same rate)")
+
+
+def test_reset_refuses_while_a_parse_is_running():
+    """Reset deletes the database and the recordings. A worker holds its own
+    handles, so doing that underneath it does not stop it -- it goes on
+    writing into an unlinked inode and the job neither finishes nor fails.
+    A thread cannot be interrupted from here, so the only safe answer is to
+    refuse to start.
+    """
+    client = TestClient(appmod.app)
+    conn = connect(appmod.paths.db)
+    conn.execute("INSERT OR REPLACE INTO videos (video_id, status) "
+                 "VALUES ('inflight', 'running')")
+    conn.commit(); conn.close()
+
+    r = client.post("/api/settings/reset", data={"confirm": "RESET"})
+    assert r.status_code == 409, "reset deleted files out from under a parse"
+    assert "parsing" in r.json()["detail"]
+    assert appmod.paths.db.is_file(), "the database was deleted anyway"
+
+    # Clear EVERY in-flight row, not just this one: an earlier test may have
+    # left its own, and the guard counts all of them.
+    conn = connect(appmod.paths.db)
+    conn.execute("UPDATE videos SET status='done' "
+                 "WHERE status IN ('running','pending')")
+    conn.commit(); conn.close()
+    assert client.post("/api/settings/reset",
+                       data={"confirm": "RESET"}).status_code == 200
+    print("reset guard              ok (never deletes under a live parse)")

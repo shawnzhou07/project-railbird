@@ -32,6 +32,11 @@ export const api = {
     body.append('confirm', confirm)
     return request('/api/settings/reset', { method: 'POST', body })
   },
+  reingest: (id, fps) => {
+    const body = new FormData()
+    if (fps != null) body.append('fps', String(fps))
+    return request(`/api/sessions/${id}/reingest`, { method: 'POST', body })
+  },
   upload: (file, { fps }) => {
     const body = new FormData()
     body.append('file', file)

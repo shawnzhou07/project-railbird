@@ -26,6 +26,10 @@ CREATE TABLE IF NOT EXISTS videos (
     heartbeat_at    TEXT,
     error           TEXT,
     parser_version  TEXT,
+    -- The rate frames were SAMPLED at, not the recording's own fps above.
+    -- Part of the parse's identity: a frame index counts sampled frames, so
+    -- two parses at different rates are not comparable. Re-ingest repeats it.
+    sample_fps      REAL,
     created_at      TEXT NOT NULL DEFAULT (datetime('now'))
 );
 

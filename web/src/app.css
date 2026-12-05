@@ -97,6 +97,13 @@ h2 { font-size:1rem; font-weight:600; margin:0 0 .75rem; letter-spacing:.01em }
 .btn.ghost { background:transparent; color:var(--dim); border:1px solid var(--line) }
 .btn.ghost:hover { color:var(--ink) }
 .btn.danger-btn { background:var(--bad); color:#fff }
+/* Re-ingest sits inside a table cell beside a status pill, so it has to be
+   quieter and smaller than a page action. */
+.btn-small { font:inherit; font-size:.82rem; padding:.15rem .5rem; cursor:pointer;
+  background:transparent; color:var(--dim); border:1px solid var(--line);
+  border-radius:5px }
+.btn-small:hover:not(:disabled) { color:var(--ink); border-color:var(--dim) }
+.btn-small:disabled { opacity:.45; cursor:not-allowed }
 
 input[type=text], input[type=search], select {
   background:var(--panel-2); color:var(--ink); border:1px solid var(--line);

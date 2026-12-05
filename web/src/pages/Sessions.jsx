@@ -3,10 +3,28 @@ import { api } from '../lib/api.js'
 import { useAsync } from '../lib/useAsync.js'
 import { duration, elapsed, stake } from '../lib/format.js'
 import { Bar, Failed, Loading, Pill, SessionName } from '../components.jsx'
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 
 export default function Sessions() {
   const { data, loading, error, reload } = useAsync(() => api.sessions(), [])
+  const [busyId, setBusyId] = useState(null)
+  const [failed, setFailed] = useState(null)
+
+  // Re-parsing is the expected thing, not a recovery step: the CV keeps
+  // improving and the artifact is regenerated from scratch each time. The
+  // video_id is content-addressed, so this overwrites the same session rather
+  // than making a second one for the same recording.
+  async function reingest(s) {
+    setBusyId(s.video_id); setFailed(null)
+    try {
+      await api.reingest(s.video_id)
+      await reload()
+    } catch (e) {
+      setFailed({ id: s.video_id, message: e.message })
+    } finally {
+      setBusyId(null)
+    }
+  }
   const busy = (data?.sessions || []).some(
     (s) => s.status === 'pending' || s.status === 'running')
 
@@ -78,9 +96,24 @@ export default function Sessions() {
                     </td>
                     <td className="num">{s.opponents || '—'}</td>
                     <td>
-                      {s.status === 'done' ? <Pill kind="done">done</Pill>
-                        : s.status === 'failed' ? <Pill kind="failed">failed</Pill>
-                          : (
+                      {s.status === 'done' || s.status === 'failed' ? (
+                        <>
+                          <Pill kind={s.status === 'done' ? 'done' : 'failed'}>
+                            {s.status}</Pill>
+                          <div className="sub-line">
+                            <button className="btn-small" disabled={busyId === s.video_id}
+                              onClick={() => reingest(s)}
+                              title={s.sample_fps
+                                ? `Parse again at ${s.sample_fps} fps, the rate it used before`
+                                : 'Parse this recording again'}>
+                              {busyId === s.video_id ? 'starting…' : 're-ingest'}
+                            </button>
+                          </div>
+                          {failed?.id === s.video_id && (
+                            <div className="sub-line warn-t">{failed.message}</div>
+                          )}
+                        </>
+                      ) : (
                             <>
                               <Pill kind={s.stalled ? 'failed' : 'running'}>
                                 {s.stalled ? 'stalled' : s.status}</Pill>
