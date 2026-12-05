@@ -71,9 +71,20 @@ else. Keep opponent identity and opponent-derived stats behind a single
 seam — `registry.py`, `db/queries.py`, and the `players` /
 `player_observations` / `player_aliases` tables — so the capability can be
 disabled without touching ingest, hand reconstruction, or hero-only review.
-`link_players=False` (CLI `--no-link`, the web app's checkbox) is that
-switch; it skips resolution but still records raw names per hand, so
-turning it off is not a privacy mode and must not be described as one.
+`link_players=False` (CLI `--no-link`) is that switch. It is NOT a UI
+setting and must not become one again: the web app carried a checkbox for
+it, which was decorative when off -- a browser omits an unchecked
+checkbox, so the field arrived missing and the server default applied --
+and once that was fixed the promise still did not hold, because linking is
+corpus-wide. The next ingest re-resolves every artifact in `out/` and
+relinks the recording anyway, so "off" could only ever mean "not during
+this ingest".
+
+It is also not a privacy mode and must not be described as one: it skips
+resolution, not recording, and raw names still go to
+`player_observations` for every seat in every hand. The only durable way
+to keep a recording out of identity resolution is to keep its artifact out
+of the `out/` folder.
 
 ## Verified findings — do not rediscover these
 

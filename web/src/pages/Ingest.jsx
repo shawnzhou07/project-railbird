@@ -6,7 +6,6 @@ import { Bar, Pill, SessionName } from '../components.jsx'
 
 export default function Ingest() {
   const [fps, setFps] = useState('1')
-  const [linkPlayers, setLinkPlayers] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
   const fileRef = useRef(null)
@@ -28,7 +27,7 @@ export default function Ingest() {
     if (!file) return
     setBusy(true); setError(null)
     try {
-      const { video_id } = await api.upload(file, { fps: Number(fps), linkPlayers })
+      const { video_id } = await api.upload(file, { fps: Number(fps) })
       navigate(`/session/${video_id}`)
     } catch (err) {
       setError(err); setBusy(false)
@@ -53,11 +52,6 @@ export default function Ingest() {
               <option value="4">4 fps — slower, finer</option>
             </select>
           </label>
-          <label className="check">
-            <input type="checkbox" checked={linkPlayers}
-              onChange={(e) => setLinkPlayers(e.target.checked)} />
-            link opponents across tables and sessions
-          </label>
           <button className="btn" type="submit" disabled={busy}>
             {busy ? 'Uploading…' : 'Ingest'}</button>
         </form>
@@ -70,6 +64,9 @@ export default function Ingest() {
         same 300s, flagged counts were 8, 8 and 9 at 1, 2 and 4 fps. They cost
         proportionally more time (0.57× realtime at 1 fps, 2.1× at 4) and
         currently split some hands in two.</p>
+        <p className="note">Opponents are always linked across tables and
+        across recordings, so the same player is one identity wherever they
+        turn up.</p>
         <p className="note">The recording is kept on disk so a session can be
         re-parsed as the CV improves. Delete them under{' '}
         <Link to="/settings">settings</Link>.</p>

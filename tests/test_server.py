@@ -210,13 +210,17 @@ def test_the_spa_catch_all_cannot_serve_files_outside_the_build():
     print("spa containment          ok (never serves outside web/dist)")
 
 
-def test_switching_identity_off_actually_switches_it_off():
-    """The checkbox was decorative when off, and that is easy to do again.
+def test_upload_always_links_opponents():
+    """There is no way to ingest without identity resolution any more.
 
-    A browser does not submit an unchecked checkbox, so the field arrived
-    missing and FastAPI filled in its default -- which is True. The parse then
-    linked opponents regardless of what the box said. The client now sends the
-    value explicitly both ways round; this pins it.
+    The UI used to carry a checkbox for it. It was decorative when off -- a
+    browser omits an unchecked checkbox, so the field arrived missing and the
+    server default (True) applied -- and even once that was fixed the promise
+    did not hold, because linking is corpus-wide: the NEXT ingest re-resolves
+    every artifact and relinks the recording anyway.
+
+    So the form field is gone rather than fixed, and this pins that the upload
+    path links regardless of what a caller tries to send.
     """
     seen = {}
     real_start, real_register = appmod.start, appmod.register
@@ -225,18 +229,24 @@ def test_switching_identity_off_actually_switches_it_off():
     try:
         client = TestClient(appmod.app)
         blob = ("clip.mov", b"not really a video", "video/quicktime")
-        for sent, expected in (("true", True), ("false", False)):
+        for extra in ({}, {"link_players": "false"}, {"link_players": "true"}):
             seen.clear()
             client.post("/api/upload", files={"file": blob},
-                        data={"fps": "1", "link_players": sent})
-            assert seen["link_players"] is expected, (sent, seen)
-        # Omitted entirely -- an API caller, not the UI -- still defaults on.
-        seen.clear()
-        client.post("/api/upload", files={"file": blob}, data={"fps": "1"})
-        assert seen["link_players"] is True
+                        data={"fps": "1", **extra})
+            assert "link_players" not in seen, \
+                f"upload still forwards a link setting: {seen}"
+        # The seam is still reachable where it belongs: the library default.
+        import inspect
+        from railbird.pipeline import parse
+        assert inspect.signature(parse).parameters["link_players"].default is True
+        from railbird.cli import build_parser
+        assert build_parser().parse_args(
+            ["parse", "x.mov"]).no_link is False
+        assert build_parser().parse_args(
+            ["parse", "x.mov", "--no-link"]).no_link is True
     finally:
         appmod.start, appmod.register = real_start, real_register
-    print("link toggle              ok (off really is off)")
+    print("link toggle              ok (gone from the UI, kept in the library)")
 
 
 def test_opponent_api():

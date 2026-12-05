@@ -32,14 +32,10 @@ export const api = {
     body.append('confirm', confirm)
     return request('/api/settings/reset', { method: 'POST', body })
   },
-  upload: (file, { fps, linkPlayers }) => {
+  upload: (file, { fps }) => {
     const body = new FormData()
     body.append('file', file)
     body.append('fps', String(fps))
-    // ALWAYS send it, both ways round. A browser omits an unchecked checkbox
-    // entirely, and an omitted field falls back to the server's default --
-    // which is True, so unchecking the box silently did nothing at all.
-    body.append('link_players', linkPlayers ? 'true' : 'false')
     return request('/api/upload', { method: 'POST', body })
   },
 }

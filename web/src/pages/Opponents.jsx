@@ -43,10 +43,8 @@ export default function Opponents() {
         : loading && !data ? <Loading what="Searching" />
           : !data.linked ? (
             <section className="card warn">
-              <p>No resolved identities in the database. Either nothing has been
-              ingested yet, or it was ingested with <em>link opponents</em>
-              switched off — that skips resolution, so raw names are still
-              recorded per hand but nothing is joined into a player.</p>
+              <p>No resolved identities yet. Ingest a recording and the
+              opponents in it appear here.</p>
             </section>
           ) : !data.players.length ? (
             <section className="card"><p className="dim">

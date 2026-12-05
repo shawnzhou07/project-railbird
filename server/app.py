@@ -232,8 +232,18 @@ def evidence_crop(name: str):
 # ---------------------------------------------------------------------
 
 @app.post("/api/upload")
-async def upload(file: UploadFile, fps: float = Form(1.0),
-                 link_players: bool = Form(True)):
+async def upload(file: UploadFile, fps: float = Form(1.0)):
+    """Ingest a recording. Opponent identity is ALWAYS resolved.
+
+    This used to take a `link_players` form field behind a checkbox. The
+    checkbox is gone, and so is the field: it could not be turned off in any
+    way that lasted. Linking is corpus-wide, so the next ingest re-resolves
+    every artifact in out/ and would link the "unlinked" recording anyway --
+    the switch promised something the architecture does not offer.
+
+    The seam itself is still there and still matters; it is just not a UI
+    setting. `railbird parse --no-link` is the way to run a parse without it.
+    """
     name = safe_upload_name(file.filename)
     target = resolve_under(paths.uploads, name)
     with target.open("wb") as fh:
@@ -243,8 +253,7 @@ async def upload(file: UploadFile, fps: float = Form(1.0),
     except VideoError as e:
         target.unlink(missing_ok=True)
         raise HTTPException(400, f"could not read that video: {e}") from e
-    start(paths, video_id, target, fps=max(0.1, min(fps, 8.0)),
-          link_players=link_players)
+    start(paths, video_id, target, fps=max(0.1, min(fps, 8.0)))
     return {"video_id": video_id}
 
 
