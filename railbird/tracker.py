@@ -76,6 +76,14 @@ DEAL_RISE = 2
 # reads rejects the flicker without hiding a real move, which lasts a whole hand.
 BUTTON_HOLD_S = 2.0
 
+# A board that has really been cleared STAYS cleared: the next hand has to be
+# dealt and bet before a flop appears, and preflop runs a median of 22s on this
+# corpus. A misread lasts a frame or two. So a drop is only believed once the
+# lower count holds for this long, which is what separates them -- and unlike a
+# median it also rejects a TWO-frame misread. Kept well under the shortest
+# plausible preflop so a genuine new hand is never missed.
+BOARD_CLEAR_HOLD_S = 3.0
+
 
 def _frames(seconds: float, fps: float) -> int:
     """A wall-clock tolerance as a number of sampled frames, never below 1."""
@@ -252,10 +260,19 @@ def hand_boundaries(obs: list[Observation], *,
             n = believable[-1] if believable else 0
         believable.append(n)
     board = _median3(believable)
+    hold = _frames(BOARD_CLEAR_HOLD_S, fps)
     for i in range(1, len(board)):
-        if board[i] < board[i - 1]:
-            reasons[obs[i].frame].append(
-                f"board cleared {board[i - 1]}->{board[i]}")
+        if board[i] >= board[i - 1]:
+            continue
+        # Believe the drop only if it STICKS. A new hand keeps its cleared
+        # board until its own flop; a misread pops straight back up. The tail
+        # of the session counts as holding -- a drop in the last few frames
+        # has nothing after it to contradict it.
+        after = board[i:i + hold]
+        if any(v > board[i] for v in after):
+            continue
+        reasons[obs[i].frame].append(
+            f"board cleared {board[i - 1]}->{board[i]}")
 
     # Also primary: the number of seats still in the hand. Within a hand it can
     # only fall, because folding is irreversible -- the same kind of rule that

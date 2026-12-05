@@ -373,8 +373,17 @@ def test_one_misread_board_frame_does_not_split_a_hand():
     assert not cleared(bounds([5, 5, 5, 0, 5, 5, 5])), \
         "a single-frame 5->0 dip still split the hand"
 
+    # A TWO-frame misread is past what a three-frame median can reject, so
+    # the drop also has to HOLD before it is believed.
+    assert not cleared(bounds([5, 5, 5, 0, 0, 5, 5, 5])), \
+        "a two-frame 5->0->5 misread still split the hand"
+
     # A genuine new hand must STILL fire, or the filter has bought its
     # stability by going blind.
-    assert cleared(bounds([5, 5, 5, 0, 0, 0, 3])), \
+    assert cleared(bounds([5, 5, 5, 0, 0, 0, 0, 3])), \
         "a real board clear was filtered away"
+    # ...including one at the very end, where there are no later frames to
+    # confirm it: absence of contradiction is all there can be.
+    assert cleared(bounds([5, 5, 5, 5, 0])), \
+        "a clear at the end of a session was filtered away"
     print("board clear              ok (blip rejected, real clear kept)")
