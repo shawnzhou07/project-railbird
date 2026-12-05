@@ -210,6 +210,35 @@ def test_the_spa_catch_all_cannot_serve_files_outside_the_build():
     print("spa containment          ok (never serves outside web/dist)")
 
 
+def test_switching_identity_off_actually_switches_it_off():
+    """The checkbox was decorative when off, and that is easy to do again.
+
+    A browser does not submit an unchecked checkbox, so the field arrived
+    missing and FastAPI filled in its default -- which is True. The parse then
+    linked opponents regardless of what the box said. The client now sends the
+    value explicitly both ways round; this pins it.
+    """
+    seen = {}
+    real_start, real_register = appmod.start, appmod.register
+    appmod.start = lambda paths, vid, path, **kw: seen.update(kw)
+    appmod.register = lambda paths, p: "vid"
+    try:
+        client = TestClient(appmod.app)
+        blob = ("clip.mov", b"not really a video", "video/quicktime")
+        for sent, expected in (("true", True), ("false", False)):
+            seen.clear()
+            client.post("/api/upload", files={"file": blob},
+                        data={"fps": "1", "link_players": sent})
+            assert seen["link_players"] is expected, (sent, seen)
+        # Omitted entirely -- an API caller, not the UI -- still defaults on.
+        seen.clear()
+        client.post("/api/upload", files={"file": blob}, data={"fps": "1"})
+        assert seen["link_players"] is True
+    finally:
+        appmod.start, appmod.register = real_start, real_register
+    print("link toggle              ok (off really is off)")
+
+
 def test_opponent_api():
     """[REGISTRY SEAM.] Search by a raw read, and a profile that carries its
     own denominators."""
