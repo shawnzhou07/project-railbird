@@ -21,6 +21,7 @@ Emitting a plausible-looking action list from 1 fps data would be a guess.
 from __future__ import annotations
 
 import collections
+import dataclasses
 from dataclasses import dataclass, field
 
 from .frame import FrameState, TableState
@@ -118,17 +119,87 @@ class Boundary:
     reasons: list[str]
 
 
+# How far apart two spellings of one pool may be, and still be one pool.
+# Two, because the measured slips are an inserted or swapped character
+# ("Purple" -> "Punrple", "Punple"); more would start reaching real names.
+POOL_MAX_EDITS = 2
+
+
+def _edits(a: str, b: str) -> int:
+    """Levenshtein distance. Small strings, so the simple table is fine."""
+    if a == b:
+        return 0
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1,
+                           prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1]
+
+
+def _canonical_pools(states: list[FrameState]) -> dict[tuple, str]:
+    """Map a misread pool name back onto the pool the table really has.
+
+    The title IS the table's identity (CLAUDE.md), so a single-character slip
+    in the pool name forks one table into two. Measured on a 1436x1052
+    recording: 27 of 75 hands read "Punrple" for "Purple" and one read
+    "Punple", which turned 6 real tables into 38 table sessions -- most of
+    them one hand long, so half of all hands were flagged as truncated for
+    being the first or last of a session that should never have existed.
+
+    This is NOT a vocabulary of GG's pool names. A hardcoded list would reject
+    a pool that is simply new, and nothing here knows what GG offers. A
+    variant is corrected only when the SAME table -- same game, same number,
+    same stakes -- was ALSO read with a nearly identical pool name that is
+    more common. The evidence is internal to the recording.
+
+    Deliberately limited to the pool. A slip in the stakes or the table number
+    would fork a table just as badly, but merging on those risks fusing two
+    genuinely different tables, and neither has been measured misreading.
+    """
+    counts: dict[tuple, collections.Counter] = collections.defaultdict(
+        collections.Counter)
+    for fs in states:
+        for t in fs.tables:
+            if t.table is not None:
+                counts[_pool_group(t.table)][t.table.pool] += 1
+
+    fixes: dict[tuple, str] = {}
+    for group, seen in counts.items():
+        if len(seen) < 2:
+            continue
+        ranked = seen.most_common()
+        for pool, n in ranked:
+            for better, m in ranked:
+                if m > n and _edits(pool, better) <= POOL_MAX_EDITS:
+                    fixes[group + (pool,)] = better
+                    break
+    return fixes
+
+
+def _pool_group(table: TableId) -> tuple:
+    """Everything about a table's identity except which pool it was read as."""
+    return (table.game, table.table_no, table.sb, table.bb, table.ante)
+
+
 def table_sessions(states: list[FrameState], video_id: str,
                    gap: int | None = None, *,
                    fps: float = 1.0) -> list[TableSession]:
     """Group frame states into contiguous per-table spans."""
     if gap is None:
         gap = _frames(SESSION_GAP_S, fps)
+    fixes = _canonical_pools(states)
     by_key: dict[str, list[Observation]] = collections.defaultdict(list)
     for fs in states:
         for t in fs.tables:
             if t.table is None:
                 continue          # unidentified window: no session to hang it on
+            better = fixes.get(_pool_group(t.table) + (t.table.pool,))
+            if better is not None:
+                t = dataclasses.replace(
+                    t, table=dataclasses.replace(t.table, pool=better))
             by_key[t.table.key()].append(
                 Observation(fs.frame_index, t, fs.t_ms))
 

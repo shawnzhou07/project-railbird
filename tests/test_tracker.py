@@ -421,3 +421,48 @@ def test_a_table_the_hero_never_sat_at_does_not_flag_for_a_missing_hero():
         "a table the hero never sat at must not flag for a missing hero"
     assert watching == "ok", "nothing else about the hand was wrong"
     print("railing a table reads ok; a missed hero still flags")
+
+
+def test_a_misread_pool_name_does_not_fork_a_table_in_two():
+    """The title is the table's identity, so one bad character forks it.
+
+    Measured on a 1436x1052 recording: 27 of 75 hands read "Punrple" for
+    "Purple", which turned 6 real tables into 38 table sessions and flagged
+    half the hands as truncated for being the first or last of a session of
+    one. Correcting the pool took it to 6 sessions and 43 hands.
+
+    The correction must be evidence from the recording itself, never a
+    hardcoded list of GG's pools: a pool that is simply new has to survive.
+    """
+    from railbird.tracker import _canonical_pools, _edits, _pool_group
+
+    assert _edits("Purple", "Punrple") == 1
+    assert _edits("Purple", "Punple") == 1
+    assert _edits("Purple", "Bronze") > 2, "real pool names stay far apart"
+
+    def state(frame, pool, table_no="35"):
+        tid = TableId(game="NLHA", pool=pool, table_no=table_no,
+                      sb=0.25, bb=0.5, ante=0.1, bracket_n=9)
+        fs = FrameState(frame_index=frame, width=1436, height=1052)
+        fs.tables.append(TableState(slot=0, bbox=(0, 0, 715, 522), clipped=(),
+                                    title_text="", table=tid, max_seats=9,
+                                    layout="9max"))
+        return fs
+
+    states = [state(i, "Purple") for i in range(8)]
+    states += [state(8, "Punrple"), state(9, "Punple")]
+    fixes = _canonical_pools(states)
+    group = _pool_group(states[0].tables[0].table)
+    assert fixes.get(group + ("Punrple",)) == "Purple"
+    assert fixes.get(group + ("Punple",)) == "Purple"
+    assert group + ("Purple",) not in fixes, "the common reading is not rewritten"
+
+    # A pool nobody has seen before must survive untouched, even alone.
+    novel = [state(i, "Sapphire") for i in range(4)]
+    assert _canonical_pools(novel) == {}
+
+    # Two real pools that happen to share a table number must NOT merge, and
+    # they will not, because their names are nowhere near each other.
+    mixed = [state(i, "Purple") for i in range(6)] + [state(6, "Bronze")]
+    assert _canonical_pools(mixed) == {}
+    print("misread pool names merge; real and novel pool names do not")
