@@ -645,3 +645,82 @@ def test_hero_thresholds_only_loosen_on_a_small_capture():
     assert SMALL_CAPTURE_SCALE < 1.0, "2x footage must take the documented path"
     assert 0.5 < SMALL_CAPTURE_SCALE, "1x footage must take the loosened path"
     print("hero thresholds by scale ok (2x untouched, 1x loosened)")
+
+
+def test_driven_plans_batch_each_stage_across_windows():
+    """ocr.drive merges same-stage crops, hands each plan back only its own.
+
+    The thing worth pinning is the slicing: four windows' crops go into one
+    call, so a plan that got another window's texts -- or its own in the wrong
+    order -- would read a stack as a name and never say so.
+    """
+    import railbird.ocr as ocr_mod
+
+    calls = []
+
+    def fake_batch(images, psm="7"):
+        if images:
+            calls.append((psm, len(images)))
+        return [f"{psm}:{im}" for im in images]
+
+    real = ocr_mod.ocr_batch
+    ocr_mod.ocr_batch = fake_batch
+    try:
+        def plan(tag, n):
+            first = yield [f"{tag}a{i}" for i in range(n)], "7"
+            second = yield [f"{tag}b{i}" for i in range(n)], "8"
+            return first, second
+
+        got = ocr_mod.drive([plan("x", 2), plan("y", 3), plan("z", 0)])
+    finally:
+        ocr_mod.ocr_batch = real
+
+    assert got[0] == (["7:xa0", "7:xa1"], ["8:xb0", "8:xb1"])
+    assert got[1] == (["7:ya0", "7:ya1", "7:ya2"], ["8:yb0", "8:yb1", "8:yb2"])
+    # A plan with nothing to read gets empty lists, not someone else's crops.
+    assert got[2] == ([], [])
+    # Two stages, two psms, three plans: two calls, not six.
+    assert calls == [("7", 5), ("8", 5)], calls
+    print("drive batched 3 plans x 2 stages into 2 calls, slices correct")
+
+
+def test_a_frame_reads_titles_and_seats_in_one_pass_each():
+    """Per-stage calls must not scale with the window count.
+
+    A frame holds four windows. Read window by window that is 4 title calls
+    and 3 seat stages each; driven together it is 1 and 3. Measured over 24
+    real frames the whole frame pass went from 17.2 tesseract calls to 7.9 and
+    1.32x faster, with byte-identical FrameState.
+    """
+    import railbird.frame as frame_mod
+    import railbird.ocr as ocr_mod
+    from railbird.windows import detect_windows
+
+    frame, _ = _synthetic_window(1.0)
+    wins = detect_windows(frame, green_v_min=80)
+    assert wins, "fixture must produce at least one window"
+
+    calls = []
+    real = ocr_mod.ocr_batch
+
+    def counting(images, psm="7"):
+        if images:
+            calls.append(psm)
+        return real(images, psm)
+
+    ocr_mod.ocr_batch = counting
+    title_mod = frame_mod.title_mod
+    title_mod.ocr_batch = counting
+    seats_mod = frame_mod.seats_mod
+    seats_mod.ocr_batch = counting
+    try:
+        frame_mod.read_frame(frame, 0)
+    finally:
+        ocr_mod.ocr_batch = real
+        title_mod.ocr_batch = real
+        seats_mod.ocr_batch = real
+
+    # One per non-empty stage, and a synthetic felt has little to read, so the
+    # ceiling is what matters: never one per window per stage.
+    assert len(calls) <= 4, calls
+    print(f"frame pass made {len(calls)} tesseract calls for {len(wins)} windows")

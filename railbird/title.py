@@ -32,6 +32,7 @@ import cv2
 import numpy as np
 
 from .model import TableId
+from .ocr import ocr_batch
 from .windows import TableWindow, crop_title_strip
 
 UPSCALE = 3
@@ -101,16 +102,35 @@ def preprocess(strip: np.ndarray, scale: float = 1.0) -> np.ndarray:
 
 def ocr(image: np.ndarray) -> str:
     """Run tesseract --psm 7 over a prepared image and return one line."""
-    with tempfile.TemporaryDirectory() as tmp:
-        path = Path(tmp) / "strip.png"
-        cv2.imwrite(str(path), image)
-        proc = subprocess.run(
-            ["tesseract", str(path), "stdout", "--psm", TESSERACT_PSM],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    return " ".join(proc.stdout.split())
+    return ocr_batch([image], TESSERACT_PSM)[0]
+
+
+def read_titles(frame: np.ndarray, wins) -> list[TitleRead]:
+    """Read every window's title bar in ONE tesseract call.
+
+    A frame holds up to four windows and each paid its own spawn, which was 4
+    of the frame's 21 and 16% of its time for work that batches perfectly --
+    see ocr.ocr_batch.
+
+    Caching the text per strip was tried and dropped. Keyed on a digest of the
+    prepared image it is exact and cannot go stale, but it does not hit: the
+    strip is not pixel-stable second to second, so 20 of 80 reads hit on
+    consecutive frames and 3 of 80 on sparsely sampled ones, worth under 1% of
+    frame time once the reads are batched. Not worth the machinery.
+    """
+    prepared: list[np.ndarray | None] = []
+    for win in wins:
+        strip = crop_title_strip(frame, win)
+        prepared.append(None if strip.size == 0
+                        else preprocess(strip, getattr(win, "scale", 1.0)))
+
+    todo = [i for i, p in enumerate(prepared) if p is not None]
+    texts: list[str] = [""] * len(prepared)
+    for i, text in zip(todo, ocr_batch([prepared[i] for i in todo],
+                                       TESSERACT_PSM)):
+        texts[i] = text
+    return [TitleRead(text=t, table_id=parse_title(t) if t else None)
+            for t in texts]
 
 
 def parse_title(text: str) -> TableId | None:

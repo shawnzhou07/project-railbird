@@ -29,7 +29,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from .ocr import _ocr, _prep, ocr_batch
+from .ocr import _ocr, _prep, drive, ocr_batch
 from .windows import TableWindow
 
 # --- Stack text colour, measured (see module docstring) ---------------------
@@ -516,11 +516,18 @@ def strip_name_border(text: str) -> str:
 
 
 def read_seats(frame: np.ndarray, window: TableWindow) -> list[SeatRead]:
-    """Read every occupied seat in one window. Returns only validated seats.
+    """Read every occupied seat in one window. Returns only validated seats."""
+    return drive([plan_seats(frame, window)])[0]
 
-    Done in phases so that each OCR pass is a single tesseract call rather than
-    one per crop: candidate stack lines, then names, then action badges. Same
-    results, ~12x less process overhead -- see ocr_batch.
+
+def plan_seats(frame: np.ndarray, window: TableWindow):
+    """The seat read as an OCR plan -- see ocr.drive. Returns list[SeatRead].
+
+    Three phases, each one OCR round: which cyan lines are really stack lines,
+    then the names above the ones that are, then the action badges. They are
+    rounds rather than one call because each depends on the last. Driven one
+    window at a time this is three tesseract calls; driven across a frame's
+    windows together it is still three.
     """
     if window.bbox is None:
         return []
@@ -542,7 +549,7 @@ def read_seats(frame: np.ndarray, window: TableWindow) -> list[SeatRead]:
         crops.append(_prep(sc))
 
     accepted = []
-    for box, stack_text in zip(boxes, ocr_batch(crops, "7")):
+    for box, stack_text in zip(boxes, (yield crops, "7")):
         if looks_like_stack(stack_text):
             accepted.append((box, stack_text))
 
@@ -577,7 +584,7 @@ def read_seats(frame: np.ndarray, window: TableWindow) -> list[SeatRead]:
         if crop is not None:
             name_crops.append(crop)
 
-    names = ocr_batch(name_crops, "7")
+    names = yield name_crops, "7"
 
     # Phase 3 -- action badges, only for seats where one is actually painted.
     # A seat can contribute several candidate pills; they all go into the one
@@ -589,7 +596,7 @@ def read_seats(frame: np.ndarray, window: TableWindow) -> list[SeatRead]:
         if cands:
             badge_at[i] = range(len(badge_crops), len(badge_crops) + len(cands))
             badge_crops.extend(cands)
-    badges = ocr_batch(badge_crops, "8")
+    badges = yield badge_crops, "8"
 
     seats: list[SeatRead] = []
     for i, (box, stack_text, is_hero, nbox, name_i) in enumerate(pending):

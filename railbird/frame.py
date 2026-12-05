@@ -391,8 +391,14 @@ def _off_ring(anchors: list[tuple[float, float]]) -> bool:
     return False
 
 
-def read_table(frame: np.ndarray, window: windows_mod.TableWindow, slot: int) -> TableState:
-    title = title_mod.read_title(frame, window)
+def read_table(frame: np.ndarray, window: windows_mod.TableWindow, slot: int,
+               title: title_mod.TitleRead | None = None,
+               seat_reads: list[seats_mod.SeatRead] | None = None) -> TableState:
+    """Read one window. `title` and `seat_reads` let read_frame hand in reads
+    it already batched across the frame's windows; omitted, they are read here.
+    """
+    if title is None:
+        title = title_mod.read_title(frame, window)
     state = TableState(
         slot=slot,
         bbox=window.bbox,
@@ -410,7 +416,8 @@ def read_table(frame: np.ndarray, window: windows_mod.TableWindow, slot: int) ->
         state.notes.append("window: no extents recovered; seats and cards not attempted")
         return state
 
-    seat_reads = seats_mod.read_seats(frame, window)
+    if seat_reads is None:
+        seat_reads = seats_mod.read_seats(frame, window)
     anchors = [s.anchor for s in seat_reads]
     state.max_seats, state.layout = seats_mod.classify_layout(anchors)
     layout = seats_mod.KNOWN_LAYOUTS.get(state.max_seats)
@@ -551,6 +558,14 @@ def read_frame(frame: np.ndarray, frame_index: int, *,
     # them, which would make the slot number jump between frames.
     band = max(1, int(0.05 * h))
     found.sort(key=lambda win: (win.lights[0][1] // band, win.lights[0][0]))
-    for slot, win in enumerate(found):
-        state.tables.append(read_table(frame, win, slot))
+    # Titles first, for the whole frame at once: see title.read_titles. Every
+    # window's strip goes through one tesseract call, and an unchanged strip
+    # goes through none.
+    titles = title_mod.read_titles(frame, found)
+    # Seats likewise: the three stages of a seat read are driven across every
+    # window at once, so the frame pays one tesseract call per stage rather
+    # than per stage per window. See ocr.drive.
+    seat_reads = ocr_mod.drive([seats_mod.plan_seats(frame, win) for win in found])
+    for slot, (win, title, reads) in enumerate(zip(found, titles, seat_reads)):
+        state.tables.append(read_table(frame, win, slot, title, reads))
     return state

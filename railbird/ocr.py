@@ -52,6 +52,57 @@ def ocr_batch(images: list[np.ndarray], psm: str = "7") -> list[str]:
     return out
 
 
+def drive(plans: list) -> list:
+    """Run several OCR-staged plans in lockstep: one call per stage per psm.
+
+    A plan is a generator that yields `(crops, psm)` and is sent back the texts
+    for exactly those crops, in order. Several plans -- one per table window --
+    are advanced TOGETHER, so the crops every window needs at the same stage of
+    the read go into the same tesseract call.
+
+    This is what ocr_batch cannot do on its own. Batching already collapsed the
+    crops within one window and one stage, but a frame holds four windows and a
+    seat read has three dependent stages, so a frame still paid 8 of its 21
+    spawns to seats. Driven in lockstep that is 3, with the crops unchanged and
+    the same texts handed back.
+
+    Stages within a plan still cost a round each, and must: a later stage's
+    crops are chosen from the earlier stage's text -- which cyan lines were
+    really stacks decides where to look for names -- so they cannot be known in
+    advance.
+    """
+    live = list(enumerate(plans))
+    out: dict[int, object] = {}
+    sends: dict[int, list[str] | None] = {i: None for i, _ in live}
+    while live:
+        asks: dict[int, tuple[list, str]] = {}
+        still = []
+        for i, plan in live:
+            try:
+                crops, psm = plan.send(sends[i])
+            except StopIteration as stop:
+                out[i] = stop.value
+                continue
+            asks[i] = (list(crops), psm)
+            still.append((i, plan))
+        live = still
+        by_psm: dict[str, list[int]] = {}
+        for i in asks:
+            by_psm.setdefault(asks[i][1], []).append(i)
+        for psm, ids in by_psm.items():
+            batch: list[np.ndarray] = []
+            spans = {}
+            for i in ids:
+                crops = asks[i][0]
+                spans[i] = (len(batch), len(batch) + len(crops))
+                batch.extend(crops)
+            texts = ocr_batch(batch, psm)
+            for i in ids:
+                lo, hi = spans[i]
+                sends[i] = texts[lo:hi]
+    return [out[i] for i in sorted(out)]
+
+
 def _prep(crop: np.ndarray, up: int = 4) -> np.ndarray:
     gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY) if crop.ndim == 3 else crop
     big = cv2.resize(gray, None, fx=up, fy=up, interpolation=cv2.INTER_CUBIC)
