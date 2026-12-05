@@ -30,6 +30,16 @@ CREATE TABLE IF NOT EXISTS videos (
     -- Part of the parse's identity: a frame index counts sampled frames, so
     -- two parses at different rates are not comparable. Re-ingest repeats it.
     sample_fps      REAL,
+    -- When the CURRENT run started, as distinct from created_at, which is
+    -- when the file was first registered. Re-ingest resets this; without it
+    -- the elapsed clock counts from the original upload and the ETA
+    -- extrapolates from an elapsed time that never happened.
+    run_started_at  TEXT,
+    -- Which stage the worker is in. Frame reading is only part of a parse:
+    -- tracking, identity, the evidence pass and the corpus reload all follow
+    -- it, and the evidence pass re-reads the whole video. Without a phase the
+    -- UI cannot tell those from a hang, and reported them as stalls.
+    phase           TEXT,
     created_at      TEXT NOT NULL DEFAULT (datetime('now'))
 );
 

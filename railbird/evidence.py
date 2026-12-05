@@ -95,8 +95,15 @@ def _seat_wants(seat):
 
 def capture(video_path, wants: list[Want], out_dir: str | Path, *,
             fps: float = 1.0, start: float = 0.0,
-            info: VideoInfo | None = None) -> list[Evidence]:
-    """Re-read the planned frames and write one PNG per wanted region."""
+            info: VideoInfo | None = None,
+            on_progress=None) -> list[Evidence]:
+    """Re-read the planned frames and write one PNG per wanted region.
+
+    `on_progress(done, total)` is called as frames are consumed. This pass
+    re-decodes the video, so on a long recording it runs for minutes with
+    nothing else to show for it; unreported, it looks exactly like a hang and
+    the web app labelled it one.
+    """
     if not wants:
         return []
     out_dir = Path(out_dir)
@@ -111,10 +118,13 @@ def capture(video_path, wants: list[Want], out_dir: str | Path, *,
     # than a seek per crop: seeking repeatedly into a long recording costs more
     # than reading through it once.
     span = (max(wanted) + 1) / fps
+    total = len(by_index)
     for index, _t_ms, frame in iter_frames(video_path, fps=fps, start=start,
                                            duration=span, info=info):
         if index not in by_index:
             continue
+        if on_progress is not None:
+            on_progress(total - len(by_index) + 1, total)
         for w in by_index[index]:
             crop = _crop(frame, w.box)
             if crop is None:
@@ -158,8 +168,9 @@ def attach(hands: list[Hand], wants: list[Want],
 
 def collect(video_path, hands: list[Hand], states: list[FrameState],
             out_dir: str | Path, *, fps: float = 1.0, start: float = 0.0,
-            info: VideoInfo | None = None) -> int:
+            info: VideoInfo | None = None, on_progress=None) -> int:
     """plan -> capture -> attach. Returns the number of crops kept."""
     wants = plan(hands, states)
-    made = capture(video_path, wants, out_dir, fps=fps, start=start, info=info)
+    made = capture(video_path, wants, out_dir, fps=fps, start=start, info=info,
+                   on_progress=on_progress)
     return attach(hands, wants, made)

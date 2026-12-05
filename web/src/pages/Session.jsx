@@ -47,6 +47,7 @@ export default function Session() {
             <span className="dim mono">
               {elapsed(s.elapsed_s)}
               {s.eta_s != null && !s.stalled && <> · ~{elapsed(s.eta_s)} left</>}
+              {s.phase && !s.stalled && <> · {s.phase}</>}
               {s.stalled && <> · no progress for {elapsed(s.since_beat_s)}</>}
             </span>
           )}

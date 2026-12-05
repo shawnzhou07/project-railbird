@@ -134,8 +134,16 @@ export default function Sessions() {
                                 {s.eta_s != null && !s.stalled
                                   && <> · ~{elapsed(s.eta_s)} left</>}
                               </div>
+                              {/* The bar only covers frame reading. Naming the
+                                  stage is what separates a long tail phase --
+                                  the evidence pass re-decodes the whole video
+                                  -- from a job that has actually died. */}
+                              {s.phase && !s.stalled && (
+                                <div className="sub-line dim">{s.phase}</div>
+                              )}
                               {s.stalled && (
                                 <div className="sub-line warn-t">
+                                  {s.phase ? <>stuck in {s.phase} · </> : null}
                                   no progress for {elapsed(s.since_beat_s)}
                                 </div>
                               )}

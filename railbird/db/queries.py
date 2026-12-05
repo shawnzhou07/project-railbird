@@ -384,6 +384,11 @@ def _ingest_state(r: dict) -> None:
         return
     beat = r.get("since_beat_s")
     r["stalled"] = beat is not None and beat > STALL_AFTER_S
+    # Frame reading is one stage of five, and it is the only one `progress`
+    # covers. The rest -- tracking, identity, the evidence pass that re-decodes
+    # the whole video, the corpus reload -- leave the bar at 100%, so the phase
+    # is the only thing that distinguishes working from hung.
+    r["phase"] = r.get("phase") or None
     done, elapsed = r.get("progress") or 0.0, r.get("elapsed_s") or 0
     # Below a few percent the extrapolation is dominated by startup and would
     # show a wild number that the next poll contradicts. A stalled job gets no
@@ -428,7 +433,13 @@ def sessions(conn: sqlite3.Connection) -> list[dict]:
                -- Both clocks are SQLite's own UTC, so these are computed here
                -- rather than in the browser: created_at carries no zone and
                -- subtracting it from a local Date is off by the offset.
-               CAST(strftime('%s','now') - strftime('%s', v.created_at)
+               -- Measured from the CURRENT run, not from when the file was
+               -- first registered. Re-ingest resets run_started_at; using
+               -- created_at counted from the original upload, so a re-ingest
+               -- of an hours-old recording opened at "1h 10m elapsed" and
+               -- extrapolated an ETA from time that was never spent parsing.
+               CAST(strftime('%s','now')
+                    - strftime('%s', COALESCE(v.run_started_at, v.created_at))
                     AS INTEGER) AS elapsed_s,
                CASE WHEN v.heartbeat_at IS NULL THEN NULL ELSE
                     CAST(strftime('%s','now') - strftime('%s', v.heartbeat_at)

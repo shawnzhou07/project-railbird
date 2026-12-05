@@ -504,3 +504,120 @@ def test_a_parse_that_never_saw_a_table_is_a_failure_not_an_empty_success():
                               frames_read=1689, frames_with_tables=1200)
     assert not ok.saw_no_tables
     print("tableless parse          ok (fails loudly, readable reason)")
+
+
+def test_a_long_tail_phase_is_named_and_not_called_a_stall():
+    """Frame reading is one stage of five; the rest must still report life.
+
+    What shipped: the bar reached 100%, then the evidence pass re-decoded the
+    whole video for minutes with no heartbeat, and the UI called a working job
+    `stalled`. The elapsed clock was wrong too -- it ran from created_at, so a
+    re-ingest of an hours-old upload opened at "1h 10m elapsed" and
+    extrapolated an ETA from time never spent parsing.
+    """
+    import time
+
+    from railbird import pipeline
+    from railbird.db import queries
+    from server import jobs
+
+    sha = "phases0000000001" + "0" * 48
+    vid = sha[:16]
+    conn = connect(appmod.paths.db)
+    conn.execute(
+        """INSERT OR REPLACE INTO videos
+           (video_id, path, sha256, width, height, fps, duration_s,
+            status, progress, created_at)
+           VALUES (?,?,?,?,?,?,?,'pending',0.0,datetime('now','-3 hours'))""",
+        (vid, "/tmp/p.mov", sha, 2346, 1736, 57.6, 60.0))
+    conn.commit()
+    conn.close()
+
+    info = __import__("railbird.video", fromlist=["x"]).VideoInfo(
+        path="/tmp/p.mov", sha256=sha, width=2346, height=1736,
+        fps=57.6, duration=60.0)
+    seen, snap = [], {}
+
+    def fake_parse(*a, on_phase=None, **kw):
+        for name in ("reading frames", "tracking hands",
+                     "saving evidence crops (3/9)"):
+            on_phase(name)
+            seen.append(name)
+            time.sleep(0.01)
+        # Mid-parse the row must name the phase and look alive, not stalled.
+        c = connect(appmod.paths.db)
+        snap.update(dict(c.execute(
+            "SELECT phase, run_started_at, created_at FROM videos"
+            " WHERE video_id=?", (vid,)).fetchone()))
+        row = [r for r in queries.sessions(c) if r["video_id"] == vid][0]
+        snap["elapsed_s"], snap["stalled"] = row["elapsed_s"], row["stalled"]
+        c.close()
+        return pipeline.ParseResult(video=info, sessions=[], hands=[],
+                                    frames_read=60, frames_with_tables=60)
+
+    real = jobs.parse
+    jobs.parse = fake_parse
+    try:
+        jobs.run(appmod.paths, vid, Path("/tmp/p.mov"))
+    finally:
+        jobs.parse = real
+
+    conn = connect(appmod.paths.db)
+    final = dict(conn.execute(
+        "SELECT status, phase FROM videos WHERE video_id=?", (vid,)).fetchone())
+    conn.execute("DELETE FROM videos WHERE video_id=?", (vid,))
+    conn.commit()
+    conn.close()
+
+    assert seen, "parse was never handed an on_phase callback"
+    # The phase reached the row, and the row did not read as dead.
+    assert snap["phase"] == "saving evidence crops (3/9)", snap
+    assert snap["stalled"] is False, snap
+    # Elapsed is measured from THIS run, not from the three-hour-old upload.
+    assert snap["run_started_at"] is not None
+    assert snap["elapsed_s"] < 60, \
+        f"elapsed {snap['elapsed_s']}s counts from created_at, not the run"
+    # A finished job carries no phase.
+    assert final["status"] == "done" and final["phase"] is None, final
+    print("ingest phase reporting  ok (named, alive, run-relative clock)")
+
+
+def test_ingests_run_one_at_a_time():
+    """Two parses at once oversubscribe the box and fight over one SQLite file.
+
+    Measured at load average 26 with two running, both re-decoding their video
+    for the evidence pass. The work is already parallel inside a single parse,
+    so serialising costs no throughput.
+    """
+    import threading
+    import time
+
+    from server import jobs
+
+    order, running = [], []
+    gate = threading.Event()
+
+    def fake_run(paths, video_id, video_path, **kw):
+        running.append(video_id)
+        order.append(("enter", video_id))
+        assert len(running) == 1, f"two parses ran at once: {running}"
+        gate.wait(2.0)
+        running.remove(video_id)
+        order.append(("exit", video_id))
+
+    real = jobs.run
+    jobs.run = fake_run
+    try:
+        a = jobs.start(appmod.paths, "aaaa", Path("/tmp/a.mov"))
+        b = jobs.start(appmod.paths, "bbbb", Path("/tmp/b.mov"))
+        time.sleep(0.25)
+        assert len(running) == 1, f"both started: {running}"
+        gate.set()
+        a.join(3.0)
+        b.join(3.0)
+    finally:
+        jobs.run = real
+    assert len(order) == 4, order
+    # Whichever went first, it finished before the other began.
+    assert order[1][0] == "exit" and order[1][1] == order[0][1], order
+    print("ingest serialisation     ok (second waits for the first)")

@@ -93,10 +93,31 @@ def run(paths: Paths, video_id: str, video_path: Path, *, fps: float = 1.0,
                      " WHERE video_id = ?", (p.fraction or 0.0, video_id))
         conn.commit()
 
+    beat = [0.0]
+
+    def on_phase(name: str) -> None:
+        """Record the stage and keep the liveness clock ticking.
+
+        The evidence pass calls this per frame, so it is rate-limited the same
+        way progress is -- but the FIRST call for a new phase always lands, or
+        a phase that finishes inside the window would never be seen.
+        """
+        import time
+        now = time.monotonic()
+        if name == on_phase.last and now - beat[0] < PROGRESS_EVERY:
+            return
+        on_phase.last, beat[0] = name, now
+        conn.execute("UPDATE videos SET phase = ?, heartbeat_at = datetime('now')"
+                     " WHERE video_id = ?", (name, video_id))
+        conn.commit()
+
+    on_phase.last = None
+
     try:
         conn.execute(
             "UPDATE videos SET status='running', progress=0.0, error=NULL,"
-            " heartbeat_at=datetime('now'), sample_fps=?, parser_version=?"
+            " heartbeat_at=datetime('now'), run_started_at=datetime('now'),"
+            " phase='starting', sample_fps=?, parser_version=?"
             " WHERE video_id=?",
             (fps, PARSER_VERSION, video_id))
         conn.commit()
@@ -108,6 +129,7 @@ def run(paths: Paths, video_id: str, video_path: Path, *, fps: float = 1.0,
         # videos whose flagged fields could never be reviewed at all.
         result = parse(video_path, out=out, fps=fps, workers=workers,
                        link_players=link_players, on_progress=on_progress,
+                       on_phase=on_phase,
                        evidence_dir=paths.out / "evidence")
         # Reload the WHOLE corpus, not just the video that was parsed. An
         # opponent is only linked across recordings by a resolution that can
@@ -115,11 +137,10 @@ def run(paths: Paths, video_id: str, video_path: Path, *, fps: float = 1.0,
         # videos already loaded -- their seats have to be rewritten too. The
         # hand tables are cleared and replayed from the artifacts; the videos
         # rows are left alone because they hold what no artifact carries.
-        conn.execute("UPDATE videos SET heartbeat_at = datetime('now')"
-                     " WHERE video_id = ?", (video_id,))
-        conn.commit()
+        on_phase("reloading the corpus")
         if link_players:
             hands, players = relink(paths.out)
+            on_phase("writing hands to the database")
             rebuild(conn, HAND_TABLES)
             load_hands(conn, hands)
             load_players(conn, players)
@@ -141,7 +162,8 @@ def run(paths: Paths, video_id: str, video_path: Path, *, fps: float = 1.0,
                 f"differently, or a capture scale or colour profile outside "
                 f"the range the detector handles.")
         conn.execute(
-            "UPDATE videos SET status='done', progress=1.0 WHERE video_id=?",
+            "UPDATE videos SET status='done', progress=1.0, phase=NULL,"
+            " heartbeat_at=datetime('now') WHERE video_id=?",
             (video_id,))
         conn.commit()
     except NoTablesFound as exc:
@@ -185,8 +207,29 @@ def abandon_orphans(paths: Paths) -> int:
         conn.close()
 
 
+# One parse at a time. Two concurrent ingests each open their own process
+# pool, so on an 8-core box they oversubscribe it -- measured at load average
+# 26 -- and then both re-decode their video for the evidence pass and both
+# rebuild the whole corpus against the same SQLite file. Sequential is not a
+# throughput sacrifice here: the work is CPU-bound and already parallel inside
+# one parse, so two at once finish later than two in a row.
+_INGEST_LOCK = threading.Lock()
+
+
+def _run_serialised(paths: Paths, video_id: str, video_path: Path, **kw) -> None:
+    with _INGEST_LOCK:
+        run(paths, video_id, video_path, **kw)
+
+
 def start(paths: Paths, video_id: str, video_path: Path, **kw) -> threading.Thread:
-    t = threading.Thread(target=run, args=(paths, video_id, video_path),
+    """Queue a parse. It waits for any parse already running.
+
+    The row stays 'pending' until it gets the lock, which is what the UI shows
+    while it waits -- a queued job must not look like a running one, or its
+    elapsed clock counts time it has not had.
+    """
+    t = threading.Thread(target=_run_serialised,
+                         args=(paths, video_id, video_path),
                          kwargs=kw, daemon=True,
                          name=f"ingest-{video_id[:8]}")
     t.start()

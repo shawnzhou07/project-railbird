@@ -149,30 +149,46 @@ def parse(path: str | Path, *, out: str | Path | None = None, fps: float = 1.0,
           on_progress: Progress | None = None,
           workers: int | None = None,
           link_players: bool = True,
-          evidence_dir: str | Path | None = None) -> ParseResult:
+          evidence_dir: str | Path | None = None,
+          on_phase=None) -> ParseResult:
     """Parse a video into hand records, optionally writing the JSONL artifact.
 
     `link_players=False` disables opponent identity resolution entirely; the
     parse is otherwise identical and every seat keeps player_id = None.
+
+    `on_phase(name)` names the stage about to run. Reading frames is only the
+    first of five, and it is the only one `on_progress` covers -- the evidence
+    pass alone re-decodes the whole video. A caller that reports progress but
+    not phase shows a bar at 100% and then nothing for minutes.
     """
+    def phase(name: str) -> None:
+        if on_phase is not None:
+            on_phase(name)
+
     info = probe(path)
+    phase("reading frames")
     states = list(read_states(path, fps=fps, start=start, duration=duration,
                               info=info, on_progress=on_progress,
                               workers=workers))
+    phase("tracking hands")
     sessions, hands = track(states, info.video_id, fps=fps)
     for h in hands:
         h.parser_version = PARSER_VERSION
     # Identity resolution runs BEFORE the artifact is written, so player_id is
     # part of the canonical record and the database stays derivable from it.
+    phase("resolving identity")
     players = link(hands) if link_players else []
 
     # Second pass, before the artifact is written so the crops are referenced
     # from it. Only the regions worth keeping are re-read.
     kept = 0
     if evidence_dir is not None:
-        kept = collect_evidence(path, hands, states, evidence_dir,
-                                fps=fps, start=start, info=info)
+        phase("saving evidence crops")
+        kept = collect_evidence(
+            path, hands, states, evidence_dir, fps=fps, start=start, info=info,
+            on_progress=lambda d, t: phase(f"saving evidence crops ({d}/{t})"))
     if out is not None:
+        phase("writing artifact")
         write_hands(out, hands)
     return ParseResult(video=info, sessions=sessions, hands=hands,
                        frames_read=len(states), players=players,

@@ -34,7 +34,30 @@ def connect(db_path: str | Path) -> sqlite3.Connection:
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA.read_text())
+    _ensure_video_columns(conn)
     return conn
+
+
+# Ingest bookkeeping that no artifact carries: which file was parsed, how far
+# it got, what went wrong. Every other table is rebuilt from JSONL whenever the
+# schema moves -- CLAUDE.md is explicit that a migration to preserve parsed
+# data is a mistake -- but `videos` cannot be, so a column added here has to
+# reach databases that already exist. This is schema convergence, not a data
+# migration: it adds empty columns and never rewrites a row.
+_VIDEO_COLUMNS = {
+    "heartbeat_at": "TEXT",
+    "sample_fps": "REAL",
+    "run_started_at": "TEXT",
+    "phase": "TEXT",
+}
+
+
+def _ensure_video_columns(conn: sqlite3.Connection) -> None:
+    have = {r["name"] for r in conn.execute("PRAGMA table_info(videos)")}
+    for name, decl in _VIDEO_COLUMNS.items():
+        if name not in have:
+            conn.execute(f"ALTER TABLE videos ADD COLUMN {name} {decl}")
+    conn.commit()
 
 
 def rebuild(conn: sqlite3.Connection, tables=None) -> None:
