@@ -1,7 +1,22 @@
-"""Add hero-scale corner rank templates to railbird/data/corner_templates.npz.
+"""Add off-scale corner rank templates to railbird/data/corner_templates.npz.
 
-Why this exists
----------------
+Corner ranks are matched against templates resized to one canonical box, so in
+principle scale does not matter. In practice it does, twice over, and for the
+same reason both times: resizing changes a glyph's size but not its stroke
+WEIGHT, so a template harvested at one size systematically mis-fits a glyph
+drawn at another. The offset is fixed rather than random, which is what makes
+it worth a second template instead of a looser threshold.
+
+Two modes, one per off-scale:
+
+    (default)  '#h' -- the hero's own hole cards, which GG draws LARGER than
+               the community cards. Harvested from any recording.
+    --small    '#s' -- a 1x (non-Retina) capture, where every card is drawn
+               about half as tall as on the 2x footage the board templates
+               came from. Harvested from a 1x recording.
+
+Why the hero scale exists
+-------------------------
 GG draws the hero's own hole cards LARGER than the community cards. Measured
 over 1537 corner glyphs in a real recording:
 
@@ -21,7 +36,22 @@ same npz under a '<rank>#h' key.
 
 'Q' is deliberately EXCLUDED -- see SKIP below.
 
-Usage:  python scripts/harvest_corner_hero.py videos/clip.mov
+Why the small-capture scale exists
+----------------------------------
+A 1440x1050 capture draws a corner rank at a median 14px against 24px on 2x
+footage, and the board templates are built from the latter. Measured on 1214
+corners from a 1x recording held out of the harvest entirely:
+
+    rejected (best distance > MATCH_ACCEPT)   32%  ->  27%
+    median best distance                     0.186 -> 0.166
+
+and, end to end on those same held-out frames, the hero's two hole cards both
+read 61% -> 66% of the time, with half-read hands down from 25 to 15. The 2x
+path is untouched: 307 corners, median 0.057, 7% rejected, identical either
+way -- a 2x glyph never fits a small-capture template better than its own.
+
+Usage:  python scripts/harvest_corner_scales.py videos/clip.mov
+        python scripts/harvest_corner_scales.py videos/1x-clip.mov --small
 """
 
 import sys
@@ -47,10 +77,16 @@ MIN_SAMPLES = 8
 # measured, it turned 10 of 12 tens into queens. cards.py identifies a ten BY
 # its lone '0', so that trade is strictly bad. Hero queens keep falling back to
 # the board template, which reads them less often; that is the honest cost.
+# Skipped at BOTH off-scales. The reason above is about hero scale, but the
+# small-capture harvest skipped it too and that is the set the numbers in the
+# docstring were measured on, so it stays skipped until someone measures
+# otherwise.
 SKIP = {"Q"}
 
 
-def main(path: str) -> None:
+def main(path: str, small: bool = False) -> None:
+    """Harvest one off-scale template per rank. `small` selects 1x, else hero."""
+    suffix = "#s" if small else "#h"
     info = probe(path)
     board = {k: v for k, v in C.templates(True).items() if "#" not in k}
     pool: dict[str, list] = defaultdict(list)
@@ -62,7 +98,9 @@ def main(path: str) -> None:
             x, y, ww, wh = w.bbox
             win = img[y:y + wh, x:x + ww]
             for (bx, by, bw, bh, g) in C._corner_boxes(win):
-                if by / wh <= HERO_MIN_Y:
+                # The hero scale is a position in the window; the small scale
+                # is a property of the whole capture, so it takes every corner.
+                if not small and by / wh <= HERO_MIN_Y:
                     continue
                 gg = (cv2.resize(g, (C.CORNER_W, C.CORNER_H),
                                  interpolation=cv2.INTER_AREA) > 127).astype(np.float32)
@@ -82,12 +120,14 @@ def main(path: str) -> None:
         print(f"  {rank}: n={n:4}  to board tmpl={to_board:.3f}  to hero consensus={spread:.3f}"
               f"   {'kept' if keep else 'skipped'}")
         if keep:
-            out[f"{rank}#h"] = consensus
+            out[f"{rank}{suffix}"] = consensus
 
     np.savez(C.CORNER_TEMPLATE_PATH, **out)
     print(f"\nwrote {C.CORNER_TEMPLATE_PATH} with {len(out)} templates "
-          f"({sum('#h' in k for k in out)} hero-scale)")
+          f"({sum('#h' in k for k in out)} hero-scale, "
+          f"{sum('#s' in k for k in out)} small-capture)")
 
 
 if __name__ == "__main__":
-    main(sys.argv[1] if len(sys.argv) > 1 else "videos/clip.mov")
+    args = [a for a in sys.argv[1:] if a != "--small"]
+    main(args[0] if args else "videos/clip.mov", small="--small" in sys.argv)

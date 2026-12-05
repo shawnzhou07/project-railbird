@@ -28,8 +28,18 @@ stroke on a bigger glyph. A template harvested from board cards therefore
 under-fits a hero corner by a fixed offset rather than at random: every hero
 'K' scored 0.222, just the wrong side of MATCH_ACCEPT, so the rank was rejected
 outright. Corner templates are consequently stored per scale, the hero one
-under a '<rank>#h' key, and both are scored. See scripts/harvest_corner_hero.py
-for how they are built and why 'Q' has no hero-scale template.
+under a '<rank>#h' key, and both are scored.
+
+A 1x (non-Retina) capture is the same problem at the other end: every card is
+drawn about half as tall as on the 2x footage the board templates came from,
+and the same fixed mis-fit follows. Those templates take a '<rank>#s' key.
+Measured on 1214 corners from a 1x recording held out of the harvest: 32% of
+ranks rejected -> 27%, and the hero's two hole cards both read 61% -> 66%,
+half-read hands 25 -> 15. 2x is untouched -- a 2x glyph never fits a
+small-capture template better than its own.
+
+See scripts/harvest_corner_scales.py for how both sets are built and why 'Q'
+has no off-scale template.
 """
 
 from __future__ import annotations
