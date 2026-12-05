@@ -72,8 +72,7 @@ export default function Opponent() {
           <p className="dim">No clean hands with this player dealt in.</p>
         ) : (
           <table className="grid"><thead><tr>
-            <th>stat</th><th className="num">value</th>
-            <th className="num">95% range</th><th className="num">n</th>
+            <th>stat</th><th className="num">value</th><th className="num">n</th>
           </tr></thead><tbody>
             {stats.rates.map((r) => (
               <tr key={r.key}>
@@ -84,23 +83,15 @@ export default function Opponent() {
                     {r.value == null ? '—' : `${r.value}%`}</span>
                   {!r.readable && <div className="sub-line dim">too few hands</div>}
                 </td>
-                {/* The interval is the honest headline. Over tens of hands a
-                    point estimate alone implies precision that is not there:
-                    16% over 50 hands is anywhere from 8% to 29%. */}
-                <td className="num mono dim">
-                  {r.lo == null ? '—' : `${r.lo} – ${r.hi}`}
-                </td>
+                {/* Value and n, nothing between them. The confidence interval
+                    that used to sit here was removed deliberately: judging a
+                    number against its sample size is the player's call, not
+                    the page's. n is right there to judge it with. */}
                 <td className="num dim">{r.k} / {r.n}</td>
               </tr>
             ))}
           </tbody></table>
         )}
-
-        <p className="note"><strong>Read the range, not the number.</strong> These
-        are proportions over tens of hands, so the 95% interval is wide — and it
-        is the interval, not the point estimate, that says what is known. A rate
-        over fewer than {stats.min_hands} hands is marked rather than hidden,
-        because the hands are real even when the rate is not yet informative.</p>
 
         <p className="note"><strong>VPIP and PFR are understated.</strong> {stats.caveat}</p>
 

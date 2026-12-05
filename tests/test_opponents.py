@@ -257,26 +257,13 @@ if __name__ == "__main__":
 
 
 def test_player_stats_carry_an_interval_and_their_denominator(tmp_path):
-    """A bare percentage over tens of hands is precision that is not there.
+    """A rate is the value and the counts behind it -- no interval.
 
-    VPIP at 16% over 50 hands is anywhere from 8% to 29%, so the interval is
-    the honest headline and is computed with Wilson rather than the normal
-    approximation -- at these n the textbook interval runs outside 0..100.
+    The 95% Wilson interval this page used to lead with was removed at the
+    user's direction: judging a number against its sample size is the player's
+    call, and k/n is what that needs. The page must not quietly grow one back.
     """
-    from railbird.db.queries import (MIN_HANDS_FOR_A_RATE, _wilson,
-                                     player_stats)
-
-    # Wilson stays inside the unit interval where the normal approximation
-    # does not: 1 of 10 is 10% +/- 18.6 by the textbook formula.
-    lo, hi = _wilson(1, 10)[1:]
-    assert lo >= 0 and hi <= 100 and lo < 10 < hi
-    assert _wilson(0, 0) is None
-    # A certain-looking extreme still gets a width.
-    assert _wilson(0, 20)[1] == 0 and _wilson(0, 20)[2] > 0
-    assert _wilson(20, 20)[2] == 100 and _wilson(20, 20)[1] < 100
-    # More evidence must narrow the interval.
-    assert (_wilson(50, 200)[2] - _wilson(50, 200)[1]) \
-        < (_wilson(5, 20)[2] - _wilson(5, 20)[1])
+    from railbird.db.queries import MIN_HANDS_FOR_A_RATE, player_stats
 
     conn, _ = _db(tmp_path)
     pid, hid, seat = conn.execute(
@@ -299,8 +286,10 @@ def test_player_stats_carry_an_interval_and_their_denominator(tmp_path):
     for r in st["rates"]:
         assert r["k"] <= r["n"], f"{r['key']} numerator exceeds denominator"
         assert r["readable"] is (r["n"] >= MIN_HANDS_FOR_A_RATE)
+        assert "lo" not in r and "hi" not in r, \
+            "the confidence interval was removed on purpose"
         if r["n"]:
-            assert r["lo"] <= r["value"] <= r["hi"]
+            assert r["value"] == round(100 * r["k"] / r["n"], 1)
 
     # PFR is a subset of VPIP: raising is one way of putting money in.
     rates = {r["key"]: r for r in st["rates"]}
@@ -312,4 +301,4 @@ def test_player_stats_carry_an_interval_and_their_denominator(tmp_path):
     assert "flagged" in st["excluded"] and "not_dealt" in st["excluded"]
     assert "understated" in st["caveat"]
     conn.close()
-    print("opponent stats           ok (wilson interval, denominators)")
+    print("opponent stats           ok (value, counts, denominators)")

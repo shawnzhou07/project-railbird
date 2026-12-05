@@ -176,31 +176,19 @@ VOLUNTARY = ("call", "bet", "raise", "allin")
 AGGRESSIVE = ("bet", "raise", "allin")
 
 
-def _wilson(k: int, n: int) -> tuple[float, float, float] | None:
-    """Point estimate and 95% Wilson interval, as percentages.
-
-    Wilson rather than the normal approximation because n here is tens, not
-    thousands: at n=15 the textbook interval runs past 0 and 100 and implies
-    a precision that is not there.
-    """
-    if not n:
-        return None
-    z = 1.959963985
-    p = k / n
-    d = 1 + z * z / n
-    centre = (p + z * z / (2 * n)) / d
-    half = z * ((p * (1 - p) / n + z * z / (4 * n * n)) ** 0.5) / d
-    return (100 * p, 100 * max(0.0, centre - half), 100 * min(1.0, centre + half))
-
-
 def _rate(k: int, n: int, name: str, label: str, note: str) -> dict:
-    ci = _wilson(k, n)
+    """A rate as the value and the counts it came from, and nothing else.
+
+    This used to carry a 95% Wilson interval, and the page led with it. It was
+    removed at the user's direction: weighing a number against the sample size
+    beside it is the player's judgement to make, and k/n is what that
+    judgement needs. `readable` stays because it is about the denominator, not
+    the estimate.
+    """
     return {
         "key": name, "label": label, "note": note,
         "n": n, "k": k,
-        "value": None if ci is None else round(ci[0], 1),
-        "lo": None if ci is None else round(ci[1], 1),
-        "hi": None if ci is None else round(ci[2], 1),
+        "value": None if not n else round(100 * k / n, 1),
         # Readable is about the denominator, not the value: a rate over 8
         # hands is not wrong, it just says nothing.
         "readable": n >= MIN_HANDS_FOR_A_RATE,
