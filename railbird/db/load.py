@@ -98,17 +98,19 @@ def load_video(conn: sqlite3.Connection, info, *, status: str,
     """
     conn.execute(
         """INSERT INTO videos (video_id, path, sha256, width, height, fps,
-                               duration_s, status, progress, error,
-                               parser_version)
-           VALUES (?,?,?,?,?,?,?,?,?,NULL,?)
+                               duration_s, started_at, status, progress,
+                               error, parser_version)
+           VALUES (?,?,?,?,?,?,?,?,?,?,NULL,?)
            ON CONFLICT(video_id) DO UPDATE SET
                path = excluded.path, sha256 = excluded.sha256,
                width = excluded.width, height = excluded.height,
                fps = excluded.fps, duration_s = excluded.duration_s,
+               started_at = excluded.started_at,
                status = excluded.status, progress = excluded.progress,
                error = NULL, parser_version = excluded.parser_version""",
         (info.video_id, path or info.path, info.sha256, info.width,
-         info.height, info.fps, info.duration, status, progress,
+         info.height, info.fps, info.duration,
+         getattr(info, "started_at", None), status, progress,
          parser_version),
     )
     conn.commit()

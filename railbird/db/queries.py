@@ -194,3 +194,72 @@ def player_hands(conn: sqlite3.Connection, player_id: str,
          WHERE hp.player_id = ?
       ORDER BY v.created_at DESC, h.t_start_ms DESC
          LIMIT ?""", (player_id, limit)))
+
+
+# ---------------------------------------------------------------------
+# Sessions. NOT the registry seam -- these work with identity switched off.
+# ---------------------------------------------------------------------
+
+def sessions(conn: sqlite3.Connection) -> list[dict]:
+    """One row per recording, described as a SESSION rather than as a file.
+
+    A filename says nothing a player cares about. What identifies a session is
+    when it was played, at what stakes, across how many tables, for how long --
+    so that is what is selected, and the name is kept only as a fallback for a
+    file whose container carried no start time.
+
+    Stakes are aggregated from the table sessions rather than stored: a
+    recording is normally all one stake, but nothing stops it being mixed, and
+    a row that silently showed one of two would be a lie. `stakes` is the
+    distinct set, so the view can say "two stakes" when that is the truth.
+    """
+    rows = _rows(conn.execute(f"""
+        SELECT v.*,
+               (SELECT COUNT(*) FROM hands h WHERE h.video_id = v.video_id)
+                   AS hands,
+               (SELECT COUNT(*) FROM hands h WHERE h.video_id = v.video_id
+                  AND h.validity = 'ok') AS hands_ok,
+               (SELECT COUNT(DISTINCT ts.table_session_id)
+                  FROM table_sessions ts WHERE ts.video_id = v.video_id)
+                   AS table_sessions,
+               -- Tables PLAYED, not table sessions: leaving a table and
+               -- rejoining it is two sessions at one table, and "4 tables" is
+               -- what a person means.
+               (SELECT COUNT(DISTINCT ts.pool || '/' || ts.table_no)
+                  FROM table_sessions ts WHERE ts.video_id = v.video_id)
+                   AS tables,
+               (SELECT COUNT(DISTINCT hp.player_id)
+                  FROM hand_players hp JOIN hands h ON h.hand_id = hp.hand_id
+                 WHERE h.video_id = v.video_id AND hp.player_id IS NOT NULL
+                   AND hp.is_hero = 0) AS opponents
+          FROM videos v
+      ORDER BY COALESCE(v.started_at, v.created_at) DESC, v.rowid DESC"""))
+    for r in rows:
+        total = r["hands"] or 0
+        r["flagged"] = total - (r["hands_ok"] or 0)
+        r["flagged_pct"] = (100.0 * r["flagged"] / total) if total else None
+        r["stakes"] = _rows(conn.execute(
+            """SELECT DISTINCT sb, bb, ante FROM table_sessions
+                WHERE video_id = ? AND bb IS NOT NULL
+             ORDER BY bb, sb""", (r["video_id"],)))
+    return rows
+
+
+def session(conn: sqlite3.Connection, video_id: str) -> dict | None:
+    rows = [r for r in sessions(conn) if r["video_id"] == video_id]
+    return rows[0] if rows else None
+
+
+def session_tables(conn: sqlite3.Connection, video_id: str) -> list[dict]:
+    """The tables played in one session, in the order they were first seen."""
+    return _rows(conn.execute(f"""
+        SELECT ts.*,
+               COUNT(h.hand_id)                                AS hands,
+               SUM(CASE WHEN {OK} THEN 1 ELSE 0 END)           AS hands_ok,
+               MIN(h.t_start_ms)                               AS t_from,
+               MAX(h.t_end_ms)                                 AS t_to
+          FROM table_sessions ts
+          LEFT JOIN hands h USING (table_session_id)
+         WHERE ts.video_id = ?
+      GROUP BY ts.table_session_id
+      ORDER BY ts.frame_start""", (video_id,)))

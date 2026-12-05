@@ -292,7 +292,10 @@ duration on the `videos` row so the parse is attributable to something.
 
 ### Schema sketch (layer 2)
     videos              ingest job: path, hash, fps, duration, status,
-                        progress, error summary, parser version
+                        progress, error summary, parser version, and
+                        started_at -- when the RECORDING was made, from the
+                        container's creation_time. A session is named by
+                        that, never by its filename.
     table_sessions      a table observed over a contiguous span
     hands               hand_id PK (deterministic), table_session,
                         frame_start/end AND t_start_ms/t_end_ms, board,
@@ -345,9 +348,25 @@ Three decisions in that sketch worth stating plainly:
     railbird/db/        schema.sql, load.py (JSONL -> SQLite),
                         queries.py (opponent search + aggregates)
                         [queries.py is REGISTRY SEAM]
-    server/             FastAPI: upload, job status, hand browse,
-                        opponent search + profiles
-    web/                server-rendered templates; no SPA for v1
+    server/             FastAPI: JSON API only. Upload, job status, session
+                        and hand browse, opponent search + profiles
+    web/                Vite + React single-page app (src/, built to dist/)
+
+**On the SPA.** This originally said "server-rendered templates; no SPA for
+v1", and that was overruled deliberately (2026-12-04, by the user) in favour
+of React. The cost is real and is the reason the rule existed: `npm install
+&& npm run build` in `web/` is now part of bringing the repo up on a new
+machine, so "clone and run" needs Node. The server serves a plain page
+explaining that when `web/dist` is missing, rather than a blank screen.
+
+Two rules that follow:
+- The API must stay the only contract. Every page gets its data from
+  `/api/...`; nothing is templated server-side. `db/queries.py` returns
+  plain dicts for exactly this reason.
+- Formatting belongs in the browser. Dates, durations, stakes and times are
+  formatted in `web/src/lib/format.js`, because the client knows the user's
+  time zone and locale and the server does not. `started_at` crosses the
+  wire as UTC ISO-8601 and is converted there.
 
 Ingest is a background job writing progress to the `videos` row; the upload
 page polls it. No Celery or Redis — a worker process and a status column

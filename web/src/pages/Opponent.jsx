@@ -1,0 +1,154 @@
+import { Link, useParams } from 'react-router-dom'
+import { api } from '../lib/api.js'
+import { useAsync } from '../lib/useAsync.js'
+import { hms, pct, stake } from '../lib/format.js'
+import { Failed, Loading, Pill, Stat } from '../components.jsx'
+
+export default function Opponent() {
+  const { id } = useParams()
+  const { data, loading, error, reload } = useAsync(() => api.opponent(id), [id])
+  if (loading && !data) return <Loading what="Loading opponent" />
+  if (error) return <Failed error={error} onRetry={reload} />
+  const { player: p, sessions, hands } = data
+
+  return (
+    <>
+      <nav className="crumb"><Link to="/opponents">← opponents</Link></nav>
+
+      <section className="card">
+        <h1>{p.display_name || '(unnamed)'}
+          {!!p.is_hero && <Pill kind="hero">hero</Pill>}</h1>
+        <div className="stats">
+          <Stat value={p.hands} label="hands faced" />
+          <Stat value={p.sessions} label="table sessions" />
+          <Stat value={p.videos} label="recordings" />
+          <Stat value={p.hands_ok} label="clean" />
+          <Stat value={p.flagged} label="flagged" bad={p.flagged > 0} />
+        </div>
+      </section>
+
+      <section className="card">
+        <h2>What the records witness</h2>
+        <table className="grid kv"><tbody>
+          <tr><th>Dealt in</th>
+            <td>{p.dealt_in} <span className="dim">of {p.hands_ok} clean hands</span></td></tr>
+          <tr><th>Still holding cards at the end</th>
+            <td>{p.dealt_in
+              ? <>{pct(100 * p.still_in / p.dealt_in)}{' '}
+                <span className="dim">{p.still_in} / {p.dealt_in} dealt in</span></>
+              : <span className="dim">—</span>}</td></tr>
+          <tr><th>Stack</th>
+            <td>{p.stack.n
+              ? <>{p.stack.mean.toFixed(1)} BB mean{' '}
+                <span className="dim">{Math.round(p.stack.lo)}–{Math.round(p.stack.hi)} BB
+                  over {p.stack.n} reads</span></>
+              : <span className="dim">no stack read</span>}</td></tr>
+          <tr><th>Hole cards seen</th>
+            <td>{p.cards_seen} <span className="dim">cards are only visible for
+              hero, or at showdown</span></td></tr>
+          <tr><th>Stakes</th>
+            <td>{p.stakes.map((s, i) => (
+              <Pill key={i}>{s.pool} {stake(s)} · {s.hands}</Pill>))}</td></tr>
+          {!!p.dealt_unknown && (
+            <tr><th>Excluded as unknowable</th>
+              <td>{p.dealt_unknown} <span className="dim">clean hands whose deal
+                was never observed, so "dealt in" cannot be told from "folded
+                before the first frame"</span></td></tr>
+          )}
+        </tbody></table>
+        <p className="note">Rates are over <strong>clean hands only</strong>,
+        and the denominator is printed beside each one. {p.flagged} flagged
+        hand(s) are excluded and counted rather than dropped: occlusion clusters
+        by table and seat, so a rate quoted without its exclusions is biased
+        exactly where it matters.</p>
+        <p className="note"><strong>Not here yet:</strong> WTSD%, 3bet%, VPIP
+        and the rest of the usual battery. Every one is a function of who acted
+        and in what order, and turn order is not recoverable at the rates this
+        parses at — 13–27% of turns last under a second, so a sampled frame
+        falls between them. Those arrive with v1.5 burst sampling, not with a
+        better query.</p>
+      </section>
+
+      <section className="card">
+        <h2>Most recent sessions <span className="dim">({sessions.length})</span></h2>
+        {!sessions.length ? <p className="dim">None.</p> : (
+          <table className="grid">
+            <thead><tr>
+              <th>table</th><th>stakes</th><th className="num">hands</th>
+              <th className="num">clean</th><th className="num">seat</th>
+              <th className="num">mean stack</th><th>when</th>
+            </tr></thead>
+            <tbody>
+              {sessions.map((s) => (
+                <tr key={s.table_session_id}>
+                  <td><Link to={`/session/${s.video_id}`}>{s.game} {s.pool} {s.table_no}</Link>
+                    {s.max_seats ? <span className="dim"> {s.max_seats}-max</span> : null}</td>
+                  <td>{stake(s)}</td>
+                  <td className="num">{s.hands}</td>
+                  <td className="num">{s.hands_ok}</td>
+                  <td className={`num ${String(s.seats || '').includes(',') ? 'err' : ''}`}>
+                    {s.seats}</td>
+                  <td className="num">{s.mean_stack ? `${Math.round(s.mean_stack)} BB` : '—'}</td>
+                  <td className="dim mono">{hms(s.t_from)}–{hms(s.t_to)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+        <p className="note">Most recent first, by when the recording was made
+        and then by position within it. The times are offsets into the video, so
+        a session can be found again by scrubbing there. More than one seat in a
+        single session shows in red: a player's seat is fixed for a session, so
+        two means either a geometry misread or a bad merge.</p>
+      </section>
+
+      <section className="card">
+        <h2>How this identity was resolved <span className="dim">({p.aliases.length} reads)</span></h2>
+        <table className="grid">
+          <thead><tr><th>read as</th><th>source</th><th className="num">hands</th>
+            <th className="num">agreement</th></tr></thead>
+          <tbody>
+            {p.aliases.map((a) => (
+              <tr key={a.name}>
+                <td className="mono">{a.name}</td>
+                <td>{a.source}</td>
+                <td className="num">{a.reads}</td>
+                <td className="num">{a.confidence == null ? '—' : pct(100 * a.confidence)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <p className="note">These raw reads were clustered into one person.
+        This is the audit trail for the identity itself — if two names here are
+        not the same player, every number above is wrong, and this is where that
+        shows.</p>
+      </section>
+
+      <section className="card">
+        <h2>Hands <span className="dim">({hands.length})</span></h2>
+        <table className="grid">
+          <thead><tr>
+            <th>hand</th><th>table</th><th className="num">seat</th><th>board</th>
+            <th className="num">stack</th><th>end</th><th>validity</th><th>at</th>
+          </tr></thead>
+          <tbody>
+            {hands.map((h) => (
+              <tr key={h.hand_id}>
+                <td><Link className="mono" to={`/hand/${h.hand_id}`}>{h.hand_id.slice(0, 8)}</Link></td>
+                <td>{h.pool} {h.table_no}</td>
+                <td className="num">{h.seat}</td>
+                <td className="mono">{h.board || '—'}</td>
+                <td className="num">{h.stack ? Math.round(h.stack) : '?'}</td>
+                <td>{h.dealt_in === 0 ? <span className="dim">not dealt in</span>
+                  : h.dealt_in == null ? <span className="dim">unknown</span>
+                    : h.has_cards ? 'held cards' : 'folded'}</td>
+                <td><Pill kind={`v-${h.validity}`}>{h.validity}</Pill></td>
+                <td className="dim mono">{hms(h.t_start_ms)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </section>
+    </>
+  )
+}

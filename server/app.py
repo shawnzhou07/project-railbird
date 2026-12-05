@@ -1,12 +1,18 @@
-"""Local web app: upload a video, watch it ingest, read the hands back.
+"""Local web app: a JSON API over the parsed corpus, plus the built React UI.
 
-Server-rendered templates, no SPA (CLAUDE.md). Single user, on their own
-machine, so there is no auth and no multi-tenancy -- but uploads are still
-treated as untrusted input, because a filename is the one thing here that
-comes from outside.
+Single user, on their own machine, so there is no auth and no multi-tenancy --
+but uploads are still treated as untrusted input, because a filename is the one
+thing here that comes from outside.
 
-The app binds to localhost by default. Everything it needs lives under one
-data directory, so a clean checkout comes up with no machine-specific config.
+Why an API and a built front end rather than server-rendered templates: the UI
+is now a Vite + React single-page app under web/. CLAUDE.md called for
+templates and no SPA in v1; that was overruled deliberately (see the note
+there). The practical cost is that `npm install && npm run build` is now part
+of bringing the repo up on a new machine, so the app serves a plain
+instructions page rather than a blank screen when the build is missing.
+
+Everything the app needs lives under one data directory, so a clean checkout
+comes up with no machine-specific config.
 """
 
 from __future__ import annotations
@@ -21,7 +27,6 @@ from fastapi import FastAPI, Form, HTTPException, Request, UploadFile
 from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse,
                                RedirectResponse)
 from fastapi.staticfiles import StaticFiles
-from fastapi.templating import Jinja2Templates
 
 from railbird.db import queries
 from railbird.db.load import connect
@@ -33,24 +38,12 @@ from .jobs import Paths, register, start
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = Path(os.environ.get("RAILBIRD_DATA", ROOT / "data")).resolve()
+DIST = ROOT / "web" / "dist"
 VIDEO_SUFFIXES = {".mov", ".mp4", ".m4v", ".mkv", ".avi"}
 SAFE = re.compile(r"[^A-Za-z0-9._-]+")
 
 paths = Paths.under(DATA).ensure()
-templates = Jinja2Templates(directory=str(ROOT / "web" / "templates"))
-
-
-def hms(ms) -> str:
-    """Milliseconds into the video as h:mm:ss, for scrubbing back to a hand."""
-    if ms is None:
-        return "?"
-    total = int(ms) // 1000
-    return "%d:%02d:%02d" % (total // 3600, (total // 60) % 60, total % 60)
-
-
-templates.env.filters["hms"] = hms
 app = FastAPI(title="railbird")
-app.mount("/static", StaticFiles(directory=str(ROOT / "web" / "static")), name="static")
 
 
 def safe_upload_name(raw: str | None) -> str:
@@ -82,109 +75,96 @@ def db() -> sqlite3.Connection:
     return connect(paths.db)
 
 
-def _video_rows(conn) -> list[dict]:
-    rows = conn.execute(
-        """SELECT v.*,
-                  (SELECT COUNT(*) FROM hands h WHERE h.video_id = v.video_id) AS hands,
-                  (SELECT COUNT(*) FROM hands h WHERE h.video_id = v.video_id
-                     AND h.validity = 'ok') AS hands_ok
-             FROM videos v ORDER BY v.created_at DESC, v.rowid DESC"""
-    ).fetchall()
-    out = []
-    for r in rows:
-        d = dict(r)
-        total = d["hands"] or 0
-        d["flagged"] = total - (d["hands_ok"] or 0)
-        d["flagged_pct"] = (100.0 * d["flagged"] / total) if total else None
-        out.append(d)
-    return out
+# ---------------------------------------------------------------------
+# Sessions
+# ---------------------------------------------------------------------
 
-
-@app.get("/", response_class=HTMLResponse)
-def index(request: Request):
+@app.get("/api/sessions")
+def api_sessions():
     conn = db()
     try:
-        return templates.TemplateResponse(
-            request, "index.html", {"videos": _video_rows(conn)})
+        return {"sessions": queries.sessions(conn)}
     finally:
         conn.close()
 
 
-@app.post("/upload")
-async def upload(file: UploadFile, fps: float = Form(1.0),
-                 link_players: bool = Form(True)):
-    name = safe_upload_name(file.filename)
-    target = resolve_under(paths.uploads, name)
-    with target.open("wb") as fh:
-        shutil.copyfileobj(file.file, fh)       # streamed: never held in memory
-    try:
-        video_id = register(paths, target)
-    except VideoError as e:
-        target.unlink(missing_ok=True)
-        raise HTTPException(400, f"could not read that video: {e}") from e
-    start(paths, video_id, target, fps=max(0.1, min(fps, 8.0)),
-          link_players=link_players)
-    return RedirectResponse(f"/video/{video_id}", status_code=303)
-
-
-@app.get("/api/videos")
-def api_videos():
-    """What the ingest page polls."""
+@app.get("/api/sessions/{video_id}")
+def api_session(video_id: str, validity: str = "all"):
     conn = db()
     try:
-        return JSONResponse({"videos": _video_rows(conn)})
-    finally:
-        conn.close()
-
-
-@app.get("/video/{video_id}", response_class=HTMLResponse)
-def video(request: Request, video_id: str, validity: str = "all"):
-    conn = db()
-    try:
-        row = conn.execute("SELECT * FROM videos WHERE video_id = ?",
-                           (video_id,)).fetchone()
-        if row is None:
-            raise HTTPException(404, "no such video")
-        where = "WHERE h.video_id = ?"
-        args: list = [video_id]
+        s = queries.session(conn, video_id)
+        if s is None:
+            raise HTTPException(404, "no such session")
+        where, args = "WHERE h.video_id = ?", [video_id]
         if validity in ("ok", "partial", "invalid"):
             where += " AND h.validity = ?"
             args.append(validity)
-        hands = conn.execute(
+        hands = [dict(r) for r in conn.execute(
             f"""SELECT h.*, ts.pool, ts.table_no,
-                       (SELECT COUNT(*) FROM hand_players p WHERE p.hand_id = h.hand_id) AS n_seats
+                       (SELECT COUNT(*) FROM hand_players p
+                         WHERE p.hand_id = h.hand_id) AS n_seats
                   FROM hands h JOIN table_sessions ts USING (table_session_id)
-                  {where}
-                  ORDER BY h.frame_start""", args).fetchall()
+                  {where} ORDER BY h.frame_start""", args)]
         counts = dict(conn.execute(
             """SELECT validity, COUNT(*) FROM hands WHERE video_id = ?
                 GROUP BY validity""", (video_id,)).fetchall())
-        players = conn.execute(
+        players = [dict(r) for r in conn.execute(
             """SELECT p.player_id, p.display_name,
                       COUNT(DISTINCT hp.hand_id) AS hands,
                       COUNT(DISTINCT h.table_session_id) AS tables
                  FROM players p
                  JOIN hand_players hp ON hp.player_id = p.player_id
                  JOIN hands h ON h.hand_id = hp.hand_id
-                WHERE h.video_id = ?
+                WHERE h.video_id = ? AND hp.is_hero = 0
              GROUP BY p.player_id
-             ORDER BY tables DESC, hands DESC""", (video_id,)).fetchall()
-        return templates.TemplateResponse(request, "video.html", {
-            "v": dict(row), "hands": [dict(h) for h in hands],
-            "counts": counts, "total": sum(counts.values()),
-            "players": [dict(p) for p in players], "validity": validity,
-        })
+             ORDER BY tables DESC, hands DESC""", (video_id,))]
+        return {"session": s, "tables": queries.session_tables(conn, video_id),
+                "hands": hands, "counts": counts,
+                "total": sum(counts.values()), "players": players}
     finally:
         conn.close()
 
 
-@app.get("/hand/{hand_id}", response_class=HTMLResponse)
-def hand(request: Request, hand_id: str):
+# ---------------------------------------------------------------------
+# Opponents. [REGISTRY SEAM -- see the scope note in CLAUDE.md.] With
+# identity resolution off these return nothing rather than anything wrong.
+# ---------------------------------------------------------------------
+
+@app.get("/api/opponents")
+def api_opponents(q: str = ""):
     conn = db()
     try:
-        row = conn.execute(
-            """SELECT h.video_id FROM hands h WHERE h.hand_id = ?""",
-            (hand_id,)).fetchone()
+        return {"players": queries.search_players(conn, q),
+                "linked": conn.execute(
+                    "SELECT COUNT(*) AS n FROM players").fetchone()["n"]}
+    finally:
+        conn.close()
+
+
+@app.get("/api/opponents/{player_id}")
+def api_opponent(player_id: str):
+    conn = db()
+    try:
+        prof = queries.player(conn, player_id)
+        if prof is None:
+            raise HTTPException(404, "no such player")
+        return {"player": prof,
+                "sessions": queries.player_sessions(conn, player_id),
+                "hands": queries.player_hands(conn, player_id, limit=300)}
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------------
+# Hands
+# ---------------------------------------------------------------------
+
+@app.get("/api/hands/{hand_id}")
+def api_hand(hand_id: str):
+    conn = db()
+    try:
+        row = conn.execute("SELECT video_id FROM hands WHERE hand_id = ?",
+                           (hand_id,)).fetchone()
         if row is None:
             raise HTTPException(404, "no such hand")
         video_id = row["video_id"]
@@ -197,9 +177,9 @@ def hand(request: Request, hand_id: str):
         raise HTTPException(404, f"artifact missing: {artifact.name}")
     for h in read_hands(artifact):
         if h.hand_id == hand_id:
-            return templates.TemplateResponse(request, "hand.html", {
-                "hand": h, "text": render(h), "video_id": video_id,
-                "evidence": _evidence_view(h)})
+            return {"hand_id": h.hand_id, "video_id": video_id,
+                    "validity": h.validity, "text": render(h),
+                    "evidence": _evidence_view(h)}
     raise HTTPException(404, "hand not in artifact")
 
 
@@ -233,40 +213,6 @@ def _evidence_view(hand) -> list[dict]:
                                       d["field"], d["frame"]))
 
 
-@app.get("/opponents", response_class=HTMLResponse)
-def opponents(request: Request, q: str = ""):
-    """Search opponents. [REGISTRY SEAM -- see the scope note in CLAUDE.md.]
-
-    With identity resolution off there are no players, so this page is empty
-    rather than wrong -- which is the behaviour the seam is for.
-    """
-    conn = db()
-    try:
-        rows = queries.search_players(conn, q)
-        linked = conn.execute(
-            "SELECT COUNT(*) AS n FROM players").fetchone()["n"]
-        return templates.TemplateResponse(request, "opponents.html", {
-            "players": rows, "q": q, "linked": linked})
-    finally:
-        conn.close()
-
-
-@app.get("/opponent/{player_id}", response_class=HTMLResponse)
-def opponent(request: Request, player_id: str):
-    conn = db()
-    try:
-        prof = queries.player(conn, player_id)
-        if prof is None:
-            raise HTTPException(404, "no such player")
-        return templates.TemplateResponse(request, "opponent.html", {
-            "p": prof,
-            "sessions": queries.player_sessions(conn, player_id),
-            "hands": queries.player_hands(conn, player_id, limit=300),
-        })
-    finally:
-        conn.close()
-
-
 @app.get("/evidence/{name}")
 def evidence_crop(name: str):
     """Serve one saved crop.
@@ -279,6 +225,126 @@ def evidence_crop(name: str):
     if not target.is_file():
         raise HTTPException(404, "no such crop")
     return FileResponse(target, media_type="image/png")
+
+
+# ---------------------------------------------------------------------
+# Ingest
+# ---------------------------------------------------------------------
+
+@app.post("/api/upload")
+async def upload(file: UploadFile, fps: float = Form(1.0),
+                 link_players: bool = Form(True)):
+    name = safe_upload_name(file.filename)
+    target = resolve_under(paths.uploads, name)
+    with target.open("wb") as fh:
+        shutil.copyfileobj(file.file, fh)       # streamed: never held in memory
+    try:
+        video_id = register(paths, target)
+    except VideoError as e:
+        target.unlink(missing_ok=True)
+        raise HTTPException(400, f"could not read that video: {e}") from e
+    start(paths, video_id, target, fps=max(0.1, min(fps, 8.0)),
+          link_players=link_players)
+    return {"video_id": video_id}
+
+
+# ---------------------------------------------------------------------
+# Settings
+# ---------------------------------------------------------------------
+
+def _data_inventory() -> dict:
+    uploads = sorted(p for p in paths.uploads.iterdir() if p.is_file()) \
+        if paths.uploads.exists() else []
+    ev = paths.out / "evidence"
+    return {
+        "data_dir": str(DATA),
+        "uploads": len(uploads),
+        "upload_bytes": sum(p.stat().st_size for p in uploads),
+        "artifacts": len(sorted(paths.out.glob("*.jsonl"))),
+        "crops": len(sorted(ev.glob("*.png"))) if ev.exists() else 0,
+    }
+
+
+@app.get("/api/settings")
+def api_settings():
+    conn = db()
+    try:
+        rows = queries.sessions(conn)
+    finally:
+        conn.close()
+    return _data_inventory() | {
+        "sessions": len(rows),
+        "hands": sum(r["hands"] or 0 for r in rows),
+    }
+
+
+@app.post("/api/settings/reset")
+def api_reset(confirm: str = Form("")):
+    """Delete everything: database, artifacts, evidence crops and the stored
+    recordings. Irreversible, so it needs the word typed rather than a click.
+
+    Only paths under the app's own data directory are touched, and each one is
+    re-checked with resolve_under before it is removed -- a delete is the last
+    place to take a path on trust.
+    """
+    if confirm.strip().upper() != "RESET":
+        raise HTTPException(400, "type RESET to confirm")
+    removed = {"uploads": 0, "artifacts": 0, "crops": 0, "database": 0}
+    for key, folder, pattern in (("uploads", paths.uploads, "*"),
+                                 ("artifacts", paths.out, "*.jsonl"),
+                                 ("crops", paths.out / "evidence", "*.png")):
+        if not folder.exists():
+            continue
+        for item in sorted(folder.glob(pattern)):
+            if not item.is_file():
+                continue
+            resolve_under(folder, item.name).unlink()
+            removed[key] += 1
+    for suffix in ("", "-wal", "-shm"):
+        f = Path(str(paths.db) + suffix)
+        if f.is_file():
+            f.unlink()
+            removed["database"] += 1
+    paths.ensure()
+    db().close()            # recreate an empty schema so the app still serves
+    return {"ok": True, "removed": removed}
+
+
+# ---------------------------------------------------------------------
+# The built UI. Mounted last so it never shadows an API route.
+# ---------------------------------------------------------------------
+
+NO_BUILD = """<!doctype html><meta charset=utf-8><title>railbird</title>
+<style>body{background:#12141a;color:#e6e9ef;font:15px/1.6 system-ui;
+padding:3rem;max-width:40rem;margin:auto}code{background:#1a1d25;padding:
+.15rem .4rem;border-radius:4px}a{color:#6ea8fe}</style>
+<h1>railbird</h1><p>The front end has not been built yet. From the repo root:</p>
+<pre><code>cd web &amp;&amp; npm install &amp;&amp; npm run build</code></pre>
+<p>Then reload. For development with hot reload, run
+<code>npm run dev</code> in <code>web/</code> and open the port it prints —
+it proxies the API to this server.</p>
+<p>The API is up regardless: <a href="/api/sessions">/api/sessions</a>.</p>"""
+
+
+@app.get("/{full_path:path}", response_class=HTMLResponse)
+def spa(full_path: str):
+    """Serve the built app, and let it do its own routing.
+
+    Any path that is not an API route and not a real file is handed index.html,
+    because the router lives in the browser -- otherwise a reload on
+    /opponents/abc would 404 against a server that has no such page.
+    """
+    if full_path.startswith("api/"):
+        raise HTTPException(404, "no such endpoint")
+    if DIST.is_dir():
+        candidate = (DIST / full_path).resolve() if full_path else None
+        if candidate and candidate.is_file() and \
+                candidate.is_relative_to(DIST.resolve()):
+            return FileResponse(candidate)
+        index = DIST / "index.html"
+        if index.is_file():
+            return FileResponse(index)
+    return HTMLResponse(NO_BUILD)
 
 
 def main() -> int:

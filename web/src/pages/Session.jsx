@@ -1,0 +1,130 @@
+import { Link, useParams, useSearchParams } from 'react-router-dom'
+import { api } from '../lib/api.js'
+import { useAsync } from '../lib/useAsync.js'
+import { duration, hms, stake } from '../lib/format.js'
+import { Failed, Loading, Pill, SessionName, Stat } from '../components.jsx'
+
+const FILTERS = ['all', 'ok', 'partial', 'invalid']
+
+export default function Session() {
+  const { id } = useParams()
+  const [params, setParams] = useSearchParams()
+  const validity = params.get('validity') || 'all'
+  const { data, loading, error, reload } =
+    useAsync(() => api.session(id, validity), [id, validity])
+
+  if (loading && !data) return <Loading what="Loading session" />
+  if (error) return <Failed error={error} onRetry={reload} />
+  const { session: s, tables, hands, counts, total, players } = data
+  const ok = counts.ok || 0
+
+  return (
+    <>
+      <nav className="crumb"><Link to="/">← sessions</Link></nav>
+
+      <section className="card">
+        <h1><SessionName session={s} /></h1>
+        <div className="meta">
+          {s.stakes.map((k, i) => <Pill key={i}>{stake(k)}</Pill>)}
+          <span>{s.tables} table{s.tables === 1 ? '' : 's'}</span>
+          <span>{duration(s.duration_s)}</span>
+          <Pill kind={s.status}>{s.status}</Pill>
+          <span className="dim">{s.width}×{s.height} · {Math.round(s.fps || 0)} fps source</span>
+        </div>
+        <div className="sub-line dim mono">
+          {s.path ? s.path.split('/').pop() : s.video_id}</div>
+        {s.error && <pre className="err-box">{s.error}</pre>}
+
+        <div className="stats">
+          <Stat value={total} label="hands" />
+          <Stat value={ok} label="complete" />
+          <Stat value={counts.partial || 0} label="partial" />
+          <Stat value={counts.invalid || 0} label="invalid" />
+          <Stat value={total ? `${Math.round(100 * (total - ok) / total)}%` : '—'}
+            label="flagged" bad={total && total - ok > 0} />
+          <Stat value={s.opponents || 0} label="opponents" />
+        </div>
+        <p className="note">Flagged hands are kept and excluded from stats by
+        default, never dropped — a missing hand and an unreadable one mean
+        different things.</p>
+      </section>
+
+      {!!tables.length && (
+        <section className="card">
+          <h2>Tables <span className="dim">({tables.length} table session{tables.length === 1 ? '' : 's'})</span></h2>
+          <table className="grid">
+            <thead><tr>
+              <th>table</th><th>stakes</th><th className="num">seats</th>
+              <th className="num">hands</th><th className="num">clean</th><th>when</th>
+            </tr></thead>
+            <tbody>
+              {tables.map((t) => (
+                <tr key={t.table_session_id}>
+                  <td className="strong">{t.game} {t.pool} {t.table_no}</td>
+                  <td>{stake(t)}</td>
+                  <td className="num">{t.max_seats || '—'}</td>
+                  <td className="num">{t.hands}</td>
+                  <td className="num">{t.hands_ok}</td>
+                  <td className="dim mono">{hms(t.t_from)}–{hms(t.t_to)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p className="note">A table session is one contiguous span at one
+          table. Leaving and rejoining later is a new session with the same
+          table id — stacks, seating and opponents have all moved on.</p>
+        </section>
+      )}
+
+      {!!players.length && (
+        <section className="card">
+          <h2>Opponents <span className="dim">({players.length} in this session)</span></h2>
+          <table className="grid">
+            <thead><tr><th>name</th><th className="num">tables</th><th className="num">hands</th></tr></thead>
+            <tbody>
+              {players.map((p) => (
+                <tr key={p.player_id}>
+                  <td><Link to={`/opponent/${p.player_id}`}>{p.display_name || '—'}</Link></td>
+                  <td className="num">{p.tables}</td>
+                  <td className="num">{p.hands}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+      )}
+
+      <section className="card">
+        <h2>Hands</h2>
+        <div className="filters">
+          {FILTERS.map((f) => (
+            <button key={f} className={`chip ${validity === f ? 'on' : ''}`}
+              onClick={() => setParams(f === 'all' ? {} : { validity: f })}>{f}</button>
+          ))}
+        </div>
+        {!hands.length ? <p className="empty">No hands match.</p> : (
+          <table className="grid">
+            <thead><tr>
+              <th>hand</th><th>table</th><th>at</th><th className="num">seats</th>
+              <th>board</th><th className="num">pot</th><th>validity</th>
+            </tr></thead>
+            <tbody>
+              {hands.map((h) => (
+                <tr key={h.hand_id}>
+                  <td><Link className="mono" to={`/hand/${h.hand_id}`}>{h.hand_id.slice(0, 8)}</Link></td>
+                  <td>{h.pool} {h.table_no}</td>
+                  <td className="dim mono">
+                    {h.t_start_ms != null ? hms(h.t_start_ms) : `f${h.frame_start}`}</td>
+                  <td className="num">{h.n_seats}</td>
+                  <td className="mono">{h.board || '—'}</td>
+                  <td className="num">{h.pot == null ? '—' : h.pot.toFixed(1)}</td>
+                  <td><Pill kind={`v-${h.validity}`}>{h.validity}</Pill></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </section>
+    </>
+  )
+}

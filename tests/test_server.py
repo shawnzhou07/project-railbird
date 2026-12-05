@@ -83,51 +83,58 @@ def test_upload_name_is_sanitised():
     print("upload boundary          ok (traversal, extensions)")
 
 
-def test_pages_and_filters():
+def test_api_sessions_and_filters():
+    """The UI is a React app now, so the server is checked as an API.
+
+    What it must get right is the same as before: a session described by what
+    it was rather than by its filename, and a validity filter that HIDES
+    flagged hands rather than deleting them.
+    """
     _seed()
     client = TestClient(appmod.app)
 
-    r = client.get("/")
-    assert r.status_code == 200 and VIDEO in r.text
-
-    r = client.get("/api/videos")
-    row = r.json()["videos"][0]
+    rows = client.get("/api/sessions").json()["sessions"]
+    row = next(r for r in rows if r["video_id"] == VIDEO)
     assert row["hands"] == 3 and row["flagged"] == 2
     assert abs(row["flagged_pct"] - 200 / 3) < 0.01
+    # Named by stakes and tables -- the fields the UI titles a session with.
+    assert row["stakes"] == [{"sb": 0.25, "bb": 0.5, "ante": 0.1}]
+    assert row["tables"] == 1 and row["table_sessions"] == 1
 
-    r = client.get(f"/video/{VIDEO}")
-    assert r.status_code == 200
-    assert "3c Kc 8d" in r.text
-    assert "Zayveapoker_777" in r.text      # resolved identity reaches the page
+    body = client.get(f"/api/sessions/{VIDEO}").json()
+    assert body["total"] == 3
+    assert any(h["board"] == "3c Kc 8d" for h in body["hands"])
+    assert body["tables"][0]["table_no"] == "17"
+    # Hero is excluded from the session's opponent list; it is not an opponent.
+    assert all(p["display_name"] != "Zayveapoker_777" for p in body["players"])
 
-    # The validity filter is the reversible exclusion the architecture asks
-    # for: flagged hands are hidden, never deleted.
-    assert client.get(f"/video/{VIDEO}?validity=ok").text.count("hand00000") == 1
-    assert client.get(f"/video/{VIDEO}?validity=partial").text.count("hand00000") == 2
-    assert client.get(f"/video/{VIDEO}?validity=all").text.count("hand00000") == 3
+    n = lambda v: len(client.get(f"/api/sessions/{VIDEO}?validity={v}").json()["hands"])
+    assert (n("ok"), n("partial"), n("all")) == (1, 2, 3)
 
-    r = client.get("/hand/hand000000000000")
-    assert r.status_code == 200
-    assert "NLHA Purple 17" in r.text and "9-max" in r.text
+    hand = client.get("/api/hands/hand000000000000").json()
+    assert "NLHA Purple 17" in hand["text"] and "9-max" in hand["text"]
 
-    assert client.get("/hand/nope").status_code == 404
-    assert client.get("/video/nope").status_code == 404
-    print("routes                   ok (index, video, hand, filters, 404s)")
-
-
-def main():
-    test_upload_name_is_sanitised()
-    test_pages_and_filters()
-    print("\nall server checks passed")
+    assert client.get("/api/hands/nope").status_code == 404
+    assert client.get("/api/sessions/nope").status_code == 404
+    assert client.get("/api/nope").status_code == 404
+    print("api                      ok (sessions, hands, filters, 404s)")
 
 
-if __name__ == "__main__":
-    main()
+def test_the_spa_serves_its_own_routes():
+    """A reload on /opponents must not 404: the router is in the browser, so
+    any non-API path has to come back as the app itself."""
+    client = TestClient(appmod.app)
+    for path in ("/", "/opponents", "/settings", "/session/whatever",
+                 "/opponent/abc"):
+        r = client.get(path)
+        assert r.status_code == 200, (path, r.status_code)
+        assert "text/html" in r.headers["content-type"], path
+    print("spa routing              ok (deep links come back as the app)")
 
 
-def test_pages_render_for_a_cli_loaded_video():
+def test_a_session_from_the_cli_has_no_recording_and_still_lists():
     """A video row built by `railbird load` has no path -- _load_hand knows
-    only the video_id. The pages must still render, or parsing on the CLI and
+    only the video_id. It must still appear, or parsing on the CLI and
     browsing in the web app cannot be combined.
     """
     conn = connect(appmod.paths.db)
@@ -137,10 +144,12 @@ def test_pages_render_for_a_cli_loaded_video():
     conn.close()
 
     client = TestClient(appmod.app)
-    assert client.get("/").status_code == 200
-    page = client.get("/video/novideo")
-    assert page.status_code == 200, page.text[:400]
-    assert "novideo" in page.text
+    rows = client.get("/api/sessions").json()["sessions"]
+    row = next(r for r in rows if r["video_id"] == "novideo")
+    # No start time and no recording: the UI falls back to the ingest time
+    # rather than inventing a date.
+    assert row["started_at"] is None and row["created_at"]
+    assert client.get("/api/sessions/novideo").status_code == 200
 
 
 def test_evidence_crops_are_reachable_and_contained():
@@ -163,46 +172,62 @@ def test_evidence_crops_are_reachable_and_contained():
         "0000000a49444154789c6300010000050001"
         "0d0a2db40000000049454e44ae426082"))
 
-    page = client.get("/hand/hand000000000000")
-    assert page.status_code == 200
-    assert f"/evidence/{name}" in page.text, "crop not linked from the hand page"
-    assert "Zayveapoker_777" in page.text, "read value not shown beside the crop"
+    body = client.get("/api/hands/hand000000000000").json()
+    crops = {e["path"] for e in body["evidence"]}
+    assert name in crops, "crop not listed on the hand"
+    assert any(e["read"] == "Zayveapoker_777" for e in body["evidence"]), \
+        "read value not returned beside the crop"
 
     got = client.get(f"/evidence/{name}")
     assert got.status_code == 200 and got.headers["content-type"] == "image/png"
 
     # Only the basename is honoured, and the result must sit under evidence/.
-    for bad in ("../railbird.db", "..%2f..%2frailbird.db", "/etc/passwd"):
+    # Some of these the HTTP client normalises away before they reach the
+    # route, so the status alone proves nothing -- what matters is that no
+    # response ever carries the database. SQLite files start with a known
+    # magic string, which is a cheap way to assert exactly that.
+    for bad in ("../railbird.db", "..%2f..%2frailbird.db", "/etc/passwd",
+                "....//railbird.db", "%2e%2e%2frailbird.db"):
         r = client.get(f"/evidence/{bad}")
-        assert r.status_code in (400, 404), (bad, r.status_code)
+        assert not r.content.startswith(b"SQLite format"), bad
+        assert b"root:" not in r.content[:200], bad
     assert client.get("/evidence/nope.png").status_code == 404
     print("evidence crops           ok (linked, served, contained)")
 
 
-def test_opponent_pages():
-    """Search and profile render, and the profile is reachable from the search.
+def test_the_spa_catch_all_cannot_serve_files_outside_the_build():
+    """The catch-all hands back index.html for unknown paths, which means it
+    is reachable with any path at all -- so it has to prove each candidate is
+    inside web/dist before serving it, exactly as the evidence route does."""
+    client = TestClient(appmod.app)
+    for bad in ("../../railbird/db/schema.sql", "..%2f..%2fpyproject.toml",
+                "%2e%2e%2f%2e%2e%2fCLAUDE.md", "../../../etc/passwd"):
+        r = client.get(f"/{bad}")
+        assert r.status_code == 200          # the app itself, or the no-build page
+        assert b"CREATE TABLE" not in r.content, bad
+        assert b"[project]" not in r.content, bad
+        assert b"root:" not in r.content[:200], bad
+    print("spa containment          ok (never serves outside web/dist)")
 
-    [REGISTRY SEAM.] Also pins the honest disclaimer onto the page: the
-    profile must not look like it is reporting WTSD% when it cannot.
-    """
-    import re
 
+def test_opponent_api():
+    """[REGISTRY SEAM.] Search by a raw read, and a profile that carries its
+    own denominators."""
     _seed()
     client = TestClient(appmod.app)
-    r = client.get("/opponents")
-    assert r.status_code == 200
-    ids = re.findall(r'/opponent/([0-9a-f]{16})', r.text)
-    assert len(ids) == 2, ids               # hero and one opponent
+    found = client.get("/api/opponents").json()
+    assert found["linked"] == 2             # hero and one opponent
+    assert len(found["players"]) == 2
 
     # Findable by a raw read as well as by the resolved name.
-    assert client.get("/opponents?q=Stepanyan").text.count("/opponent/") >= 1
-    assert "No opponent matches" in client.get("/opponents?q=zzzznope").text
+    assert len(client.get("/api/opponents?q=Stepanyan").json()["players"]) == 1
+    assert client.get("/api/opponents?q=zzzznope").json()["players"] == []
 
-    body = client.get(f"/opponent/{ids[0]}").text
-    assert body.count("<h2") >= 4           # stats, sessions, aliases, hands
-    assert "Most recent sessions" in body
-    assert "WTSD" in body and "not recoverable at the rates" in body
-    # The flagged hands are shown as excluded, not dropped: 1 of 3 is clean.
-    assert "hands faced" in body
-    assert client.get("/opponent/0000000000000000").status_code == 404
-    print("opponent pages           ok (search, profile, honest disclaimer)")
+    pid = next(p["player_id"] for p in found["players"] if not p["is_hero"])
+    body = client.get(f"/api/opponents/{pid}").json()
+    assert body["player"]["hands"] == 3
+    assert body["player"]["hands_ok"] == 1   # flagged counted, not dropped
+    assert body["player"]["flagged"] == 2
+    assert body["sessions"] and body["player"]["aliases"]
+    assert client.get("/api/opponents/0000000000000000").status_code == 404
+    print("opponent api             ok (alias search, denominators)")

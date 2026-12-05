@@ -13,6 +13,10 @@ CREATE TABLE IF NOT EXISTS videos (
     height          INTEGER,
     fps             REAL,
     duration_s      REAL,
+    -- When the RECORDING started (container creation_time, ISO-8601 UTC).
+    -- A session is named by this, not by its filename. Null when the file
+    -- carries no such tag; the UI then falls back to the ingest time.
+    started_at      TEXT,
     status          TEXT NOT NULL DEFAULT 'pending',  -- pending|running|done|failed
     progress        REAL NOT NULL DEFAULT 0.0,
     error           TEXT,

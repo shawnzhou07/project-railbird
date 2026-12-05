@@ -1,0 +1,47 @@
+// Formatting lives on the client because the browser knows the user's zone and
+// locale and the server does not. `started_at` arrives as UTC from the
+// recording's own container metadata; Date handles the conversion.
+
+export function sessionName(s) {
+  const t = s.started_at ? new Date(s.started_at) : null
+  if (!t || isNaN(t)) return null
+  return {
+    date: t.toLocaleDateString(undefined,
+      { weekday: 'short', day: 'numeric', month: 'short' }),
+    time: t.toLocaleTimeString(undefined,
+      { hour: 'numeric', minute: '2-digit' }),
+  }
+}
+
+// Duration of the recording, in words rather than raw seconds.
+export function duration(seconds) {
+  if (!seconds) return '?'
+  const s = Math.round(seconds)
+  if (s >= 3600) return `${Math.floor(s / 3600)}h ${String(Math.floor(s / 60) % 60).padStart(2, '0')}m`
+  return `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`
+}
+
+// "$0.25/$0.50 ($0.10)" -- the ante only when there is one.
+export function stake(t) {
+  if (t == null || t.bb == null) return '?'
+  const n = (x) => `$${Number(x).toLocaleString(undefined, { maximumFractionDigits: 2 })}`
+  return `${n(t.sb ?? 0)}/${n(t.bb)}${t.ante ? ` (${n(t.ante)})` : ''}`
+}
+
+// Position within the recording, for scrubbing back to a hand.
+export function hms(ms) {
+  if (ms == null) return '?'
+  const s = Math.floor(ms / 1000)
+  const h = Math.floor(s / 3600)
+  const m = String(Math.floor(s / 60) % 60).padStart(2, '0')
+  const sec = String(s % 60).padStart(2, '0')
+  return h ? `${h}:${m}:${sec}` : `${m}:${sec}`
+}
+
+export function gb(bytes) {
+  return `${(bytes / 1073741824).toFixed(1)} GB`
+}
+
+export function pct(n) {
+  return n == null ? '—' : `${Math.round(n)}%`
+}

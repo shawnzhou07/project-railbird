@@ -1,0 +1,99 @@
+import { Link } from 'react-router-dom'
+import { api } from '../lib/api.js'
+import { useAsync } from '../lib/useAsync.js'
+import { duration, stake } from '../lib/format.js'
+import { Bar, Failed, Loading, Pill, SessionName } from '../components.jsx'
+import { useEffect } from 'react'
+
+export default function Sessions() {
+  const { data, loading, error, reload } = useAsync(() => api.sessions(), [])
+  const busy = (data?.sessions || []).some(
+    (s) => s.status === 'pending' || s.status === 'running')
+
+  // Poll only while something is actually parsing. A finished page keeping a
+  // timer alive is pure waste on a local app that is often left open.
+  useEffect(() => {
+    if (!busy) return
+    const t = setInterval(reload, 1500)
+    return () => clearInterval(t)
+  }, [busy, reload])
+
+  if (loading && !data) return <Loading what="Loading sessions" />
+  if (error) return <Failed error={error} onRetry={reload} />
+  const sessions = data.sessions
+
+  return (
+    <>
+      <section className="head">
+        <h1>Sessions</h1>
+        <Link className="btn" to="/ingest">Ingest a recording</Link>
+      </section>
+
+      {!sessions.length ? (
+        <section className="card empty-state">
+          <p>No sessions yet.</p>
+          <p className="note">Ingest a screen recording and it appears here,
+          named by when you played it rather than by its filename.</p>
+          <Link className="btn" to="/ingest">Ingest a recording</Link>
+        </section>
+      ) : (
+        <>
+          <section className="card">
+            <table className="grid">
+              <thead><tr>
+                <th>session</th><th>stakes</th><th className="num">tables</th>
+                <th className="num">duration</th><th className="num">hands</th>
+                <th className="num">flagged</th>
+                <th className="num">opponents</th><th></th>
+              </tr></thead>
+              <tbody>
+                {sessions.map((s) => (
+                  <tr key={s.video_id}>
+                    <td>
+                      <Link className="strong" to={`/session/${s.video_id}`}>
+                        <SessionName session={s} />
+                      </Link>
+                      <div className="sub-line mono">{s.width}×{s.height}</div>
+                    </td>
+                    <td>{s.stakes.length
+                      ? s.stakes.map((k, i) => <Pill key={i}>{stake(k)}</Pill>)
+                      : <span className="dim">—</span>}</td>
+                    <td className="num">
+                      {s.tables || '—'}
+                      {s.table_sessions > s.tables && (
+                        <span className="dim" title={`${s.table_sessions} table sessions: a table left and rejoined counts twice`}>
+                          {' '}/ {s.table_sessions}</span>
+                      )}
+                    </td>
+                    <td className="num">{duration(s.duration_s)}</td>
+                    <td className="num">{s.hands || '—'}</td>
+                    <td className="num">
+                      {s.flagged_pct == null ? '—' : (
+                        <>
+                          <span className={s.flagged_pct > 20 ? 'warn-t' : undefined}>
+                            {Math.round(s.flagged_pct)}%</span>{' '}
+                          <span className="dim">{s.flagged}</span>
+                        </>
+                      )}
+                    </td>
+                    <td className="num">{s.opponents || '—'}</td>
+                    <td>
+                      {s.status === 'done' ? <Pill kind="done">done</Pill>
+                        : s.status === 'failed' ? <Pill kind="failed">failed</Pill>
+                          : <><Pill kind="running">{s.status}</Pill><Bar value={s.progress} /></>}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </section>
+          <p className="note">Newest first by when the session was
+          <em> played</em> — read from the recording's own metadata, not from
+          when it was ingested. <strong>tables</strong> counts distinct tables;
+          a second number means a table was left and rejoined, which is two
+          table sessions at one table.</p>
+        </>
+      )}
+    </>
+  )
+}

@@ -55,10 +55,11 @@ def register(paths: Paths, video_path: Path) -> str:
         conn.execute(
             """INSERT OR REPLACE INTO videos
                (video_id, path, sha256, width, height, fps, duration_s,
-                status, progress, error, parser_version)
-               VALUES (?,?,?,?,?,?,?,'pending',0.0,NULL,?)""",
+                started_at, status, progress, error, parser_version)
+               VALUES (?,?,?,?,?,?,?,?,'pending',0.0,NULL,?)""",
             (info.video_id, str(video_path), info.sha256, info.width,
-             info.height, info.fps, info.duration, PARSER_VERSION),
+             info.height, info.fps, info.duration, info.started_at,
+             PARSER_VERSION),
         )
         conn.commit()
     finally:

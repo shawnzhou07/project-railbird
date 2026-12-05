@@ -1,0 +1,200 @@
+/* railbird. Dark, dense, built to be read rather than admired: this is a tool
+   for checking whether a parse got a hand right, so legibility of small
+   numbers and of monospaced ids matters more than anything decorative. */
+
+:root {
+  --bg:#0f1116; --panel:#171a21; --panel-2:#1d212a; --line:#272c37;
+  --ink:#e8ebf2; --dim:#8b93a7;
+  --accent:#6ea8fe; --ok:#3fb950; --warn:#d29922; --bad:#f85149;
+  --radius:10px;
+}
+
+* { box-sizing: border-box }
+
+body {
+  margin:0; background:var(--bg); color:var(--ink);
+  font:15px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.mono, code, pre {
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
+  font-size:.86em;
+}
+
+a { color:var(--accent); text-decoration:none }
+a:hover { text-decoration:underline }
+
+/* ---------- chrome ---------- */
+
+header {
+  display:flex; align-items:center; gap:.75rem; flex-wrap:wrap;
+  padding:.85rem 1.5rem; background:var(--panel);
+  border-bottom:1px solid var(--line);
+  position:sticky; top:0; z-index:10;
+}
+.brand { font-weight:700; font-size:1.05rem; color:var(--ink) }
+.brand:hover { text-decoration:none; color:var(--accent) }
+.sub, .dim { color:var(--dim) }
+.sub { font-size:.85rem }
+
+nav.top { margin-left:auto; display:flex; gap:.25rem; align-items:center }
+nav.top a {
+  color:var(--dim); font-size:.88rem; padding:.35rem .7rem;
+  border-radius:999px; transition:background .12s, color .12s;
+}
+nav.top a:hover { color:var(--ink); background:var(--panel-2); text-decoration:none }
+nav.top a.active { color:var(--ink); background:var(--panel-2) }
+
+main { max-width:72rem; margin:0 auto; padding:1.5rem }
+
+.head {
+  display:flex; align-items:center; gap:1rem; flex-wrap:wrap;
+  margin:.5rem 0 1.25rem;
+}
+.head h1 { margin:0 }
+.head .btn { margin-left:auto }
+
+.crumb { margin:0 0 1rem; font-size:.88rem }
+
+h1 { font-size:1.5rem; font-weight:650; letter-spacing:-.01em; margin:0 0 .5rem }
+h2 { font-size:1rem; font-weight:600; margin:0 0 .75rem; letter-spacing:.01em }
+
+/* ---------- surfaces ---------- */
+
+.card {
+  background:var(--panel); border:1px solid var(--line);
+  border-radius:var(--radius); padding:1.25rem; margin-bottom:1.25rem;
+}
+.card.danger { border-color:#5c2420 }
+.card.warn { border-color:#6b5017 }
+.card.ok-box { border-color:#1f6f33; color:#9ae6a8 }
+.empty-state { text-align:center; padding:3rem 1.25rem }
+.empty-state .btn { margin-top:.5rem }
+
+.note { color:var(--dim); font-size:.85rem; margin:.85rem 0 0; max-width:62ch }
+.note + .note { margin-top:.5rem }
+.empty { color:var(--dim); font-style:italic }
+.err { color:var(--bad) }
+.warn-t { color:var(--warn) }
+.strong { font-weight:600 }
+.sub-line { font-size:.76rem; margin-top:.15rem }
+
+.err-box {
+  background:#1b0f0f; border:1px solid #5c2420; color:#ffb4ad;
+  padding:.75rem; border-radius:6px; font-size:.78rem; overflow-x:auto;
+}
+
+/* ---------- controls ---------- */
+
+.btn {
+  display:inline-block; background:var(--accent); color:#0b1020; border:0;
+  font:inherit; font-weight:600; font-size:.9rem; padding:.5rem 1rem;
+  border-radius:8px; cursor:pointer; transition:filter .12s;
+}
+.btn:hover { filter:brightness(1.08); text-decoration:none }
+.btn:disabled { opacity:.45; cursor:not-allowed; filter:none }
+.btn.ghost { background:transparent; color:var(--dim); border:1px solid var(--line) }
+.btn.ghost:hover { color:var(--ink) }
+.btn.danger-btn { background:var(--bad); color:#fff }
+
+input[type=text], input[type=search], select {
+  background:var(--panel-2); color:var(--ink); border:1px solid var(--line);
+  border-radius:8px; padding:.5rem .7rem; font:inherit; font-size:.9rem;
+}
+input:focus-visible, select:focus-visible, .btn:focus-visible {
+  outline:2px solid var(--accent); outline-offset:2px;
+}
+
+.upload { display:flex; gap:.75rem; align-items:center; flex-wrap:wrap }
+.upload label { font-size:.85rem; color:var(--dim); display:flex; gap:.4rem; align-items:center }
+.upload input[type=file] { font-size:.85rem; max-width:22rem }
+.check { cursor:pointer }
+
+.search { display:flex; gap:.5rem; align-items:center }
+.search input { flex:1 }
+
+.reset-form { display:flex; gap:.6rem; align-items:center; margin-top:1rem }
+
+.filters { display:flex; gap:.4rem; margin-bottom:.9rem; flex-wrap:wrap }
+.chip {
+  padding:.25rem .8rem; border:1px solid var(--line); border-radius:999px;
+  font:inherit; font-size:.8rem; color:var(--dim); background:transparent;
+  cursor:pointer;
+}
+.chip:hover { color:var(--ink) }
+.chip.on { color:#0b1020; background:var(--accent); border-color:var(--accent) }
+
+/* ---------- tables ---------- */
+
+table.grid { width:100%; border-collapse:collapse; font-size:.9rem }
+.grid th {
+  text-align:left; color:var(--dim); font-weight:500; font-size:.74rem;
+  text-transform:uppercase; letter-spacing:.06em;
+  padding:.4rem .6rem; border-bottom:1px solid var(--line); white-space:nowrap;
+}
+.grid td { padding:.6rem; border-bottom:1px solid var(--line); vertical-align:top }
+.grid tbody tr:last-child td { border-bottom:0 }
+.grid tbody tr:hover { background:var(--panel-2) }
+.grid .num { text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap }
+
+/* Key/value rows: the label is a heading, not data, so the values line up
+   however long the labels get. */
+.grid.kv th {
+  width:17rem; vertical-align:top; padding-top:.65rem;
+  text-transform:none; font-size:.85rem; letter-spacing:0; color:var(--ink);
+  font-weight:500;
+}
+.grid.kv tbody tr:hover { background:transparent }
+
+/* ---------- bits ---------- */
+
+.pill {
+  display:inline-block; padding:.1rem .55rem; border-radius:999px;
+  font-size:.74rem; border:1px solid var(--line); color:var(--dim);
+  margin-right:.3rem; white-space:nowrap;
+}
+.pill.done, .pill.v-ok { color:var(--ok); border-color:#1f6f33 }
+.pill.running, .pill.pending, .pill.v-partial { color:var(--warn); border-color:#6b5017 }
+.pill.failed, .pill.v-invalid { color:var(--bad); border-color:#5c2420 }
+.pill.hero { color:var(--accent); border-color:#2d4a7a }
+
+.meta { display:flex; gap:.9rem; flex-wrap:wrap; align-items:center;
+  color:var(--dim); font-size:.85rem }
+
+.stats { display:flex; gap:2rem; margin-top:1.25rem; flex-wrap:wrap }
+.stats div { display:flex; flex-direction:column }
+.stats b { font-size:1.6rem; font-weight:650; font-variant-numeric:tabular-nums }
+.stats span { color:var(--dim); font-size:.74rem; text-transform:uppercase;
+  letter-spacing:.06em }
+
+.bar { display:inline-block; vertical-align:middle; width:7rem; height:5px;
+  background:var(--panel-2); border-radius:999px; overflow:hidden }
+.bar i { display:block; height:100%; background:var(--accent); transition:width .3s }
+
+.job { display:flex; gap:1rem; align-items:center; justify-content:space-between;
+  padding:.6rem 0; border-bottom:1px solid var(--line) }
+.job:last-of-type { border-bottom:0 }
+
+pre.hand {
+  background:#0b0d12; border:1px solid var(--line); border-radius:8px;
+  padding:1rem; overflow-x:auto; font-size:.84rem; line-height:1.55;
+}
+
+/* Evidence crops. These are tiny source regions (a name plate, a stack line)
+   shown enlarged with pixelated scaling: they are the pixels the parser
+   actually saw, so smoothing them would hide the very artefact -- a badge
+   edge, a cursor -- that explains the read. */
+.ev-grid { display:grid; gap:.9rem; margin-top:.9rem;
+  grid-template-columns:repeat(auto-fill, minmax(230px, 1fr)) }
+figure.ev { margin:0; background:var(--panel-2); border:1px solid var(--line);
+  border-radius:8px; padding:.6rem }
+figure.ev img { display:block; width:100%; height:auto; border-radius:4px;
+  image-rendering:pixelated; background:#000 }
+figure.ev figcaption { margin-top:.5rem; font-size:.74rem; line-height:1.5 }
+
+@media (max-width: 720px) {
+  main { padding:1rem }
+  .stats { gap:1.25rem }
+  .grid.kv th { width:auto }
+}

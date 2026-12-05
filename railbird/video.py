@@ -45,6 +45,13 @@ class VideoInfo:
     fps: float
     duration: float
     sha256: str
+    # When the recording STARTED, from the container metadata, as an ISO-8601
+    # UTC string. QuickTime writes it and it is accurate to the second, which
+    # is better than anything that could be read off the screen -- the menu bar
+    # clock has minute resolution and would have to be OCR'd. None when the
+    # file carries no such tag, which happens once a video has been re-encoded
+    # or trimmed by a tool that drops metadata.
+    started_at: str | None = None
 
     @property
     def video_id(self) -> str:
@@ -84,7 +91,10 @@ def probe(path: str | Path) -> VideoInfo:
     out = subprocess.run(
         [_require("ffprobe"), "-v", "error", "-select_streams", "v:0",
          "-show_entries", "stream=width,height,avg_frame_rate",
-         "-show_entries", "format=duration", "-of", "json", str(p)],
+         "-show_entries", "stream_tags=creation_time",
+         "-show_entries", "format=duration",
+         "-show_entries", "format_tags=creation_time",
+         "-of", "json", str(p)],
         capture_output=True, check=False,
     )
     if out.returncode != 0:
@@ -95,10 +105,16 @@ def probe(path: str | Path) -> VideoInfo:
     st = data["streams"][0]
     num, _, den = st.get("avg_frame_rate", "0/1").partition("/")
     fps = float(num) / float(den) if den and float(den) else 0.0
+    fmt = data.get("format", {})
+    # The container tag and the stream tag normally agree; prefer the container
+    # and fall back, because a remux can leave one of the two behind.
+    started = (fmt.get("tags", {}).get("creation_time")
+               or st.get("tags", {}).get("creation_time"))
     return VideoInfo(
         path=str(p), width=int(st["width"]), height=int(st["height"]), fps=fps,
-        duration=float(data.get("format", {}).get("duration", 0.0) or 0.0),
+        duration=float(fmt.get("duration", 0.0) or 0.0),
         sha256=file_sha256(p),
+        started_at=started or None,
     )
 
 
