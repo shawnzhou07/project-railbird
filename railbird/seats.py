@@ -105,6 +105,34 @@ HERO_INK_HI = (18, 255, 255)
 NAME_V_MIN = 90
 NAME_S_MAX = 40
 GLYPH_H_MIN, GLYPH_H_MAX = 0.35, 1.8
+# How wide one component may be, as a fraction of the name crop, and still be
+# taken for name ink rather than plate chrome.
+#
+# The hero gets a looser cap because the hero mask is looser. An opponent's
+# name is gated on desaturation, which keeps the letters separate, so one
+# component is one glyph and anything half the plate wide is chrome. The
+# hero's orange mask deliberately reaches down to the antialiased stroke edges
+# (HERO_INK_LO), and at 1x that bridges adjacent letters into a SINGLE
+# component: measured over 50 failures on a 1440x1050 recording, 47 were one
+# blob 90px wide in a crop of 129 -- so the chrome filter threw away the name
+# itself, _name_ink returned None, and no crop ever reached tesseract.
+#
+# That one filter was the largest single source of flagged hands: the hero's
+# name was unreadable in 62 of 244 hands, against 1-4 for every other seat.
+#
+#     hero cap   1x hero names read   of which the hero's real name
+#     0.50 (2x)        91/157  58%          80
+#     0.80            153/157  97%         143
+#     0.95            155/157  99%         143, plus an opponent's name
+#                                          bled in from the next plate
+#
+# 0.95 is where the filter stops doing its job, so 0.80 is the edge rather
+# than a tuned number. It is NOT conditioned on capture scale, because it does
+# not need to be: at 2x the letters never merge, so no component reaches even
+# 0.5 and the cap never binds. Verified -- 163 hero seats on 2x frames give an
+# identical name histogram at 0.5 and 0.8.
+NAME_W_MAX = 0.5
+HERO_NAME_W_MAX = 0.8
 XPAD = 0   # multiples of stack height
 
 # --- Action badge -------------------------------------------------------------
@@ -281,7 +309,8 @@ def _name_ink(crop: np.ndarray, stack_h: int, hero: bool) -> np.ndarray | None:
     located = np.zeros_like(mask)
     for i in range(1, n):
         bh, bw = stats[i, 3], stats[i, 2]
-        if GLYPH_H_MIN * stack_h <= bh <= GLYPH_H_MAX * stack_h and bw <= 0.5 * w:
+        w_max = HERO_NAME_W_MAX if hero else NAME_W_MAX
+        if GLYPH_H_MIN * stack_h <= bh <= GLYPH_H_MAX * stack_h and bw <= w_max * w:
             located[labels == i] = 255
     if not located.any():
         return None

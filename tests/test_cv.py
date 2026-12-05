@@ -724,3 +724,24 @@ def test_a_frame_reads_titles_and_seats_in_one_pass_each():
     # ceiling is what matters: never one per window per stage.
     assert len(calls) <= 4, calls
     print(f"frame pass made {len(calls)} tesseract calls for {len(wins)} windows")
+
+
+def test_the_hero_name_cap_is_looser_and_only_the_hero_feels_it():
+    """The hero's merged letters must survive the plate-chrome filter.
+
+    The hero mask reaches into the antialiased stroke edges, which at 1x welds
+    adjacent letters into one component wider than half the plate -- so the
+    filter meant to drop the plate rim dropped the name. 47 of 50 measured
+    failures were exactly that. See HERO_NAME_W_MAX for the numbers.
+    """
+    from railbird.seats import HERO_NAME_W_MAX, NAME_W_MAX
+
+    assert HERO_NAME_W_MAX > NAME_W_MAX, \
+        "the hero's looser ink mask merges glyphs, so it needs a looser cap"
+    # Not so loose that the neighbouring plate's name can be taken for ink:
+    # measured, 0.95 pulled in an opponent's name.
+    assert HERO_NAME_W_MAX <= 0.9
+    # Opponents are gated on desaturation, which keeps glyphs apart; their cap
+    # is what rejects the flag and the seat badge and must stay tight.
+    assert NAME_W_MAX == 0.5
+    print(f"name width caps: opponents {NAME_W_MAX}, hero {HERO_NAME_W_MAX}")
