@@ -270,3 +270,71 @@ def test_opponent_api():
     assert body["sessions"] and body["player"]["aliases"]
     assert client.get("/api/opponents/0000000000000000").status_code == 404
     print("opponent api             ok (alias search, denominators)")
+
+
+def test_a_running_job_reports_elapsed_and_a_stall():
+    """"Running" alone cannot answer "why is this taking so long".
+
+    The worker is a daemon thread driving a process pool, so a job can stop
+    dead -- the pool breaks, or the server exits -- while the row still says
+    'running'. In the browser that is indistinguishable from a slow parse.
+    The heartbeat is what separates them, so it is pinned here.
+    """
+    from railbird.db.queries import STALL_AFTER_S, sessions
+
+    conn = connect(appmod.paths.db)
+    conn.execute(
+        """INSERT OR REPLACE INTO videos
+           (video_id, status, progress, created_at, heartbeat_at)
+           VALUES ('livejob', 'running', 0.25,
+                   datetime('now', '-100 seconds'),
+                   datetime('now', '-2 seconds'))""")
+    conn.execute(
+        """INSERT OR REPLACE INTO videos
+           (video_id, status, progress, created_at, heartbeat_at)
+           VALUES ('deadjob', 'running', 0.25,
+                   datetime('now', ?), datetime('now', ?))""",
+        (f"-{STALL_AFTER_S * 4} seconds", f"-{STALL_AFTER_S * 3} seconds"))
+    conn.commit()
+    rows = {r["video_id"]: r for r in sessions(conn)}
+    conn.close()
+
+    live = rows["livejob"]
+    assert live["stalled"] is False
+    assert 90 <= live["elapsed_s"] <= 130, live["elapsed_s"]
+    # A quarter done after ~100s has about 300s left; the estimate is
+    # extrapolated, not stored, so it only has to be in the right place.
+    assert 240 <= live["eta_s"] <= 380, live["eta_s"]
+
+    dead = rows["deadjob"]
+    assert dead["stalled"] is True, "a job with no heartbeat still looks healthy"
+    assert dead["eta_s"] is None, "a stalled job must not promise a finish time"
+
+    # A finished job is never described as stalled, however old it is.
+    done = next(r for r in rows.values() if r["status"] == "done")
+    assert done["stalled"] is False and done["eta_s"] is None
+    print("ingest liveness          ok (elapsed, eta, stall)")
+
+
+def test_jobs_left_running_by_a_dead_process_are_cleared_at_startup():
+    """A daemon thread cannot survive the server exiting, so nothing will ever
+    update its row again. Left alone it shows a progress bar for ever."""
+    from server.jobs import abandon_orphans
+
+    conn = connect(appmod.paths.db)
+    conn.execute("INSERT OR REPLACE INTO videos (video_id, status, progress)"
+                 " VALUES ('orphan', 'running', 0.4)")
+    conn.execute("INSERT OR REPLACE INTO videos (video_id, status, progress)"
+                 " VALUES ('queued', 'pending', 0.0)")
+    conn.commit(); conn.close()
+
+    assert abandon_orphans(appmod.paths) >= 2
+    conn = connect(appmod.paths.db)
+    rows = dict(conn.execute(
+        "SELECT video_id, status FROM videos WHERE video_id IN ('orphan','queued')"))
+    err = conn.execute(
+        "SELECT error FROM videos WHERE video_id='orphan'").fetchone()[0]
+    conn.close()
+    assert rows == {"orphan": "failed", "queued": "failed"}, rows
+    assert "again" in err, "the row must say what to do about it"
+    print("orphan sweep             ok (no bar that never moves)")

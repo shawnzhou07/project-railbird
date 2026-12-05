@@ -19,6 +19,11 @@ CREATE TABLE IF NOT EXISTS videos (
     started_at      TEXT,
     status          TEXT NOT NULL DEFAULT 'pending',  -- pending|running|done|failed
     progress        REAL NOT NULL DEFAULT 0.0,
+    -- Last time the worker reported progress. A status column alone cannot
+    -- tell a slow parse from a dead one: the worker is a daemon thread, so a
+    -- server restart or a broken process pool leaves the row saying 'running'
+    -- for ever. Elapsed time since this is what the UI shows as a stall.
+    heartbeat_at    TEXT,
     error           TEXT,
     parser_version  TEXT,
     created_at      TEXT NOT NULL DEFAULT (datetime('now'))

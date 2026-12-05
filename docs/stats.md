@@ -21,11 +21,31 @@ It is tempting to read "v2 — opponent search and stats" as one piece of work.
 It is three, with different costs and different owners.
 
 **Gate A — action sequence.** Who acted, in what order, with what kind of
-action. This is what nearly every PT3 stat is a function of. railbird has an
-`actions` table and `actions.py` does reconstruct into it, but at 1 fps the
-result is a *lower bound on what happened*, not a transcript: 13–27% of turns
-last under a second, so a sampled frame falls between them and the action is
-never seen. Gate A opens with v1.5 adaptive burst sampling.
+action. This is what nearly every PT3 stat is a function of, and `actions.py`
+already reconstructs it. **Measured, it is far less blocked on sampling than
+this document first claimed**, because the evidence it reads is persistent
+state rather than transient events: a seat's committed chips sit on the felt
+for the whole street, so a rise between any two samples is direct evidence of
+an action and gives its size. Three separate sub-problems, measured on two
+real recordings:
+
+| Sub-problem | Measurement | Blocked on |
+|---|---|---|
+| what happened, for how much | 1 fps recovers **93.9%** of the actions 8 fps sees (46 of 49) | nothing — works now |
+| order | 38.4% of actions share an interval at 1 fps, but **97%** of those (31 of 32) have one legal clockwise order | inference, not fps |
+| checks | elimination finds **44** against 26 pills, **1.7×**, and needs only that the street was seen | inference, not fps |
+
+The real limiter is neither: **the chip label is unreadable on ~60% of lit
+seat-frames** (commitment read on 40.0% and 43.3% of lit seat-frames on the
+two recordings). Of 13 independent pill events at 8 fps, 9 could not be
+adjudicated at all because the commitment was unreadable. So Gate A's binding
+constraint is OCR of the bet label, not sampling rate. Burst sampling buys the
+3% of order that a re-opened orbit makes genuinely ambiguous, and check-raise,
+which elimination cannot see because the raiser's commitment is non-zero.
+
+Caveat on sample size: only 4 of those 13 pill events were adjudicable, so the
+outright-miss rate of persistent state is **not** established by this and
+should be measured on a larger span before anything is built on it.
 
 **Gate B — per-street presence.** Who still held cards when the flop came
 down, when the turn came, at the end. This is NOT the same as Gate A and is
@@ -53,7 +73,7 @@ before anything promises `$/100`.
 
 | Gate | Needs | Status | Unlocks (count below) |
 |---|---|---|---|
-| A | action order + kind | v1.5 burst sampling | ~75 stats |
+| A | action order + kind | mostly **inference work now**; bet-label OCR is the real limiter | ~75 stats |
 | B | per-street seat presence | schema + tracker change | ~12 stats, many denominators |
 | C | pot attribution per player | **does not exist** | ~10 stats |
 
@@ -343,15 +363,11 @@ cannot distinguish a fold from a disconnect or a sit-out.
 | **Without Blind** | `amount_won + amount_blind` | C |
 | **Rake**, **MGR** | see PT3 | C |
 
-**A units trap worth stating loudly.** PT3's `BB/100` means **Big Bets** per
-100, where a Big Bet is *twice* the big blind — a fixed-limit convention.
-Modern no-limit usage is `bb/100`, big *blinds* per 100. The two differ by a
-factor of two and are written almost identically.
-
-railbird should use **bb/100 (big blinds)** and label it in lower case, and
-should never emit a stat called `BB/100`. Stacks are already read in big
-blinds (the "BB" suffix on the plate is the read anchor), so big blinds are
-also the natural unit here. This is a deliberate departure from PT3.
+**Units: big blinds, everywhere.** `bb/100` here is big *blinds* per 100
+hands, and that is the only rate unit this project uses. Stacks are already
+read in big blinds — the "BB" suffix on the plate is the read anchor — so
+nothing needs converting. Big Bets, the fixed-limit unit some trackers quote,
+are not used and no stat is named for them.
 
 ### 5.9 Dimensions, not statistics
 
@@ -413,7 +429,7 @@ more. Two consequences for implementation:
 
 | Item | PT3 | railbird | Why |
 |---|---|---|---|
-| `BB/100` | Big Bets (2× bb) | `bb/100`, big blinds | NL convention; stacks already in bb |
+| Rate unit | Big Bets | big blinds only | stacks are already read in bb |
 | Unobserved flags | cannot occur | `NULL`, third state | CV can fail to see a street |
 | Denominators | implicit | returned with every value | occlusion is not random |
 | Small samples | shown regardless | suppressed below a minimum | corpus is 10²–10³, not 10⁶ |
@@ -431,7 +447,11 @@ more. Two consequences for implementation:
    and `n_dealt`. Empty action flags at first; the shape is what matters.
 3. **Sample-size gating and denominator reporting in the UI**, before any
    action stat exists. If this is retrofitted it will not get done.
-4. **Gate A**, with v1.5. Then section 5.1 first — VPIP, PFR, 3Bet, Fold to
-   3Bet converge fastest and are what a player actually reads.
+4. **Gate A by inference, before v1.5**: the clockwise-order rule and checks
+   by elimination, both of which are rules over data already captured. Then
+   section 5.1 — VPIP, PFR, 3Bet, Fold to 3Bet converge fastest and are what a
+   player actually reads. Improving the bet-label read gates all of it and
+   should be measured first. v1.5 burst sampling is then needed only for
+   check-raise and for the ~3% of order a re-opened orbit makes ambiguous.
 5. **Gate C** only if pot attribution is costed and built. Until then, no
    stat in section 5.8 should appear in the UI, even greyed out.

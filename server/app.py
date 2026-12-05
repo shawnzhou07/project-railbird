@@ -34,7 +34,7 @@ from railbird.export import read_hands
 from railbird.render import render
 from railbird.video import VideoError
 
-from .jobs import Paths, register, start
+from .jobs import Paths, abandon_orphans, register, start
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = Path(os.environ.get("RAILBIRD_DATA", ROOT / "data")).resolve()
@@ -44,6 +44,11 @@ SAFE = re.compile(r"[^A-Za-z0-9._-]+")
 
 paths = Paths.under(DATA).ensure()
 app = FastAPI(title="railbird")
+
+# A job that was in flight when the last process exited can never finish: the
+# worker is a daemon thread and died with it. Clear those once at startup so
+# the browser never shows a progress bar that will not move again.
+abandon_orphans(paths)
 
 
 def safe_upload_name(raw: str | None) -> str:

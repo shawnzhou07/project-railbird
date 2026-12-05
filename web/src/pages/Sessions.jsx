@@ -1,7 +1,7 @@
 import { Link } from 'react-router-dom'
 import { api } from '../lib/api.js'
 import { useAsync } from '../lib/useAsync.js'
-import { duration, stake } from '../lib/format.js'
+import { duration, elapsed, stake } from '../lib/format.js'
 import { Bar, Failed, Loading, Pill, SessionName } from '../components.jsx'
 import { useEffect } from 'react'
 
@@ -80,7 +80,23 @@ export default function Sessions() {
                     <td>
                       {s.status === 'done' ? <Pill kind="done">done</Pill>
                         : s.status === 'failed' ? <Pill kind="failed">failed</Pill>
-                          : <><Pill kind="running">{s.status}</Pill><Bar value={s.progress} /></>}
+                          : (
+                            <>
+                              <Pill kind={s.stalled ? 'failed' : 'running'}>
+                                {s.stalled ? 'stalled' : s.status}</Pill>
+                              <Bar value={s.progress} />
+                              <div className="sub-line mono">
+                                {elapsed(s.elapsed_s)}
+                                {s.eta_s != null && !s.stalled
+                                  && <> · ~{elapsed(s.eta_s)} left</>}
+                              </div>
+                              {s.stalled && (
+                                <div className="sub-line warn-t">
+                                  no progress for {elapsed(s.since_beat_s)}
+                                </div>
+                              )}
+                            </>
+                          )}
                     </td>
                   </tr>
                 ))}

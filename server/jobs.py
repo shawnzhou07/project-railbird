@@ -79,13 +79,14 @@ def run(paths: Paths, video_id: str, video_path: Path, *, fps: float = 1.0,
         if now - last[0] < PROGRESS_EVERY:
             return
         last[0] = now
-        conn.execute("UPDATE videos SET progress = ? WHERE video_id = ?",
-                     (p.fraction or 0.0, video_id))
+        conn.execute("UPDATE videos SET progress = ?, heartbeat_at = datetime('now')"
+                     " WHERE video_id = ?", (p.fraction or 0.0, video_id))
         conn.commit()
 
     try:
         conn.execute(
-            "UPDATE videos SET status='running', progress=0.0, error=NULL WHERE video_id=?",
+            "UPDATE videos SET status='running', progress=0.0, error=NULL,"
+            " heartbeat_at=datetime('now') WHERE video_id=?",
             (video_id,))
         conn.commit()
         out = paths.out / f"{video_id}.jsonl"
@@ -103,6 +104,9 @@ def run(paths: Paths, video_id: str, video_path: Path, *, fps: float = 1.0,
         # videos already loaded -- their seats have to be rewritten too. The
         # hand tables are cleared and replayed from the artifacts; the videos
         # rows are left alone because they hold what no artifact carries.
+        conn.execute("UPDATE videos SET heartbeat_at = datetime('now')"
+                     " WHERE video_id = ?", (video_id,))
+        conn.commit()
         if link_players:
             hands, players = relink(paths.out)
             rebuild(conn, HAND_TABLES)
@@ -123,6 +127,28 @@ def run(paths: Paths, video_id: str, video_path: Path, *, fps: float = 1.0,
             "UPDATE videos SET status='failed', error=? WHERE video_id=?",
             (traceback.format_exc(limit=3), video_id))
         conn.commit()
+    finally:
+        conn.close()
+
+
+def abandon_orphans(paths: Paths) -> int:
+    """Fail any job left mid-flight by a previous process.
+
+    The worker is a daemon thread, so it does not survive the server exiting.
+    Nothing then ever updates its row and it reads 'running' for ever -- which
+    in the browser is indistinguishable from a parse that is merely slow. The
+    parse is cheap to repeat and writes no partial artifact, so the honest
+    thing at startup is to call these dead and let them be re-run.
+    """
+    conn = connect(paths.db)
+    try:
+        cur = conn.execute(
+            "UPDATE videos SET status='failed', error=? "
+            " WHERE status IN ('running','pending')",
+            ("interrupted: the server stopped while this was parsing. "
+             "Nothing was kept; ingest it again.",))
+        conn.commit()
+        return cur.rowcount
     finally:
         conn.close()
 

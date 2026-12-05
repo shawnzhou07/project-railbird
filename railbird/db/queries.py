@@ -200,6 +200,36 @@ def player_hands(conn: sqlite3.Connection, player_id: str,
 # Sessions. NOT the registry seam -- these work with identity switched off.
 # ---------------------------------------------------------------------
 
+# A parse writes progress every 0.4s, but the reload phase that follows writes
+# none, so a live job can legitimately go quiet. This is set well past that: it
+# is meant to catch a worker that is gone, not one that is busy.
+STALL_AFTER_S = 120
+
+
+def _ingest_state(r: dict) -> None:
+    """Describe an in-flight ingest: how long, how much longer, and whether
+    it is still breathing.
+
+    `status` alone cannot answer "why is this taking so long" -- it reads
+    'running' for a job that is working and for one whose process pool died
+    underneath it. The heartbeat separates them, and the estimate is only
+    offered once there is enough progress for it to mean anything.
+    """
+    if r.get("status") not in ("running", "pending"):
+        r["stalled"] = False
+        r["eta_s"] = None
+        return
+    beat = r.get("since_beat_s")
+    r["stalled"] = beat is not None and beat > STALL_AFTER_S
+    done, elapsed = r.get("progress") or 0.0, r.get("elapsed_s") or 0
+    # Below a few percent the extrapolation is dominated by startup and would
+    # show a wild number that the next poll contradicts. A stalled job gets no
+    # estimate at all: extrapolating from a worker that is not working makes
+    # the time remaining GROW with every poll, which reads as progress.
+    r["eta_s"] = (None if r["stalled"] or done <= 0.03
+                  else round(elapsed * (1 - done) / done))
+
+
 def sessions(conn: sqlite3.Connection) -> list[dict]:
     """One row per recording, described as a SESSION rather than as a file.
 
@@ -231,10 +261,19 @@ def sessions(conn: sqlite3.Connection) -> list[dict]:
                (SELECT COUNT(DISTINCT hp.player_id)
                   FROM hand_players hp JOIN hands h ON h.hand_id = hp.hand_id
                  WHERE h.video_id = v.video_id AND hp.player_id IS NOT NULL
-                   AND hp.is_hero = 0) AS opponents
+                   AND hp.is_hero = 0) AS opponents,
+               -- Both clocks are SQLite's own UTC, so these are computed here
+               -- rather than in the browser: created_at carries no zone and
+               -- subtracting it from a local Date is off by the offset.
+               CAST(strftime('%s','now') - strftime('%s', v.created_at)
+                    AS INTEGER) AS elapsed_s,
+               CASE WHEN v.heartbeat_at IS NULL THEN NULL ELSE
+                    CAST(strftime('%s','now') - strftime('%s', v.heartbeat_at)
+                         AS INTEGER) END AS since_beat_s
           FROM videos v
       ORDER BY COALESCE(v.started_at, v.created_at) DESC, v.rowid DESC"""))
     for r in rows:
+        _ingest_state(r)
         total = r["hands"] or 0
         r["flagged"] = total - (r["hands_ok"] or 0)
         r["flagged_pct"] = (100.0 * r["flagged"] / total) if total else None
