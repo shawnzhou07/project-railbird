@@ -535,11 +535,17 @@ def read_table(frame: np.ndarray, window: windows_mod.TableWindow, slot: int) ->
 
 
 def read_frame(frame: np.ndarray, frame_index: int, *,
-               green_v_min: int = 80) -> FrameState:
-    """Read every table window visible in one frame."""
+               green_v_min: int = 80, red_v_min: int = 100) -> FrameState:
+    """Read every table window visible in one frame.
+
+    The two V floors are below the values CLAUDE.md documents, because those
+    were measured on bright 2x footage and reject every unfocused window on a
+    dim or 1x capture. See GREEN_V_MIN and RED_V_MIN in windows.py.
+    """
     h, w = frame.shape[:2]
     state = FrameState(frame_index=frame_index, width=w, height=h)
-    found = windows_mod.detect_windows(frame, green_v_min=green_v_min)
+    found = windows_mod.detect_windows(frame, green_v_min=green_v_min,
+                                       red_v_min=red_v_min)
     # Reading order, top row then bottom. Banded on y because two windows in the
     # same row sit a few pixels apart vertically and a raw y sort interleaves
     # them, which would make the slot number jump between frames.

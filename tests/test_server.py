@@ -448,3 +448,59 @@ def test_tables_counts_what_was_open_at_once_not_what_was_played():
     # Genuinely six-tabling reads as six.
     assert _tables_at_once([(0, 900)] * 6) == 6
     print("tables at once           ok (handover is not a fifth table)")
+
+
+def test_a_parse_that_never_saw_a_table_is_a_failure_not_an_empty_success():
+    """Zero windows across a whole recording must not report `done`.
+
+    This is the exact shape of a bug that shipped: two 1440x1050 recordings
+    parsed end to end without error, wrote empty artifacts and showed a green
+    `done` pill against zero hands. Every layer agreed it had worked. The only
+    way to tell was to notice that a 28-minute session had no hands in it.
+    """
+    import railbird.video as videomod
+    from railbird import pipeline
+    from server import jobs
+
+    sha = "notables00000001" + "0" * 48
+    vid = sha[:16]                       # video_id is content-addressed
+    conn = connect(appmod.paths.db)
+    conn.execute(
+        """INSERT OR REPLACE INTO videos
+           (video_id, path, sha256, width, height, fps, duration_s, status, progress)
+           VALUES (?,?,?,?,?,?,?,'pending',0.0)""",
+        (vid, "/tmp/blank.mov", sha, 1440, 1050, 55.5, 1689.0))
+    conn.commit()
+    conn.close()
+
+    info = videomod.VideoInfo(
+        path="/tmp/blank.mov", sha256=sha, width=1440, height=1050,
+        fps=55.5, duration=1689.0)
+    empty = pipeline.ParseResult(video=info, sessions=[], hands=[],
+                                 frames_read=1689, frames_with_tables=0)
+    assert empty.saw_no_tables, "1689 frames, no tables: that is a failed parse"
+
+    real_parse = jobs.parse
+    jobs.parse = lambda *a, **kw: empty
+    try:
+        jobs.run(appmod.paths, vid, Path("/tmp/blank.mov"))
+    finally:
+        jobs.parse = real_parse
+
+    conn = connect(appmod.paths.db)
+    status, error = conn.execute(
+        "SELECT status, error FROM videos WHERE video_id=?", (vid,)).fetchone()
+    conn.execute("DELETE FROM videos WHERE video_id=?", (vid,))
+    conn.commit()
+    conn.close()
+    assert status == "failed", f"tableless parse reported {status!r}"
+    # A person reads this in a browser, so it says what happened, not a stack.
+    assert "Traceback" not in error, error
+    assert "1689" in error and "1440x1050" in error, error
+    assert "traffic-light" in error, error
+
+    # And a parse that DID see tables is untouched by the new check.
+    ok = pipeline.ParseResult(video=info, sessions=[], hands=[],
+                              frames_read=1689, frames_with_tables=1200)
+    assert not ok.saw_no_tables
+    print("tableless parse          ok (fails loudly, readable reason)")

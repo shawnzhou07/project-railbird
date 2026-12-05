@@ -29,6 +29,16 @@ from railbird.video import probe
 PROGRESS_EVERY = 0.4
 
 
+class NoTablesFound(RuntimeError):
+    """A parse completed but never detected a single table window.
+
+    Raised so the ingest row records a failure. Without it the parse looks
+    like a clean success at every layer -- it finishes, writes an artifact and
+    sets `done` -- and the only evidence of trouble is a session row with no
+    hands on it.
+    """
+
+
 @dataclass
 class Paths:
     uploads: Path
@@ -117,9 +127,30 @@ def run(paths: Paths, video_id: str, video_path: Path, *, fps: float = 1.0,
         else:
             # Identity off: load this video alone and touch nothing else.
             load_hands(conn, result.hands)
+        if result.saw_no_tables:
+            # A parse that never found a table is a failure, not an empty
+            # success. Reporting `done` here is what left two recordings
+            # sitting in the browser with no hands and nothing to explain why.
+            raise NoTablesFound(
+                f"No table window was found in any of the "
+                f"{result.frames_read} sampled frames "
+                f"({result.video.width}x{result.video.height}).\n\n"
+                f"Window detection keys on the macOS traffic-light buttons, "
+                f"so this means they were never recognised: a title bar "
+                f"cropped out of the capture, a theme that draws them "
+                f"differently, or a capture scale or colour profile outside "
+                f"the range the detector handles.")
         conn.execute(
             "UPDATE videos SET status='done', progress=1.0 WHERE video_id=?",
             (video_id,))
+        conn.commit()
+    except NoTablesFound as exc:
+        # Expected enough to deserve a readable message rather than a
+        # traceback: the cause is in the footage or the detector, and the
+        # person reading it is looking at a browser, not a stack.
+        conn.execute(
+            "UPDATE videos SET status='failed', progress=1.0, error=?"
+            " WHERE video_id=?", (str(exc), video_id))
         conn.commit()
     except Exception:
         # The row is the only place a failure can be seen from the browser, so

@@ -514,3 +514,83 @@ def test_plate_border_is_not_part_of_the_name():
                  "G Stepanyan", "yixn2026"):
         assert strip(good) == good, good
     print("name plate border        ok (stripped; real punctuation kept)")
+
+
+def _synthetic_window(scale: float):
+    """A minimal macOS-style window drawn at `scale`, 1.0 being 2x footage.
+
+    Built rather than loaded because frames/ is gitignored, so a real-frame
+    test for this would skip on a clean checkout -- and the claim under test is
+    precisely that detection does not depend on the capture scale.
+    """
+    import cv2
+    import numpy as np
+
+    def s(v):
+        return max(1, int(round(v * scale)))
+
+    left, top, w, h = s(50), s(40), s(400), s(300)
+    frame = np.full((top + h + s(60), left + w + s(60), 3), 90, np.uint8)
+    # Window body: dark felt, deliberately noisy so no body row is mistaken
+    # for the flat bottom border.
+    rng = np.random.default_rng(0)
+    frame[top:top + h, left:left + w] = rng.integers(
+        15, 36, (h, w, 3), dtype=np.int16).astype(np.uint8)
+    # Flat title band, then the bottom border row.
+    frame[top:top + s(56), left:left + w] = 24
+    frame[top + h - 1, left:left + w] = 58
+
+    ry = top + s(28)
+    rx = left + s(20)
+    spacing = 40.0 * scale
+    radius = max(2, int(round(9 * scale)))
+    for i, bgr in enumerate(((60, 95, 255), (0, 189, 255), (62, 200, 39))):
+        cv2.circle(frame, (int(round(rx + i * spacing)), ry), radius, bgr, -1)
+    return frame, (left, top, w, h)
+
+
+def test_window_detection_is_scale_invariant():
+    """The same window is found at 2x and at 1x.
+
+    The detector used to hardcode the 2x pixel measurements -- lights ~18px
+    across, spaced 40px. A 1x capture halves every one of those at once, which
+    silently produced zero windows (and so zero hands, reported as a clean
+    `done`) across two entire recordings of good 4-table footage.
+    """
+    from railbird.windows import detect_windows
+
+    for scale in (1.0, 0.5):
+        frame, (left, top, w, h) = _synthetic_window(scale)
+        wins = detect_windows(frame)
+        assert len(wins) == 1, f"scale {scale}: got {len(wins)} windows"
+        win = wins[0]
+        assert abs(win.scale - scale) < 0.08, (scale, win.scale)
+        assert win.bbox is not None, f"scale {scale}: no extents"
+        bx, by, bw, bh = win.bbox
+        # Extents are recovered in the frame's own pixels, so they track scale.
+        assert abs(bx - left) <= 2 and abs(by - top) <= 2, (win.bbox, left, top)
+        assert abs(bw - w) <= 4 and abs(bh - h) <= 4, (win.bbox, w, h)
+    print("window scale invariance  ok (one window at 2x and at 1x)")
+
+
+def test_scale_invariance_rejects_mismatched_lights():
+    """Three lights at a plausible pitch are not a window if the sizes are wrong.
+
+    Dropping the absolute area/width filters is only safe because the triplet
+    must be self-consistent: evenly spaced AND sized in proportion to that
+    spacing. Without this, loosening the filters for 1x would let noise through
+    at 2x.
+    """
+    import cv2
+    from railbird.windows import detect_windows
+
+    frame, _ = _synthetic_window(1.0)
+    # Same positions, but lights far too small for a 40px pitch.
+    frame_bad, _ = _synthetic_window(1.0)
+    ry, rx = 40 + 28, 50 + 20
+    for i, bgr in enumerate(((60, 95, 255), (0, 189, 255), (62, 200, 39))):
+        cv2.circle(frame_bad, (int(rx + i * 40), ry), 9, (24, 24, 24), -1)
+        cv2.circle(frame_bad, (int(rx + i * 40), ry), 2, bgr, -1)
+    assert len(detect_windows(frame)) == 1, "control frame should detect"
+    assert detect_windows(frame_bad) == [], "undersized lights must be rejected"
+    print("triplet size consistency ok (undersized lights rejected)")

@@ -1,8 +1,10 @@
 """Locate GGPoker table windows in a macOS screen-capture frame.
 
 A window is found by its macOS traffic-light buttons: a red, yellow and green
-disc at the same y, evenly spaced ~40px. The colour and blob parameters are the
-ones recorded in CLAUDE.md and are deliberately not retuned here.
+disc at the same y, evenly spaced. The colour and blob parameters are the ones
+recorded in CLAUDE.md and are deliberately not retuned here; what IS different
+is that the spacing is measured off the lights rather than assumed, so the same
+parameters work at any capture scale. See REF_SPACING.
 
 The detector also recovers each window's EXTENTS. CLAUDE.md requires this:
 window size varies with how many tables are tiled, so every seat anchor has to
@@ -33,8 +35,24 @@ import numpy as np
 
 # --- Traffic-light colour, from CLAUDE.md's verified findings ---------------
 # OpenCV HSV: H 0-180, S/V 0-255.
-RED_RANGES = (((0, 120, 120), (8, 255, 255)), ((172, 120, 120), (180, 255, 255)))
-YELLOW_RANGES = (((18, 120, 120), (32, 255, 255)),)
+# CLAUDE.md records V>120 for red. On the 1440x1050 captures an unfocused red
+# button PEAKS at V=119-122 (S=196-253), so the documented floor keeps one or
+# two pixels per light and no blob survives the area filter -- yellow and green
+# were found at all four corners and red at none. Measured over 20 frames from
+# four recordings, any floor from 110 down detects 4/4 windows on every 1x
+# frame and leaves the 2x frames bit-identical; 100 is taken for margin, the
+# same way GREEN_V_MIN's override sits below its documented value.
+RED_V_MIN = 120
+RED_RANGES = (((0, 120, RED_V_MIN), (8, 255, 255)),
+              ((172, 120, RED_V_MIN), (180, 255, 255)))
+# CLAUDE.md records H 18-32 for yellow. The 1440x1050 captures measure H=17 on
+# every one of the four yellow buttons, focused (V=250) and unfocused (V=125)
+# alike -- a colour-profile difference in that capture, not a dimming artifact,
+# and it rejected every window in two whole recordings. The floor is lowered by
+# the measured shortfall plus a little margin; it stays clear of red, which
+# tops out at H=8. The triplet rule is what carries the selectivity here.
+YELLOW_H_MIN = 14
+YELLOW_RANGES = (((YELLOW_H_MIN, 120, 120), (32, 255, 255)),)
 GREEN_H_MIN, GREEN_H_MAX = 40, 85
 GREEN_S_MIN = 100
 # CLAUDE.md records V>100 for green. On this corpus an unfocused window's green
@@ -53,6 +71,40 @@ WIDTH_MIN, WIDTH_MAX = 9, 36
 Y_TOLERANCE = 6
 SPACING = 40.0
 SPACING_TOLERANCE = 10.0
+
+# --- Capture scale ---------------------------------------------------------
+# Every pixel constant here was measured on 2x (Retina) captures, where the
+# traffic lights are ~18px across and spaced 40px apart. A 1x capture of the
+# same desktop halves all of it: on a 1440x1050 recording the lights measure
+# 7-8px wide, area 45-50, spaced 20px -- through the floor of AREA_MIN,
+# WIDTH_MIN and the SPACING window simultaneously. The detector found zero
+# windows in two whole recordings of otherwise clean, fully-titled 4-table
+# footage, and the parse reported `done` with no hands and no error.
+#
+# The fix is not to loosen the documented numbers -- that would admit noise at
+# 2x. Instead the red->yellow gap IS the scale: it is measured per triplet, the
+# green light is then required at exactly twice it, and every pixel constant is
+# multiplied by s / REF_SPACING. At 2x the scale is 1.0 and the documented
+# values apply unchanged, so nothing is retuned for the footage that works.
+REF_SPACING = SPACING
+SCALE_MIN, SCALE_MAX = 0.4, 1.3
+
+# Candidates are generated before the scale is known, so they are filtered only
+# on aspect and the widest band any supported scale could produce. The scaled
+# filters are applied to the triplet afterwards, once s is in hand.
+CAND_WIDTH_MIN = max(3, int(WIDTH_MIN * SCALE_MIN))
+CAND_WIDTH_MAX = int(WIDTH_MAX * SCALE_MAX)
+CAND_AREA_MIN = int(AREA_MIN * SCALE_MIN ** 2)
+CAND_AREA_MAX = int(AREA_MAX * SCALE_MAX ** 2)
+# Coarse prefilters, at the loosest scale, before the exact ones.
+CAND_GAP_MIN = REF_SPACING * SCALE_MIN - SPACING_TOLERANCE * SCALE_MIN
+CAND_GAP_MAX = REF_SPACING * SCALE_MAX + SPACING_TOLERANCE * SCALE_MAX
+CAND_DY = Y_TOLERANCE * SCALE_MAX
+
+# A light's width as a fraction of the triplet spacing: 18/40 at 2x, 7.5/20 at
+# 1x. This is what stops three unrelated coloured specks at a plausible pitch
+# from passing as a window.
+WIDTH_RATIO_MIN, WIDTH_RATIO_MAX = 0.25, 0.65
 
 # --- Title strip, from CLAUDE.md -------------------------------------------
 TITLE_DY = 18
@@ -79,6 +131,10 @@ class TableWindow:
     recovered. `clipped` names the frame edges the window runs off, so a caller
     can tell a measured extent from a truncated one.
     `title_strip` is the (x, y, w, h) crop that title.py reads.
+    `scale` is the capture scale this window was found at, 1.0 being the 2x
+    footage every constant in this module was measured on. A 1x recording
+    reports 0.5. Downstream code that upscales a crop for OCR should divide by
+    it, since a glyph is half as tall at 0.5 for the same on-screen text.
     """
 
     lights: tuple[tuple[int, int], tuple[int, int], tuple[int, int]]
@@ -86,6 +142,7 @@ class TableWindow:
     bbox: tuple[int, int, int, int] | None = None
     clipped: tuple[str, ...] = ()
     title: str | None = None
+    scale: float = 1.0
 
     @property
     def x(self) -> int:
@@ -103,36 +160,77 @@ def _mask(hsv: np.ndarray, ranges) -> np.ndarray:
     return out
 
 
-def _blob_centres(mask: np.ndarray) -> list[tuple[int, int]]:
+def _blob_candidates(mask: np.ndarray) -> list[tuple[int, int, int]]:
+    """Roundish blobs as (cx, cy, width), at any supported capture scale.
+
+    The width is carried through because the triplet rule needs it: the scale
+    is not known until a red and a yellow light have been paired, and the
+    documented area/width filters can only be applied after that.
+    """
     n, _, stats, centroids = cv2.connectedComponentsWithStats(mask, connectivity=8)
-    centres = []
+    out = []
     for i in range(1, n):
         w = stats[i, cv2.CC_STAT_WIDTH]
         h = stats[i, cv2.CC_STAT_HEIGHT]
         area = stats[i, cv2.CC_STAT_AREA]
-        if not (AREA_MIN <= area <= AREA_MAX):
+        if not (CAND_AREA_MIN <= area <= CAND_AREA_MAX):
             continue
-        if not (WIDTH_MIN <= w <= WIDTH_MAX):
+        if not (CAND_WIDTH_MIN <= w <= CAND_WIDTH_MAX):
             continue
         if h == 0 or not (ASPECT_MIN <= w / h <= ASPECT_MAX):
             continue
         cx, cy = centroids[i]
-        centres.append((int(round(cx)), int(round(cy))))
-    return centres
+        out.append((int(round(cx)), int(round(cy)), int(w)))
+    return out
 
 
-def _nearest(points, want_x: float, want_y: int):
-    best, best_d = None, None
-    for px, py in points:
-        if abs(py - want_y) > Y_TOLERANCE:
+def _fits_scale(width: float, spacing: float) -> bool:
+    """Is a light's width consistent with the spacing of its own triplet?"""
+    if spacing <= 0:
+        return False
+    if not (WIDTH_RATIO_MIN <= width / spacing <= WIDTH_RATIO_MAX):
+        return False
+    scale = spacing / REF_SPACING
+    return (WIDTH_MIN * scale <= width <= WIDTH_MAX * scale)
+
+
+def _find_triplet(red, yellows, greens):
+    """Best (yellow, green, spacing) for one red light, or None.
+
+    The red->yellow gap is MEASURED and becomes the triplet's scale; the green
+    light must then sit at twice that gap, and all three widths must match it.
+    Requiring even spacing and self-consistent sizes is what lets the absolute
+    thresholds go, without letting noise in.
+    """
+    rx, ry, rw = red
+    best = None
+    for yx, yy, yw in yellows:
+        s = yx - rx
+        if not (CAND_GAP_MIN <= s <= CAND_GAP_MAX):
             continue
-        d = abs(px - want_x)
-        if best_d is None or d < best_d:
-            best, best_d = (px, py), d
-    return best
+        scale = s / REF_SPACING
+        if not (SCALE_MIN <= scale <= SCALE_MAX):
+            continue
+        dy = max(1.0, Y_TOLERANCE * scale)
+        tol = max(1.0, SPACING_TOLERANCE * scale)
+        if abs(yy - ry) > dy:
+            continue
+        if not (_fits_scale(rw, s) and _fits_scale(yw, s)):
+            continue
+        for gx, gy, gw in greens:
+            off = abs(gx - yx - s)
+            if off > tol or abs(gy - ry) > dy:
+                continue
+            if not _fits_scale(gw, s):
+                continue
+            if best is None or off < best[0]:
+                best = (off, (yx, yy), (gx, gy), s)
+    if best is None:
+        return None
+    return best[1], best[2], best[3]
 
 
-def _title_band_extent(frame: np.ndarray, rx: int, ry: int):
+def _title_band_extent(frame: np.ndarray, rx: int, ry: int, scale: float = 1.0):
     """Left, right and top of the window, from its flat title-bar band.
 
     Returns (left, right, top) or None when the seed is not on a flat band.
@@ -152,14 +250,16 @@ def _title_band_extent(frame: np.ndarray, rx: int, ry: int):
     luminance ~78 against a bar at ~24, which is far outside TITLE_TOL.
     """
     h, w = frame.shape[:2]
-    seed_y = ry - TITLE_SEED_DY
+    seed_dy = max(2, int(round(TITLE_SEED_DY * scale)))
+    row_span = max(1, int(round(TITLE_ROW_SPAN * scale)))
+    seed_y = ry - seed_dy
     if seed_y < 0 or not (0 <= rx < w):
         return None
     ref = frame[seed_y, rx].astype(int)
 
     lefts, rights = [], []
-    for y in range(max(0, seed_y - TITLE_ROW_SPAN),
-                   min(h, seed_y + TITLE_ROW_SPAN + 1)):
+    for y in range(max(0, seed_y - row_span),
+                   min(h, seed_y + row_span + 1)):
         row = frame[y].astype(int)
         if np.abs(row[rx] - ref).max() > TITLE_TOL:
             continue            # that row is not on the bar at all
@@ -181,16 +281,18 @@ def _title_band_extent(frame: np.ndarray, rx: int, ry: int):
     while top > 0 and close_col[top - 1]:
         top -= 1
 
-    if right - left + 1 < MIN_WINDOW_SIDE:
+    if right - left + 1 < MIN_WINDOW_SIDE * scale:
         return None
     return left, right, top
 
 
-def _bottom_edge(frame: np.ndarray, left: int, right: int, title_bottom: int):
+def _bottom_edge(frame: np.ndarray, left: int, right: int, title_bottom: int,
+                 scale: float = 1.0):
     """First border row below the title bar, or None if the window is clipped."""
     h = frame.shape[0]
-    x0 = min(left + EDGE_INSET, right)
-    x1 = max(right - EDGE_INSET, x0 + 1)
+    inset = max(1, int(round(EDGE_INSET * scale)))
+    x0 = min(left + inset, right)
+    x1 = max(right - inset, x0 + 1)
     band = frame[:, x0 : x1 + 1].mean(axis=2)
     for y in range(title_bottom, h):
         row = band[y]
@@ -200,22 +302,24 @@ def _bottom_edge(frame: np.ndarray, left: int, right: int, title_bottom: int):
     return None
 
 
-def window_extents(frame: np.ndarray, lights):
+def window_extents(frame: np.ndarray, lights, scale: float = 1.0):
     """Recover (bbox, clipped) for one light triplet.
 
     bbox is (x, y, w, h); clipped names the frame edges the window runs off.
-    Returns (None, ()) when the title band could not be read.
+    Returns (None, ()) when the title band could not be read. `scale` is the
+    capture scale from the triplet spacing; every pixel offset below is
+    measured at 2x and multiplied by it.
     """
     h, w = frame.shape[:2]
     (rx, ry), _, _ = lights
-    band = _title_band_extent(frame, rx, ry)
+    band = _title_band_extent(frame, rx, ry, scale)
     if band is None:
         return None, ()
     left, right, top = band
 
     # The title bar ends a little below the lights; start the scan under it.
-    title_bottom = ry + TITLE_SEED_DY + 4
-    bottom = _bottom_edge(frame, left, right, title_bottom)
+    title_bottom = ry + int(round((TITLE_SEED_DY + 4) * scale))
+    bottom = _bottom_edge(frame, left, right, title_bottom, scale)
     clipped: list[str] = []
     if bottom is None:
         bottom = h - 1
@@ -229,50 +333,55 @@ def window_extents(frame: np.ndarray, lights):
     if top <= 0:
         clipped.append("top")
 
-    if bottom - top + 1 < MIN_WINDOW_SIDE:
+    if bottom - top + 1 < MIN_WINDOW_SIDE * scale:
         return None, ()
     return (left, top, right - left + 1, bottom - top + 1), tuple(clipped)
 
 
-def detect_windows(frame: np.ndarray, *, green_v_min: int = GREEN_V_MIN) -> list[TableWindow]:
+def detect_windows(frame: np.ndarray, *, green_v_min: int = GREEN_V_MIN,
+                   red_v_min: int = RED_V_MIN) -> list[TableWindow]:
     """Return the table windows found in a BGR frame, ordered top-left first.
 
-    `green_v_min` is the V floor of the green traffic light. The default is the
-    value CLAUDE.md documents; see GREEN_V_MIN.
+    `green_v_min` and `red_v_min` are the V floors of those traffic lights. The
+    defaults are the values CLAUDE.md documents; both are too high for a dim or
+    1x capture, so the pipeline passes its own measured floors. See GREEN_V_MIN
+    and RED_V_MIN.
     """
     hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
     green_ranges = (
         ((GREEN_H_MIN, GREEN_S_MIN, green_v_min), (GREEN_H_MAX, 255, 255)),
     )
-    reds = _blob_centres(_mask(hsv, RED_RANGES))
-    yellows = _blob_centres(_mask(hsv, YELLOW_RANGES))
-    greens = _blob_centres(_mask(hsv, green_ranges))
+    red_ranges = (((0, 120, red_v_min), (8, 255, 255)),
+                  ((172, 120, red_v_min), (180, 255, 255)))
+    reds = _blob_candidates(_mask(hsv, red_ranges))
+    yellows = _blob_candidates(_mask(hsv, YELLOW_RANGES))
+    greens = _blob_candidates(_mask(hsv, green_ranges))
 
     windows: list[TableWindow] = []
-    for rx, ry in sorted(reds, key=lambda p: (p[1], p[0])):
-        yel = _nearest(yellows, rx + SPACING, ry)
-        grn = _nearest(greens, rx + 2 * SPACING, ry)
-        if yel is None or grn is None:
+    for red in sorted(reds, key=lambda p: (p[1], p[0])):
+        found = _find_triplet(red, yellows, greens)
+        if found is None:
             continue
-        if abs(yel[0] - rx - SPACING) > SPACING_TOLERANCE:
-            continue
-        if abs(grn[0] - yel[0] - SPACING) > SPACING_TOLERANCE:
-            continue
+        yel, grn, spacing = found
+        scale = spacing / REF_SPACING
+        rx, ry, _ = red
         lights = ((rx, ry), yel, grn)
-        bbox, clipped = window_extents(frame, lights)
+        bbox, clipped = window_extents(frame, lights, scale)
 
         gx, gy = grn
-        sx = gx + TITLE_X_OFFSET
-        sy = max(0, gy - TITLE_DY)
-        sh = min(frame.shape[0], gy + TITLE_DY) - sy
+        dy = max(1, int(round(TITLE_DY * scale)))
+        sx = gx + int(round(TITLE_X_OFFSET * scale))
+        sy = max(0, gy - dy)
+        sh = min(frame.shape[0], gy + dy) - sy
         limit = frame.shape[1] if bbox is None else bbox[0] + bbox[2]
-        sw = max(0, min(limit - sx, TITLE_WIDTH))
+        sw = max(0, min(limit - sx, int(round(TITLE_WIDTH * scale))))
         windows.append(
             TableWindow(
                 lights=lights,
                 title_strip=(sx, sy, sw, max(0, sh)),
                 bbox=bbox,
                 clipped=clipped,
+                scale=scale,
             )
         )
     return sorted(windows, key=lambda win: (win.y, win.x))

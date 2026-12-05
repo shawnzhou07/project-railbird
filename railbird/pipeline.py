@@ -48,10 +48,25 @@ class ParseResult:
     sessions: list[TableSession]
     hands: list[Hand]
     frames_read: int
+    # Sampled frames in which at least one table window was detected. Zero
+    # here means the detector never saw a table in the whole recording, which
+    # is a failed parse however cleanly it ran -- see `saw_no_tables`.
+    frames_with_tables: int = 0
     evidence_kept: int = 0
     # Empty when identity resolution is switched off. Nothing else depends on
     # it -- see the scope note in CLAUDE.md and the seam in registry.py.
     players: list[Player] = field(default_factory=list)
+
+    @property
+    def saw_no_tables(self) -> bool:
+        """True when frames were read but no table window was ever found.
+
+        Worth its own flag because it is indistinguishable from success at
+        every other layer: the parse completes, writes an empty artifact and
+        reports done. Two full recordings were ingested that way, and the only
+        symptom was an empty row in the browser with no error on it.
+        """
+        return self.frames_read > 0 and self.frames_with_tables == 0
 
     @property
     def validity_counts(self) -> dict[str, int]:
@@ -161,6 +176,7 @@ def parse(path: str | Path, *, out: str | Path | None = None, fps: float = 1.0,
         write_hands(out, hands)
     return ParseResult(video=info, sessions=sessions, hands=hands,
                        frames_read=len(states), players=players,
+                       frames_with_tables=sum(1 for s in states if s.tables),
                        evidence_kept=kept)
 
 
