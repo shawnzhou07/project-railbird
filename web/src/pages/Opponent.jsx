@@ -9,7 +9,7 @@ export default function Opponent() {
   const { data, loading, error, reload } = useAsync(() => api.opponent(id), [id])
   if (loading && !data) return <Loading what="Loading opponent" />
   if (error) return <Failed error={error} onRetry={reload} />
-  const { player: p, sessions, hands } = data
+  const { player: p, stats, sessions, hands } = data
 
   return (
     <>
@@ -61,12 +61,64 @@ export default function Opponent() {
         hand(s) are excluded and counted rather than dropped: occlusion clusters
         by table and seat, so a rate quoted without its exclusions is biased
         exactly where it matters.</p>
-        <p className="note"><strong>Not here yet:</strong> WTSD%, 3bet%, VPIP
-        and the rest of the usual battery. Every one is a function of who acted
-        and in what order, and turn order is not recoverable at the rates this
-        parses at — 13–27% of turns last under a second, so a sampled frame
-        falls between them. Those arrive with v1.5 burst sampling, not with a
-        better query.</p>
+      </section>
+
+      <section className="card">
+        <h2>Statistics
+          <span className="dim"> ({stats.dealt} hand{stats.dealt === 1 ? '' : 's'})</span>
+        </h2>
+
+        {!stats.dealt ? (
+          <p className="dim">No clean hands with this player dealt in.</p>
+        ) : (
+          <table className="grid"><thead><tr>
+            <th>stat</th><th className="num">value</th>
+            <th className="num">95% range</th><th className="num">n</th>
+          </tr></thead><tbody>
+            {stats.rates.map((r) => (
+              <tr key={r.key}>
+                <td><strong>{r.label}</strong>
+                  <div className="sub-line dim">{r.note}</div></td>
+                <td className="num">
+                  <span className={r.readable ? 'strong' : 'dim'}>
+                    {r.value == null ? '—' : `${r.value}%`}</span>
+                  {!r.readable && <div className="sub-line dim">too few hands</div>}
+                </td>
+                {/* The interval is the honest headline. Over tens of hands a
+                    point estimate alone implies precision that is not there:
+                    16% over 50 hands is anywhere from 8% to 29%. */}
+                <td className="num mono dim">
+                  {r.lo == null ? '—' : `${r.lo} – ${r.hi}`}
+                </td>
+                <td className="num dim">{r.k} / {r.n}</td>
+              </tr>
+            ))}
+          </tbody></table>
+        )}
+
+        <p className="note"><strong>Read the range, not the number.</strong> These
+        are proportions over tens of hands, so the 95% interval is wide — and it
+        is the interval, not the point estimate, that says what is known. A rate
+        over fewer than {stats.min_hands} hands is marked rather than hidden,
+        because the hands are real even when the rate is not yet informative.</p>
+
+        <p className="note"><strong>VPIP and PFR are understated.</strong> {stats.caveat}</p>
+
+        {(!!stats.excluded.flagged || !!stats.excluded.not_dealt) && (
+          <p className="note"><strong>Excluded:</strong>{' '}
+            {stats.excluded.flagged} flagged hand(s), and{' '}
+            {stats.excluded.not_dealt} where this seat was not dealt in or the
+            deal was never observed. Counted, never dropped — occlusion clusters
+            by table and seat, so unstated exclusions bias exactly the figures
+            these are for.</p>
+        )}
+
+        <p className="note"><strong>Deliberately absent:</strong> WTSD%, 3bet%,
+        CBet%, aggression factor and every $-denominated stat. The first three
+        need the ORDER of actions within a street, which 1 fps does not witness
+        for every hand. The money stats need to know who won the pot, and no
+        per-player amount-won exists anywhere in the schema. They are not a
+        query away; see <code>docs/stats.md</code>.</p>
       </section>
 
       <section className="card">

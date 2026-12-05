@@ -340,3 +340,41 @@ def test_a_one_frame_stack_glitch_is_outvoted():
     # The rule keeps the earlier value, so this one is NOT recovered.
     assert _opening_stack([23.2, 21.7, 21.7, 21.7]) == (23.2, 1.0)
     print("opening stack            ok (glitch outvoted, real change ends run)")
+
+
+def test_one_misread_board_frame_does_not_split_a_hand():
+    """The board-cleared signal was the most easily fooled of the three.
+
+    Taken raw, a SINGLE bad frame split a hand in two, and the fragment after
+    the split had no preflop in it. On the real corpus that produced 20% of
+    hands shorter than 8 seconds against a 29-second median, 18 of which had
+    reached the flop, and left 24% of all flop-reaching hands with no preflop
+    action at all -- which is what made VPIP look understated. The trigger
+    seen at 8 fps was a board reading 5 -> 1 -> 5 across three frames.
+
+    Two defects, so two cases: a board of 1 or 2 cards is IMPOSSIBLE rather
+    than short -- no street deals one or two cards -- and a lone dip to a
+    legal length must not fire the signal either.
+    """
+    def bounds(lengths):
+        rows = [_table(T1, board=["Xx"] * n, dealer=2) for n in lengths]
+        s = table_sessions(_states(rows), "vid")[0]
+        return [r for b in hand_boundaries(s.observations) for r in b.reasons]
+
+    cleared = lambda rs: [r for r in rs if r.startswith("board cleared")]
+
+    # The real misread: a length no street can deal.
+    assert not cleared(bounds([5, 5, 5, 1, 5, 5, 5])), \
+        "a 5->1->5 misread still split the hand"
+    assert not cleared(bounds([3, 3, 3, 2, 3, 3, 3])), \
+        "a 3->2->3 misread still split the hand"
+
+    # A one-frame dip to a legal length is still a blip, not a new deal.
+    assert not cleared(bounds([5, 5, 5, 0, 5, 5, 5])), \
+        "a single-frame 5->0 dip still split the hand"
+
+    # A genuine new hand must STILL fire, or the filter has bought its
+    # stability by going blind.
+    assert cleared(bounds([5, 5, 5, 0, 0, 0, 3])), \
+        "a real board clear was filtered away"
+    print("board clear              ok (blip rejected, real clear kept)")

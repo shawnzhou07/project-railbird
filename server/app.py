@@ -154,6 +154,7 @@ def api_opponent(player_id: str):
         if prof is None:
             raise HTTPException(404, "no such player")
         return {"player": prof,
+                "stats": queries.player_stats(conn, player_id),
                 "sessions": queries.player_sessions(conn, player_id),
                 "hands": queries.player_hands(conn, player_id, limit=300)}
     finally:

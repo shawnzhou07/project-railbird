@@ -254,3 +254,62 @@ def test_the_whole_feature_goes_dark_rather_than_wrong(tmp_path):
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q", "-s"]))
+
+
+def test_player_stats_carry_an_interval_and_their_denominator(tmp_path):
+    """A bare percentage over tens of hands is precision that is not there.
+
+    VPIP at 16% over 50 hands is anywhere from 8% to 29%, so the interval is
+    the honest headline and is computed with Wilson rather than the normal
+    approximation -- at these n the textbook interval runs outside 0..100.
+    """
+    from railbird.db.queries import (MIN_HANDS_FOR_A_RATE, _wilson,
+                                     player_stats)
+
+    # Wilson stays inside the unit interval where the normal approximation
+    # does not: 1 of 10 is 10% +/- 18.6 by the textbook formula.
+    lo, hi = _wilson(1, 10)[1:]
+    assert lo >= 0 and hi <= 100 and lo < 10 < hi
+    assert _wilson(0, 0) is None
+    # A certain-looking extreme still gets a width.
+    assert _wilson(0, 20)[1] == 0 and _wilson(0, 20)[2] > 0
+    assert _wilson(20, 20)[2] == 100 and _wilson(20, 20)[1] < 100
+    # More evidence must narrow the interval.
+    assert (_wilson(50, 200)[2] - _wilson(50, 200)[1]) \
+        < (_wilson(5, 20)[2] - _wilson(5, 20)[1])
+
+    conn, _ = _db(tmp_path)
+    pid, hid, seat = conn.execute(
+        """SELECT hp.player_id, hp.hand_id, hp.seat
+             FROM hand_players hp JOIN hands h ON h.hand_id = hp.hand_id
+            WHERE hp.player_id IS NOT NULL AND hp.is_hero = 0
+              AND h.validity = 'ok' AND hp.dealt_in = 1 LIMIT 1""").fetchone()
+    # A raise is also a voluntary commitment, which is what makes PFR a
+    # subset of VPIP rather than a separate count.
+    conn.execute("""INSERT INTO actions (hand_id, street, seq, seat, kind, amount)
+                    VALUES (?, 'preflop', 0, ?, 'raise', 3.0)""", (hid, seat))
+    conn.commit()
+    st = player_stats(conn, pid)
+    rates0 = {r["key"]: r for r in st["rates"]}
+    assert rates0["vpip"]["k"] >= 1, "a recorded raise did not count as VPIP"
+    assert rates0["pfr"]["k"] >= 1
+
+    keys = {r["key"] for r in st["rates"]}
+    assert {"vpip", "pfr", "flop"} <= keys
+    for r in st["rates"]:
+        assert r["k"] <= r["n"], f"{r['key']} numerator exceeds denominator"
+        assert r["readable"] is (r["n"] >= MIN_HANDS_FOR_A_RATE)
+        if r["n"]:
+            assert r["lo"] <= r["value"] <= r["hi"]
+
+    # PFR is a subset of VPIP: raising is one way of putting money in.
+    rates = {r["key"]: r for r in st["rates"]}
+    assert rates["pfr"]["k"] <= rates["vpip"]["k"], \
+        "someone raised preflop without voluntarily putting money in"
+
+    # The exclusions travel with the numbers, and the understatement is stated
+    # rather than left for the reader to discover.
+    assert "flagged" in st["excluded"] and "not_dealt" in st["excluded"]
+    assert "understated" in st["caveat"]
+    conn.close()
+    print("opponent stats           ok (wilson interval, denominators)")

@@ -230,10 +230,32 @@ def hand_boundaries(obs: list[Observation], *,
         last = seat
 
     # Also primary: board cards cannot disappear within a hand.
-    for prev, cur in zip(obs, obs[1:]):
-        if len(cur.table.board) < len(prev.table.board):
-            reasons[cur.frame].append(
-                f"board cleared {len(prev.table.board)}->{len(cur.table.board)}")
+    #
+    # It is also the signal most easily fooled, and it was: taken raw, a SINGLE
+    # misread frame split a hand in two. Measured on this corpus, 20% of hands
+    # came out shorter than 8 seconds against a 29-second median, 18 of those
+    # had reached the flop, and 24% of all flop-reaching hands had no preflop
+    # action at all -- their preflop belonged to the fragment before the split.
+    # That is what made VPIP look understated. A real example, read at 8 fps:
+    # the board went 5 -> 1 -> 5 cards across three frames.
+    #
+    # So the sequence is cleaned before any drop is believed, the same way the
+    # lit-seat count already is:
+    #   1. A board of 1 or 2 cards is not a short board, it is a MISREAD -- no
+    #      street deals one or two cards. Such frames are carried over from the
+    #      last believable reading rather than taken at face value.
+    #   2. Then a three-frame median, so a lone bad frame cannot fire it.
+    believable: list[int] = []
+    for o in obs:
+        n = len(o.table.board)
+        if n in (1, 2):
+            n = believable[-1] if believable else 0
+        believable.append(n)
+    board = _median3(believable)
+    for i in range(1, len(board)):
+        if board[i] < board[i - 1]:
+            reasons[obs[i].frame].append(
+                f"board cleared {board[i - 1]}->{board[i]}")
 
     # Also primary: the number of seats still in the hand. Within a hand it can
     # only fall, because folding is irreversible -- the same kind of rule that

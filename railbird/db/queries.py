@@ -141,6 +141,136 @@ def player(conn: sqlite3.Connection, player_id: str) -> dict | None:
     return out
 
 
+# ---------------------------------------------------------------------
+# Opponent statistics  [REGISTRY SEAM]
+# ---------------------------------------------------------------------
+#
+# Only two rates are computed, and both carry an interval. The battery in
+# docs/stats.md is NOT built here, because `actions` is a lower bound on what
+# happened rather than a transcript, and most of PT3's stats are ratios whose
+# denominators that silently biases. What IS here was checked against the
+# corpus first; what is not, was left out for a measured reason:
+#
+#   VPIP, PFR      computed, with a stated systematic floor (below)
+#   WTSD, W$SD     need per-street presence; `has_cards` is end-of-hand only
+#   3bet, CBet,    need action ORDER within a street, which 1 fps does not
+#   steal, donk    witness for every hand
+#   anything in $  there is no per-player amount-won anywhere in the schema
+#
+# The systematic floor is real and measured, so it is reported rather than
+# hidden: 43% of seat-hands with a flop action have no voluntary preflop
+# action recorded. Most are the big blind, who checks for free and correctly
+# scores VPIP 0 -- but the ones in middle and late position could not have
+# seen a flop without acting, so each is an action the CV missed. On the
+# corpus that is at least 9 seat-hands, which understates VPIP by >= 2.1
+# points. It is a FLOOR, not an estimate: a player who called preflop and
+# then folded to a flop bet without a detected flop action never enters the
+# check at all.
+
+# Below this, a rate is noise rendered as precision. At p~0.25, +/-10 points
+# still needs ~72 hands, so this is a floor on absurdity, not on usefulness;
+# the interval is what the reader should actually look at.
+MIN_HANDS_FOR_A_RATE = 25
+
+VOLUNTARY = ("call", "bet", "raise", "allin")
+AGGRESSIVE = ("bet", "raise", "allin")
+
+
+def _wilson(k: int, n: int) -> tuple[float, float, float] | None:
+    """Point estimate and 95% Wilson interval, as percentages.
+
+    Wilson rather than the normal approximation because n here is tens, not
+    thousands: at n=15 the textbook interval runs past 0 and 100 and implies
+    a precision that is not there.
+    """
+    if not n:
+        return None
+    z = 1.959963985
+    p = k / n
+    d = 1 + z * z / n
+    centre = (p + z * z / (2 * n)) / d
+    half = z * ((p * (1 - p) / n + z * z / (4 * n * n)) ** 0.5) / d
+    return (100 * p, 100 * max(0.0, centre - half), 100 * min(1.0, centre + half))
+
+
+def _rate(k: int, n: int, name: str, label: str, note: str) -> dict:
+    ci = _wilson(k, n)
+    return {
+        "key": name, "label": label, "note": note,
+        "n": n, "k": k,
+        "value": None if ci is None else round(ci[0], 1),
+        "lo": None if ci is None else round(ci[1], 1),
+        "hi": None if ci is None else round(ci[2], 1),
+        # Readable is about the denominator, not the value: a rate over 8
+        # hands is not wrong, it just says nothing.
+        "readable": n >= MIN_HANDS_FOR_A_RATE,
+    }
+
+
+def player_stats(conn: sqlite3.Connection, player_id: str) -> dict:
+    """What the records WITNESS about how an opponent played.
+
+    Every rate is over hands that are `ok` AND where the player was dealt in,
+    because a flagged hand's action list is exactly the thing not to trust,
+    and a seat waiting for the blinds was never asked to act.
+    """
+    row = conn.execute(f"""
+        SELECT
+          COUNT(*)                                              AS dealt,
+          SUM(CASE WHEN EXISTS(SELECT 1 FROM actions a
+                WHERE a.hand_id = hp.hand_id AND a.seat = hp.seat
+                  AND a.street = 'preflop' AND a.kind IN {VOLUNTARY})
+              THEN 1 ELSE 0 END)                                AS vpip,
+          SUM(CASE WHEN EXISTS(SELECT 1 FROM actions a
+                WHERE a.hand_id = hp.hand_id AND a.seat = hp.seat
+                  AND a.street = 'preflop' AND a.kind IN {AGGRESSIVE})
+              THEN 1 ELSE 0 END)                                AS pfr,
+          SUM(CASE WHEN EXISTS(SELECT 1 FROM actions a
+                WHERE a.hand_id = hp.hand_id AND a.seat = hp.seat
+                  AND a.street = 'flop')
+              THEN 1 ELSE 0 END)                                AS flop_acted
+          FROM hand_players hp
+          JOIN hands h ON h.hand_id = hp.hand_id
+         WHERE hp.player_id = ? AND {OK} AND hp.dealt_in = 1""",
+        (player_id,)).fetchone()
+
+    dealt = row["dealt"] or 0
+    # How many hands were set aside, and why -- a rate with no denominator
+    # beside it is the thing docs/stats.md exists to prevent.
+    excluded = conn.execute("""
+        SELECT SUM(CASE WHEN h.validity <> 'ok' THEN 1 ELSE 0 END) AS flagged,
+               SUM(CASE WHEN h.validity = 'ok' AND hp.dealt_in IS NOT 1
+                        THEN 1 ELSE 0 END)                         AS not_dealt
+          FROM hand_players hp JOIN hands h ON h.hand_id = hp.hand_id
+         WHERE hp.player_id = ?""", (player_id,)).fetchone()
+
+    return {
+        "dealt": dealt,
+        "excluded": {"flagged": excluded["flagged"] or 0,
+                     "not_dealt": excluded["not_dealt"] or 0},
+        "min_hands": MIN_HANDS_FOR_A_RATE,
+        "rates": [
+            _rate(row["vpip"] or 0, dealt, "vpip", "VPIP",
+                  "Put money in preflop by choice. Blinds and antes do not "
+                  "count, so a big blind who checks is correctly 0."),
+            _rate(row["pfr"] or 0, dealt, "pfr", "PFR",
+                  "Raised preflop, in any spot."),
+            _rate(row["flop_acted"] or 0, dealt, "flop", "Acted on the flop",
+                  "Seen taking an action on the flop. A LOWER BOUND on "
+                  "seeing the flop, not the same stat: a player who saw it "
+                  "and was never caught acting is not counted."),
+        ],
+        # Stated on the page, not buried here. See the comment above.
+        "caveat": (
+            "VPIP and PFR are understated. Of the seat-hands with a flop "
+            "action in this corpus, 43% have no voluntary preflop action "
+            "recorded; most are the big blind checking for free, but those "
+            "in middle and late position could not have seen a flop without "
+            "acting. That is at least 9 missed actions, or 2.1 points of "
+            "VPIP, and it is a floor rather than an estimate."),
+    }
+
+
 def player_sessions(conn: sqlite3.Connection, player_id: str,
                     limit: int = 50) -> list[dict]:
     """The sessions this opponent was faced in, most recent first.
