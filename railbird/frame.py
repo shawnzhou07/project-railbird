@@ -237,6 +237,51 @@ def assign_seat_indices(anchors: list[tuple[float, float]],
 
 def read_pot(win: np.ndarray) -> tuple[float | None, str]:
     """Read the Total Pot pill. Returns (value in BB, raw text)."""
+    return ocr_mod.drive([plan_pot(win)])[0]
+
+
+def _both(left, right):
+    """Run two one-stage plans in the same round, and return both results.
+
+    Plans are advanced by ocr.drive, which cannot see inside one; two
+    independent reads within a single window would otherwise cost a round
+    each.
+    """
+    done: dict[int, object] = {}
+    sends: list[list[str] | None] = [None, None]
+    plans = [left, right]
+    while len(done) < 2:
+        asks, live = {}, []
+        for i, plan in enumerate(plans):
+            if plan is None or i in done:
+                continue
+            try:
+                crops, psm = plan.send(sends[i])
+            except StopIteration as stop:
+                done[i] = stop.value
+                continue
+            asks[i] = (list(crops), psm)
+            live.append(i)
+        if not live:
+            break
+        # Same psm for both, by construction: the one case this serves is the
+        # pot pill and the chip labels, which are both psm 7 single lines. A
+        # mismatch would need two calls and is not worth the machinery.
+        psms = {asks[i][1] for i in live}
+        assert len(psms) == 1, f"_both needs one psm, got {psms}"
+        batch, spans = [], {}
+        for i in live:
+            spans[i] = (len(batch), len(batch) + len(asks[i][0]))
+            batch.extend(asks[i][0])
+        texts = yield batch, psms.pop()
+        for i in live:
+            lo, hi = spans[i]
+            sends[i] = texts[lo:hi]
+    return done.get(0), done.get(1)
+
+
+def plan_pot(win: np.ndarray):
+    """The pot read as an OCR plan -- see ocr.drive. -> (value in BB, text)."""
     wh, ww = win.shape[:2]
     y0, y1 = int(POT_BAND[0] * wh), int(POT_BAND[1] * wh)
     x0, x1 = int(POT_X[0] * ww), int(POT_X[1] * ww)
@@ -260,7 +305,7 @@ def read_pot(win: np.ndarray) -> tuple[float | None, str]:
     crop = cv2.resize(crop, None, fx=4, fy=4, interpolation=cv2.INTER_CUBIC)
     _, ink = cv2.threshold(crop, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
     ink = cv2.copyMakeBorder(ink, 16, 16, 16, 16, cv2.BORDER_CONSTANT, value=255)
-    text = ocr_mod._ocr(ink, psm="7")
+    text = (yield [ink], "7")[0]
     m = POT_RE.search(text)
     if not m:
         return None, text
@@ -392,10 +437,20 @@ def _off_ring(anchors: list[tuple[float, float]]) -> bool:
 
 
 def read_table(frame: np.ndarray, window: windows_mod.TableWindow, slot: int,
-               title: title_mod.TitleRead | None = None,
-               seat_reads: list[seats_mod.SeatRead] | None = None) -> TableState:
-    """Read one window. `title` and `seat_reads` let read_frame hand in reads
-    it already batched across the frame's windows; omitted, they are read here.
+               title: title_mod.TitleRead | None = None) -> TableState:
+    """Read one window. `title` lets read_frame hand in a title it already
+    batched across the frame's windows; omitted, it is read here.
+    """
+    return ocr_mod.drive([plan_table(frame, window, slot, title)])[0]
+
+
+def plan_table(frame: np.ndarray, window: windows_mod.TableWindow, slot: int,
+               title: title_mod.TitleRead | None = None):
+    """One window's read as an OCR plan -- see ocr.drive. -> TableState.
+
+    Its stages are the seat read's three rounds and then one for the pot and
+    the chip labels together, so a frame's four windows cost four tesseract
+    calls between them rather than four each.
     """
     if title is None:
         title = title_mod.read_title(frame, window)
@@ -416,8 +471,7 @@ def read_table(frame: np.ndarray, window: windows_mod.TableWindow, slot: int,
         state.notes.append("window: no extents recovered; seats and cards not attempted")
         return state
 
-    if seat_reads is None:
-        seat_reads = seats_mod.read_seats(frame, window)
+    seat_reads = yield from seats_mod.plan_seats(frame, window)
     anchors = [s.anchor for s in seat_reads]
     state.max_seats, state.layout = seats_mod.classify_layout(anchors)
     layout = seats_mod.KNOWN_LAYOUTS.get(state.max_seats)
@@ -520,11 +574,16 @@ def read_table(frame: np.ndarray, window: windows_mod.TableWindow, slot: int,
             if found.action and st.action is None:
                 st.action = found.action
 
-    state.pot, state.pot_text = read_pot(win)
+    # Pot and chip labels are each one round, so they are driven side by side
+    # and share it. Both read the felt of a window that has already been
+    # segmented, so neither depends on the other.
+    pot_plan = plan_pot(win)
+    label_plan = bets_mod.plan_labels(win)
+    (state.pot, state.pot_text), labels = yield from _both(pot_plan, label_plan)
     if state.pot is None:
         state.notes.append("pot: unreadable")
 
-    assign_bets(state, bets_mod.read_labels(win))
+    assign_bets(state, labels)
 
     found = seats_mod.find_dealer(win)
     if found is None:
@@ -562,10 +621,9 @@ def read_frame(frame: np.ndarray, frame_index: int, *,
     # window's strip goes through one tesseract call, and an unchanged strip
     # goes through none.
     titles = title_mod.read_titles(frame, found)
-    # Seats likewise: the three stages of a seat read are driven across every
-    # window at once, so the frame pays one tesseract call per stage rather
-    # than per stage per window. See ocr.drive.
-    seat_reads = ocr_mod.drive([seats_mod.plan_seats(frame, win) for win in found])
-    for slot, (win, title, reads) in enumerate(zip(found, titles, seat_reads)):
-        state.tables.append(read_table(frame, win, slot, title, reads))
+    # Every window's read is driven in lockstep, so each stage of it costs the
+    # frame one tesseract call rather than one per window. See ocr.drive.
+    state.tables = ocr_mod.drive([plan_table(frame, win, slot, title)
+                                  for slot, (win, title)
+                                  in enumerate(zip(found, titles))])
     return state

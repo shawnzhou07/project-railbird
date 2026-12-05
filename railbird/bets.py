@@ -24,7 +24,7 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
-from .ocr import _prep, ocr_batch
+from .ocr import _prep, drive
 from .seats import parse_stack
 
 # Measured: label glyphs peak at V 251-253 with S 0; felt sits at V 31-41 and
@@ -87,7 +87,15 @@ def label_boxes(win: np.ndarray) -> list[tuple[int, int, int, int]]:
 
 
 def read_labels(win: np.ndarray) -> list[ChipLabel]:
-    """Every "N BB" chip label on the felt of one window.
+    """Every "N BB" chip label on the felt of one window."""
+    return drive([plan_labels(win)])[0]
+
+
+def plan_labels(win: np.ndarray):
+    """The chip-label read as an OCR plan -- see ocr.drive. -> list[ChipLabel].
+
+    One stage, so one round: every window's chip labels in a frame go into the
+    same tesseract call as each other and as the frame's other one-stage reads.
 
     Self-validating, like every other reader here: a bright blob is only a chip
     label once OCR reads an amount out of it. Player names, the leaderboard
@@ -103,7 +111,7 @@ def read_labels(win: np.ndarray) -> list[ChipLabel]:
         crops.append(_prep(crop) if crop.size else np.zeros((4, 4), np.uint8))
 
     out: list[ChipLabel] = []
-    for (x, y, w, h), text in zip(boxes, ocr_batch(crops, "7")):
+    for (x, y, w, h), text in zip(boxes, (yield crops, "7")):
         amount = parse_stack(text)
         if amount is None:
             continue

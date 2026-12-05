@@ -687,10 +687,10 @@ def test_driven_plans_batch_each_stage_across_windows():
 def test_a_frame_reads_titles_and_seats_in_one_pass_each():
     """Per-stage calls must not scale with the window count.
 
-    A frame holds four windows. Read window by window that is 4 title calls
-    and 3 seat stages each; driven together it is 1 and 3. Measured over 24
-    real frames the whole frame pass went from 17.2 tesseract calls to 7.9 and
-    1.32x faster, with byte-identical FrameState.
+    A frame holds four windows, and every stage of a window read used to spawn
+    its own tesseract. Measured over 24 real frames against dee52b0: 21.2
+    tesseract spawns per frame down to 5.1, 1.717s down to 0.860s, and an
+    identical FrameState digest.
     """
     import railbird.frame as frame_mod
     import railbird.ocr as ocr_mod
