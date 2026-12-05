@@ -35,6 +35,20 @@ from .model import TableId
 from .windows import TableWindow, crop_title_strip
 
 UPSCALE = 3
+# UPSCALE is measured on 2x footage, so it is a multiple of THAT glyph height,
+# not an absolute. A 1x capture draws the same title half as tall, and 3x
+# leaves it too small to read reliably: measured over 320 title strips from a
+# 1440x1050 recording, 78.1% parsed at 3x against 100% at 2x. The failures
+# were a single character -- "[9}" for "[9]" -- but a title that does not
+# parse has no TableId, which ends the table session and splits the hand, so
+# one bad bracket fragmented Purple 10 into 33 sessions.
+#
+# Dividing by the window's scale keeps the glyph height tesseract sees
+# constant: 3x at 2x footage, unchanged, and 6x at 1x, which reads 320/320.
+# Clamped because more is not better -- the same sweep gives 100% at 6x and 8x
+# but collapses to 37.8% at 10x, where cubic upscaling smooths the strokes
+# away.
+UPSCALE_MAX = 8
 TESSERACT_PSM = "7"
 
 TITLE_RE = re.compile(
@@ -65,10 +79,22 @@ class TitleRead:
         return self.table_id is not None
 
 
-def preprocess(strip: np.ndarray) -> np.ndarray:
-    """Grayscale -> 3x cubic upscale -> Otsu, per CLAUDE.md."""
+def upscale_for(scale: float) -> int:
+    """The cubic upscale that puts a title at the height UPSCALE assumes.
+
+    `scale` is the capture scale of the window the strip came from, 1.0 being
+    the 2x footage UPSCALE was measured on. See UPSCALE_MAX.
+    """
+    if not scale or scale <= 0:
+        return UPSCALE
+    return max(UPSCALE, min(UPSCALE_MAX, round(UPSCALE / scale)))
+
+
+def preprocess(strip: np.ndarray, scale: float = 1.0) -> np.ndarray:
+    """Grayscale -> scale-corrected cubic upscale -> Otsu, per CLAUDE.md."""
     gray = cv2.cvtColor(strip, cv2.COLOR_BGR2GRAY) if strip.ndim == 3 else strip
-    up = cv2.resize(gray, None, fx=UPSCALE, fy=UPSCALE, interpolation=cv2.INTER_CUBIC)
+    up_by = upscale_for(scale)
+    up = cv2.resize(gray, None, fx=up_by, fy=up_by, interpolation=cv2.INTER_CUBIC)
     _, binary = cv2.threshold(up, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
     return binary
 
@@ -112,5 +138,5 @@ def read_title(frame: np.ndarray, win: TableWindow) -> TitleRead:
     strip = crop_title_strip(frame, win)
     if strip.size == 0:
         return TitleRead(text="", table_id=None)
-    text = ocr(preprocess(strip))
+    text = ocr(preprocess(strip, getattr(win, "scale", 1.0)))
     return TitleRead(text=text, table_id=parse_title(text))

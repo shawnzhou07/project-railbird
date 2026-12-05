@@ -594,3 +594,27 @@ def test_scale_invariance_rejects_mismatched_lights():
     assert len(detect_windows(frame)) == 1, "control frame should detect"
     assert detect_windows(frame_bad) == [], "undersized lights must be rejected"
     print("triplet size consistency ok (undersized lights rejected)")
+
+
+def test_title_upscale_tracks_the_capture_scale():
+    """UPSCALE is a multiple of 2x glyph height, not an absolute.
+
+    At 1x the same title is drawn half as tall, and the documented 3x left it
+    too small: 78.1% of 320 title strips parsed, against 100% on 2x footage.
+    The failures were one character -- "[9}" for "[9]" -- but an unparsed
+    title has no TableId, which ends the table session and splits the hand, so
+    it fragmented one table into 33 sessions.
+
+    Clamped at both ends: the sweep that chose 6 for 1x also measured 37.8% at
+    10x, where cubic upscaling smooths the strokes away.
+    """
+    from railbird.title import UPSCALE, UPSCALE_MAX, upscale_for
+
+    assert upscale_for(1.0) == UPSCALE, "2x footage must be left exactly as it was"
+    assert upscale_for(0.5) == 2 * UPSCALE, "1x needs twice the upscale"
+    # Never below the documented value, never past where it degrades.
+    assert upscale_for(2.0) == UPSCALE
+    assert upscale_for(0.1) == UPSCALE_MAX
+    for bad in (0, None, -1):
+        assert upscale_for(bad) == UPSCALE, bad
+    print("title upscale by scale   ok (3x at 2x, 6x at 1x, clamped)")
