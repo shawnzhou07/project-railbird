@@ -49,6 +49,7 @@ from __future__ import annotations
 
 import collections
 import difflib
+import functools
 import hashlib
 from dataclasses import dataclass, field
 
@@ -79,7 +80,14 @@ class Observation:
     reads: list[str]
     is_hero: bool = False
 
-    @property
+    # CACHED, and that is not a micro-optimisation. Clustering compares this
+    # string millions of times, and as a plain property every one of those
+    # comparisons re-ran the whole character-wise vote -- a Counter and a
+    # most_common() per character position. Profiled on 110 hands: vote() was
+    # called 3.7 million times for 124 of 128 seconds, 97% of resolution.
+    # `reads` is never mutated after an Observation is built, so one
+    # computation per observation is all that was ever needed.
+    @functools.cached_property
     def consensus(self) -> str:
         return vote(self.reads)
 
@@ -106,8 +114,25 @@ class Player:
         return c.most_common()
 
 
+# Resolution compares the same handful of strings over and over: every
+# observation against every member of every candidate group, then again for
+# every pair of groups in _reconcile, which restarts its whole scan after each
+# merge. The corpus holds thousands of observations but only a few hundred
+# DISTINCT names, so almost every one of those calls is a repeat.
+#
+# Measured on a 573-hand corpus: resolution had not finished after 15 minutes
+# at 100% CPU, and it runs on every ingest because identity is resolved
+# corpus-wide. Caching is safe because similarity is a pure function of its
+# two arguments -- the cache changes how often it runs, never what it returns.
+# The key is left unordered rather than sorted: SequenceMatcher is not
+# guaranteed symmetric, so reordering could change a result.
+@functools.lru_cache(maxsize=1 << 20)
+def _ratio(a: str, b: str) -> float:
+    return difflib.SequenceMatcher(None, a, b).ratio()
+
+
 def similarity(a: str, b: str) -> float:
-    return difflib.SequenceMatcher(None, a.casefold(), b.casefold()).ratio()
+    return _ratio(a.casefold(), b.casefold())
 
 
 def vote(reads: list[str]) -> str:
@@ -181,6 +206,18 @@ def _session_seats(group) -> dict:
     return out
 
 
+def _consensus_set(group: list) -> tuple[str, ...]:
+    """The distinct consensus strings in a group, order preserved."""
+    seen: dict[str, None] = {}
+    for o in group:
+        seen.setdefault(o.consensus, None)
+    return tuple(seen)
+
+
+def _best_similarity(a: tuple[str, ...], b: tuple[str, ...]) -> float:
+    return max(similarity(x, y) for x in a for y in b)
+
+
 def _compatible(a: list, b: list, threshold: float) -> bool:
     """May these two groups be the same person?
 
@@ -198,7 +235,12 @@ def _compatible(a: list, b: list, threshold: float) -> bool:
     CONFLICT_MIN_HANDS agreeing hands to argue against a merge -- which anyone
     who genuinely sat at that table will have.
     """
-    if max(similarity(x.consensus, y.consensus) for x in a for y in b) < threshold:
+    # Over DISTINCT consensus strings, not over every observation. A group of
+    # forty reads of one player usually holds one or two distinct consensus
+    # values, so the cross product collapses from |a|x|b| to a handful. The
+    # result is unchanged by construction: a max over a multiset is the max
+    # over its distinct values.
+    if _best_similarity(_consensus_set(a), _consensus_set(b)) < threshold:
         return False
     seats_by_hand = {}
     for o in a:
@@ -255,22 +297,36 @@ def resolve(observations: list[Observation], *,
     groups: list[list[Observation]] = []
     hero_group: list[Observation] = []
 
+    # Two indexes maintained alongside `groups`, both derived from it, so the
+    # inner loop stops rescanning every member of every group for every
+    # observation. `names` holds each group's DISTINCT consensus strings and
+    # `blocked` the (session, seat) pairs it already occupies -- which is what
+    # the veto below actually asks about.
+    names: list[dict[str, None]] = []
+    blocked: list[set] = []
+
     for obs in observations:
         if obs.is_hero:
             hero_group.append(obs)
             continue
-        best, best_score = None, threshold
-        for group in groups:
-            if any(g.table_session_id == obs.table_session_id
-                   and g.seat != obs.seat for g in group):
-                continue        # someone else at that table at that time
-            score = max(similarity(obs.consensus, g.consensus) for g in group)
+        best, best_score, best_i = None, threshold, None
+        for i, group in enumerate(groups):
+            # Someone else at that table at that time: the group holds the
+            # same session at a DIFFERENT seat.
+            if any(s == obs.table_session_id and seat != obs.seat
+                   for s, seat in blocked[i]):
+                continue
+            score = max(similarity(obs.consensus, g) for g in names[i])
             if score >= best_score:
-                best, best_score = group, score
+                best, best_score, best_i = group, score, i
         if best is None:
             groups.append([obs])
+            names.append({obs.consensus: None})
+            blocked.append({(obs.table_session_id, obs.seat)})
         else:
             best.append(obs)
+            names[best_i].setdefault(obs.consensus, None)
+            blocked[best_i].add((obs.table_session_id, obs.seat))
 
     if hero_group:
         groups.insert(0, hero_group)

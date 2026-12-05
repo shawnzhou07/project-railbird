@@ -174,3 +174,46 @@ def test_one_stray_seat_does_not_split_an_identity():
             + [Observation("sess-A", f"h{i}", 6, ["TundraMark"]) for i in range(12)])
     assert len(resolve(both)) == 2
     print("stray seat               ok (merged; real second seat still splits)")
+
+
+def test_consensus_is_computed_once_per_observation():
+    """[REGISTRY SEAM.] The vote is cached, and that is load-bearing.
+
+    `consensus` was a plain property, so every comparison in clustering re-ran
+    the whole character-wise vote -- a Counter and a most_common() per
+    character. Profiled on 110 hands: vote() ran 3.7 million times, 124 of 128
+    seconds, 97% of resolution. Resolution runs corpus-wide on EVERY ingest,
+    so it grew with the corpus and stopped finishing: a 573-hand corpus was
+    still going after 15 minutes at 100% CPU.
+
+    Counting calls rather than timing, because a wall-clock assertion would be
+    flaky on a loaded machine and would not say what actually went wrong.
+    """
+    import railbird.registry as R
+
+    calls = []
+    real_vote = R.vote
+    R.vote = lambda reads: (calls.append(tuple(reads)), real_vote(reads))[1]
+    try:
+        obs = [
+            R.Observation(table_session_id=f"s{i // 4}", hand_id=f"h{i}",
+                          seat=i % 4, reads=["Fish_Slayer88", "Fish_S1ayer88"])
+            for i in range(24)
+        ]
+        before = len(calls)
+        players = R.resolve(obs)
+        votes_during_resolve = len(calls) - before
+    finally:
+        R.vote = real_vote
+
+    assert players, "nothing resolved"
+    # One vote per observation to build its consensus, plus one per resulting
+    # player for the display name. Anything near |observations|^2 means the
+    # property is recomputing inside the clustering loops again.
+    assert votes_during_resolve <= len(obs) + len(players), (
+        f"vote() ran {votes_during_resolve} times for {len(obs)} observations "
+        f"and {len(players)} players -- consensus is not being cached")
+    # And the cache must not go stale within one observation's lifetime.
+    o = obs[0]
+    assert o.consensus == o.consensus == real_vote(o.reads)
+    print("consensus caching        ok (one vote per observation)")
