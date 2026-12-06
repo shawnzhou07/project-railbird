@@ -403,9 +403,54 @@ def hand_boundaries(obs: list[Observation], *,
     # 30s against a preflop that alone runs a median of 22s on this corpus.
     # Actor recall -- dealt-in players witnessed acting, where the rules say
     # every one of them acted -- gains 7 points.
-    on_felt = {obs[i].frame for i in range(1, len(board)) if board[i] > 0}
-    found = [Boundary(f, reasons[f]) for f in sorted(reasons)
-             if f not in on_felt]
+    # A candidate landing on a board is not discarded, it is MOVED. Dropping
+    # it was costing more than the rule saved: 12 of 61 candidates on a 300s
+    # span were suppressed and TEN of those were button moves, the one signal
+    # the rules make exact. The button is occluded by the dealing animation at
+    # the moment it moves and can stay dark for long stretches -- up to 79
+    # frames measured -- so the move is often only recognised after the flop,
+    # by which time the felt is not empty and the veto killed it. 22% of hands
+    # held the button settled in two places as a result: two hands in one
+    # record, which is what put a seat committing chips after it had folded in
+    # 34 places across 32 hands.
+    #
+    # Where it moves to needs no tolerance, because the rules give an exact
+    # answer: a hand begins when the previous hand's board is SWEPT. So a
+    # candidate moves to the FIRST frame of the run of empty felt preceding
+    # it -- not the last, which was the first thing tried and was wrong in a
+    # way worth recording. Sliding to the last empty frame drops the boundary
+    # immediately before the next flop, handing the new record one preflop
+    # frame and then a board: "board but no preflop" went from 4 hands to 7,
+    # trading one fragment shape for another.
+    #
+    # The run may not start earlier than the previous boundary, since that
+    # hand had to happen too. If there is no empty felt between the two at
+    # all the boundary cannot be placed; the record is then two hands, and
+    # _validity catches that from the hand itself -- the button settled in
+    # two places -- which is a better place for it than bookkeeping carried
+    # out of here.
+    empty = [i for i in range(len(board)) if board[i] == 0]
+    frame_at = {o.frame: i for i, o in enumerate(obs)}
+    placed: dict[int, list[str]] = {}
+    for f in sorted(reasons):
+        i = frame_at[f]
+        if board[i] == 0:
+            placed.setdefault(f, []).extend(reasons[f])
+            continue
+        floor = max((frame_at[g] for g in placed), default=-1)
+        back = [j for j in empty if floor < j < i]
+        if not back:
+            continue
+        # Walk to the start of that contiguous empty run: the sweep itself,
+        # not the last moment before the next flop.
+        start_i = back[-1]
+        while start_i - 1 > floor and board[start_i - 1] == 0:
+            start_i -= 1
+        slid = obs[start_i].frame
+        placed.setdefault(slid, []).extend(
+            r + f" (seen at frame {f}, placed on the last empty felt)"
+            for r in reasons[f])
+    found = [Boundary(f, placed[f]) for f in sorted(placed)]
 
     merged: list[Boundary] = []
     for b in found:
@@ -647,7 +692,11 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
             frame_start=gap.frame_start, frame_end=gap.frame_end,
             region="actions", cause=gap.reason,
             cost="actions are a lower bound, not a transcript"))
+    settled = {b for b in _stable_buttons(
+        [t.dealer_seat for t in tables], _frames(BUTTON_HOLD_S, fps))
+        if b is not None}
     hand.validity, faults = _validity(hand, truncated_start, truncated_end,
+                                      buttons=len(settled) or 1,
                                       hero_seated=hero_seated)
     for cause, cost in faults:
         hand.occlusions.append(Occlusion(
@@ -680,6 +729,7 @@ CONTRADICTION = "contradictory record"
 
 
 def _validity(hand: Hand, truncated_start: bool, truncated_end: bool,
+              buttons: int = 1,
               *, hero_seated: bool = True) -> tuple[str, list[tuple[str, str]]]:
     """Judge the finished record, not the frames that produced it.
 
@@ -703,6 +753,21 @@ def _validity(hand: Hand, truncated_start: bool, truncated_end: bool,
         faults.append((INCOMPLETE, "hand ends after the observed span"))
     if hand.button_seat is None:
         faults.append((INCOMPLETE, "button seat never read"))
+    # The button advances exactly once per hand, so a record whose frames show
+    # it settled in two places holds two hands. This is a rule, not a
+    # threshold, and it is the only direct test for a merge there is.
+    #
+    # It is caught here rather than in hand_boundaries because the boundary
+    # that would have separated them could not be placed: a new hand begins on
+    # empty felt and there was no empty felt to put it on, usually because the
+    # board was misread as present right through the deal. Flagging beats
+    # guessing a split -- every action in the record is real, it is the
+    # grouping that is wrong, so `WHERE validity = 'ok'` keeps it out of the
+    # stats while nothing is thrown away.
+    if buttons > 1:
+        faults.append((CONTRADICTION,
+                       f"the button settles in {buttons} places, so this is "
+                       f"more than one hand in one record"))
     # Only a missing hero the table actually HAD is a fault. A session spent
     # watching a table -- waiting for a seat, or filming it -- has no hero in
     # any of its hands, and flagging all of them says the parse failed when it

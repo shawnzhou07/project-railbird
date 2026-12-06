@@ -457,6 +457,50 @@ def test_a_boundary_is_not_believed_while_cards_are_on_the_felt():
     assert len(built[0].board) == 4, built[0].board
 
 
+def test_a_suppressed_boundary_is_moved_to_the_sweep_not_discarded():
+    """A button move while the board is up is still a hand boundary -- it is
+    just late, because the button is occluded exactly when it moves and can
+    stay dark for long stretches. Discarding it merged two hands into one
+    record; it now slides to the frame where the previous board was swept.
+
+    Measured: 12 of 61 candidates on a 300s span were suppressed and TEN were
+    button moves. Recovering them cut seats committing chips after folding
+    from 34 to 27 and the per-table hand-count error against the button
+    advances from 18 to 16.
+    """
+    # Hand one runs to the river; its board is swept; hand two is dealt and
+    # reaches its own flop before the button move is finally read.
+    rows = [_table(T1, pot=9.9, dealer=1, board=FLOP + ["2d", "9s"],
+                   seats=[_hero()])] * 4
+    rows += [_table(T1, pot=3.3, dealer=1, board=[], seats=[_hero()])] * 4
+    rows += [_table(T1, pot=6.0, dealer=2, board=FLOP, seats=[_hero()])] * 4
+    built = build_hands(table_sessions(_states(rows), "vid")[0])
+    assert len(built) == 2, [(h.frame_start, h.frame_end, h.board) for h in built]
+    # The second hand must start at the SWEEP, so that it owns its own
+    # preflop. Sliding to the last empty frame instead put the boundary right
+    # before the flop and handed it a board with no preflop at all.
+    assert built[1].frame_start == 5, [h.frame_start for h in built]
+    assert built[0].board == FLOP + ["2d", "9s"]
+
+
+def test_two_settled_buttons_in_one_record_is_flagged():
+    """When no empty felt exists to place the boundary on, the record really
+    is two hands. The button advances once per hand, so this is a rule, and
+    flagging beats guessing a split: every action in it is real, only the
+    grouping is wrong, so `WHERE validity = 'ok'` keeps it out of the stats
+    while nothing is discarded."""
+    from railbird.tracker import CONTRADICTION
+
+    rows = [_table(T1, pot=3.3, dealer=1, board=FLOP, seats=[_hero()])] * 4
+    rows += [_table(T1, pot=6.0, dealer=2, board=FLOP, seats=[_hero()])] * 4
+    built = build_hands(table_sessions(_states(rows), "vid")[0])
+    assert len(built) == 1, [(h.frame_start, h.frame_end) for h in built]
+    h = built[0]
+    assert h.validity == "partial", h.validity
+    assert any(o.cause == CONTRADICTION and "more than one hand" in o.cost
+               for o in h.occlusions), [(o.cause, o.cost) for o in h.occlusions]
+
+
 def test_a_real_new_hand_still_starts_when_the_board_is_swept():
     """The veto must not cost a genuine boundary: a cleared board is a DROP,
     and the next hand's flop comes long after it."""
