@@ -175,6 +175,23 @@ MIN_HANDS_FOR_A_RATE = 25
 VOLUNTARY = ("call", "bet", "raise", "allin")
 AGGRESSIVE = ("bet", "raise", "allin")
 
+# Rates are computed for ONE table size at a time, and 9-max is the default
+# because it is the only size this corpus holds and the only ring geometry
+# that is calibrated (seats.KNOWN_LAYOUTS is {9: NINE_MAX}).
+#
+# Mixing sizes would be wrong rather than merely coarse. Position is defined
+# relative to the blinds, so the same seat is a different spot at a different
+# table size, and the number of players left to act behind you -- which is
+# what VPIP and PFR are a judgement about -- changes with it. A 6-max reg
+# opens far wider than a 9-max one, so one pooled number describes neither.
+#
+# Where max_seats is not 9 it is usually not a 6-max read either: the layout
+# classifier falls back to counting distinct seat anchors when it matches no
+# known ring, and a seat is only visible while someone sits in it, so a
+# 9-max table with two empty chairs can count 7. Those hands are excluded and
+# counted as excluded, never folded into another size.
+DEFAULT_TABLE_SIZE = 9
+
 
 def _rate(k: int, n: int, name: str, label: str, note: str) -> dict:
     """A rate as the value and the counts it came from, and nothing else.
@@ -195,13 +212,37 @@ def _rate(k: int, n: int, name: str, label: str, note: str) -> dict:
     }
 
 
-def player_stats(conn: sqlite3.Connection, player_id: str) -> dict:
-    """What the records WITNESS about how an opponent played.
+def table_sizes(conn: sqlite3.Connection, player_id: str) -> list[dict]:
+    """How many hands this opponent was dealt at each table size.
 
-    Every rate is over hands that are `ok` AND where the player was dealt in,
-    because a flagged hand's action list is exactly the thing not to trust,
-    and a seat waiting for the blinds was never asked to act.
+    The page needs this to say what the rates cover and what they leave out.
+    A size with no calibrated ring still appears here -- it is a real count of
+    real hands -- it just cannot carry rates.
     """
+    return _rows(conn.execute(f"""
+        SELECT ts.max_seats AS max_seats, COUNT(*) AS dealt
+          FROM hand_players hp
+          JOIN hands h ON h.hand_id = hp.hand_id
+          JOIN table_sessions ts
+            ON ts.table_session_id = h.table_session_id
+         WHERE hp.player_id = ? AND {OK} AND hp.dealt_in = 1
+         GROUP BY ts.max_seats
+         ORDER BY dealt DESC""", (player_id,)))
+
+
+def player_stats(conn: sqlite3.Connection, player_id: str,
+                 max_seats: int = DEFAULT_TABLE_SIZE) -> dict:
+    """What the records WITNESS about how an opponent played, at ONE table size.
+
+    Every rate is over hands that are `ok` AND where the player was dealt in
+    AND at a table of `max_seats` seats, because a flagged hand's action list
+    is exactly the thing not to trust, a seat waiting for the blinds was never
+    asked to act, and a seat at a different table size is a different spot --
+    see DEFAULT_TABLE_SIZE.
+    """
+    size = """ AND h.table_session_id IN (
+                 SELECT table_session_id FROM table_sessions
+                  WHERE max_seats = ?)"""
     row = conn.execute(f"""
         SELECT
           COUNT(*)                                              AS dealt,
@@ -219,8 +260,8 @@ def player_stats(conn: sqlite3.Connection, player_id: str) -> dict:
               THEN 1 ELSE 0 END)                                AS flop_acted
           FROM hand_players hp
           JOIN hands h ON h.hand_id = hp.hand_id
-         WHERE hp.player_id = ? AND {OK} AND hp.dealt_in = 1""",
-        (player_id,)).fetchone()
+         WHERE hp.player_id = ? AND {OK} AND hp.dealt_in = 1{size}""",
+        (player_id, max_seats)).fetchone()
 
     dealt = row["dealt"] or 0
     # How many hands were set aside, and why -- a rate with no denominator
@@ -228,14 +269,30 @@ def player_stats(conn: sqlite3.Connection, player_id: str) -> dict:
     excluded = conn.execute("""
         SELECT SUM(CASE WHEN h.validity <> 'ok' THEN 1 ELSE 0 END) AS flagged,
                SUM(CASE WHEN h.validity = 'ok' AND hp.dealt_in IS NOT 1
-                        THEN 1 ELSE 0 END)                         AS not_dealt
-          FROM hand_players hp JOIN hands h ON h.hand_id = hp.hand_id
-         WHERE hp.player_id = ?""", (player_id,)).fetchone()
+                        THEN 1 ELSE 0 END)                         AS not_dealt,
+               SUM(CASE WHEN h.validity = 'ok' AND hp.dealt_in = 1
+                         AND (ts.max_seats IS NULL OR ts.max_seats <> ?)
+                        THEN 1 ELSE 0 END)                         AS other_size
+          FROM hand_players hp
+          JOIN hands h ON h.hand_id = hp.hand_id
+          LEFT JOIN table_sessions ts
+            ON ts.table_session_id = h.table_session_id
+         WHERE hp.player_id = ?""", (max_seats, player_id)).fetchone()
+
+    sizes = table_sizes(conn, player_id)
 
     return {
         "dealt": dealt,
         "excluded": {"flagged": excluded["flagged"] or 0,
-                     "not_dealt": excluded["not_dealt"] or 0},
+                     "not_dealt": excluded["not_dealt"] or 0,
+                     "other_table_size": excluded["other_size"] or 0},
+        # What these rates cover. Named on the page, because a VPIP with no
+        # table size attached to it is not a comparable number.
+        "table_size": max_seats,
+        "table_size_label": f"{max_seats}-max",
+        # Every size this opponent was dealt at, so the page can say what is
+        # being left out rather than quietly dropping it.
+        "table_sizes": sizes,
         "min_hands": MIN_HANDS_FOR_A_RATE,
         "rates": [
             _rate(row["vpip"] or 0, dealt, "vpip", "VPIP",
@@ -249,6 +306,13 @@ def player_stats(conn: sqlite3.Connection, player_id: str) -> dict:
                   "and was never caught acting is not counted."),
         ],
         # Stated on the page, not buried here. See the comment above.
+        "size_note": (
+            f"Rates cover {max_seats}-max tables only. Position is relative "
+            "to the blinds and the number of players still to act behind you "
+            "is what VPIP and PFR are a judgement about, so both change with "
+            "table size and pooling them would describe neither. 9-max is the "
+            "only ring this parser has calibrated, so hands at any other "
+            "counted size are set aside rather than folded in."),
         "caveat": (
             "VPIP and PFR are understated. Of the seat-hands with a flop "
             "action in this corpus, 43% have no voluntary preflop action "

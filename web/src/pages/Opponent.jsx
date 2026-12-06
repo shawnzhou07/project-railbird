@@ -65,11 +65,26 @@ export default function Opponent() {
 
       <section className="card">
         <h2>Statistics
+          <span className="pill">{stats.table_size_label}</span>
           <span className="dim"> ({stats.dealt} hand{stats.dealt === 1 ? '' : 's'})</span>
         </h2>
 
+        {/* The table size is part of the stat, not a footnote: position is
+            relative to the blinds and the number of players still to act
+            behind you is what VPIP and PFR are a judgement about, so the same
+            number means different things at 6-max and 9-max. */}
+        {stats.table_sizes.length > 1 && (
+          <p className="note"><strong>Table sizes seen:</strong>{' '}
+            {stats.table_sizes.map((t) => (
+              `${t.max_seats ? `${t.max_seats}-max` : 'size unknown'}: ${t.dealt}`
+            )).join(' · ')}. Only {stats.table_size_label} is shown.</p>
+        )}
+
         {!stats.dealt ? (
-          <p className="dim">No clean hands with this player dealt in.</p>
+          <p className="dim">No clean {stats.table_size_label} hands with this
+          player dealt in{stats.excluded.other_table_size
+            ? `, though ${stats.excluded.other_table_size} were dealt at other table sizes`
+            : ''}.</p>
         ) : (
           <table className="grid"><thead><tr>
             <th>stat</th><th className="num">value</th><th className="num">n</th>
@@ -95,11 +110,16 @@ export default function Opponent() {
 
         <p className="note"><strong>VPIP and PFR are understated.</strong> {stats.caveat}</p>
 
-        {(!!stats.excluded.flagged || !!stats.excluded.not_dealt) && (
+        <p className="note">{stats.size_note}</p>
+
+        {(!!stats.excluded.flagged || !!stats.excluded.not_dealt
+          || !!stats.excluded.other_table_size) && (
           <p className="note"><strong>Excluded:</strong>{' '}
-            {stats.excluded.flagged} flagged hand(s), and{' '}
+            {stats.excluded.flagged} flagged hand(s),{' '}
             {stats.excluded.not_dealt} where this seat was not dealt in or the
-            deal was never observed. Counted, never dropped — occlusion clusters
+            deal was never observed, and{' '}
+            {stats.excluded.other_table_size} at a table size other than{' '}
+            {stats.table_size_label}. Counted, never dropped — occlusion clusters
             by table and seat, so unstated exclusions bias exactly the figures
             these are for.</p>
         )}

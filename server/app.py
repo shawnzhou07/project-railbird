@@ -147,14 +147,19 @@ def api_opponents(q: str = ""):
 
 
 @app.get("/api/opponents/{player_id}")
-def api_opponent(player_id: str):
+def api_opponent(player_id: str, max_seats: int = queries.DEFAULT_TABLE_SIZE):
+    """One opponent's profile. Rates cover ONE table size -- see
+    queries.DEFAULT_TABLE_SIZE for why pooling them would be wrong."""
+    if not 2 <= max_seats <= 10:
+        raise HTTPException(400, "max_seats must be between 2 and 10")
     conn = db()
     try:
         prof = queries.player(conn, player_id)
         if prof is None:
             raise HTTPException(404, "no such player")
         return {"player": prof,
-                "stats": queries.player_stats(conn, player_id),
+                "stats": queries.player_stats(conn, player_id,
+                                              max_seats=max_seats),
                 "sessions": queries.player_sessions(conn, player_id),
                 "hands": queries.player_hands(conn, player_id, limit=300)}
     finally:

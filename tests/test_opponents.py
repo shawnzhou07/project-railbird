@@ -256,6 +256,71 @@ if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q", "-s"]))
 
 
+def test_stats_cover_one_table_size_and_say_which(tmp_path):
+    """A VPIP with no table size attached is not a comparable number.
+
+    Position is relative to the blinds and the number of players still to act
+    behind you is what VPIP and PFR are a judgement about, so the same seat is
+    a different spot at 6-max and the two must not pool. 9-max is the default
+    because it is the only ring this parser has calibrated.
+    """
+    from railbird.db.queries import player_stats, table_sizes
+
+    conn, _ = _db(tmp_path)
+    pid, hid, seat = conn.execute(
+        """SELECT hp.player_id, hp.hand_id, hp.seat
+             FROM hand_players hp JOIN hands h ON h.hand_id = hp.hand_id
+            WHERE hp.player_id IS NOT NULL AND hp.is_hero = 0
+              AND h.validity = 'ok' AND hp.dealt_in = 1 LIMIT 1""").fetchone()
+    session = conn.execute("SELECT table_session_id FROM hands WHERE hand_id = ?",
+                           (hid,)).fetchone()[0]
+    conn.execute("""INSERT INTO actions (hand_id, street, seq, seat, kind, amount)
+                    VALUES (?, 'preflop', 0, ?, 'raise', 3.0)""", (hid, seat))
+    conn.commit()
+
+    nine = player_stats(conn, pid, max_seats=9)
+    assert nine["table_size"] == 9 and nine["table_size_label"] == "9-max"
+    assert nine["dealt"] >= 1
+    assert {r["key"]: r for r in nine["rates"]}["vpip"]["k"] >= 1
+
+    # Move that table to 6 seats. The 9-max rates must lose the hand entirely
+    # rather than keep counting it, and it must show up as excluded.
+    conn.execute("UPDATE table_sessions SET max_seats = 6 WHERE table_session_id = ?",
+                 (session,))
+    conn.commit()
+
+    after = player_stats(conn, pid, max_seats=9)
+    assert after["dealt"] < nine["dealt"], "a 6-max hand still counted as 9-max"
+    assert after["excluded"]["other_table_size"] >= 1, after["excluded"]
+
+    six = player_stats(conn, pid, max_seats=6)
+    assert six["table_size_label"] == "6-max"
+    assert six["dealt"] >= 1, "the hand went missing from its own table size"
+    assert {r["key"]: r for r in six["rates"]}["vpip"]["k"] >= 1
+
+    sizes = {t["max_seats"]: t["dealt"] for t in table_sizes(conn, pid)}
+    assert 6 in sizes, sizes
+
+
+def test_a_table_whose_size_was_never_established_is_not_counted_as_9max(tmp_path):
+    """The layout classifier falls back to counting visible seat anchors, and
+    a seat is only visible while someone sits in it -- so an uncalibrated read
+    is not evidence of a table size and must not be adopted as one."""
+    from railbird.db.queries import player_stats
+
+    conn, _ = _db(tmp_path)
+    pid = conn.execute(
+        """SELECT hp.player_id FROM hand_players hp
+             JOIN hands h ON h.hand_id = hp.hand_id
+            WHERE hp.player_id IS NOT NULL AND hp.is_hero = 0
+              AND h.validity = 'ok' AND hp.dealt_in = 1 LIMIT 1""").fetchone()[0]
+    conn.execute("UPDATE table_sessions SET max_seats = NULL")
+    conn.commit()
+    st = player_stats(conn, pid, max_seats=9)
+    assert st["dealt"] == 0, "an unknown table size was treated as 9-max"
+    assert st["excluded"]["other_table_size"] >= 1
+
+
 def test_player_stats_carry_an_interval_and_their_denominator(tmp_path):
     """A rate is the value and the counts behind it -- no interval.
 
