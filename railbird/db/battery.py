@@ -96,8 +96,16 @@ CHECKS = ("needs checks, which leave no label on the felt and are the worst-"
 MONEY = ("needs the pot attributed to a player. No such field and no detector "
          "exists anywhere in this system (Gate C)")
 
-LOWER_BOUND = ("Seen doing it. A lower bound: the bet label is unreadable on "
-               "~60% of lit seat-frames and a check leaves no label at all.")
+# Said once per tab rather than on every count row. It applies to all of
+# them equally and the repetition buried the stats.
+COUNTS_NOTE = ("The counts are what the player was SEEN doing, which is a "
+               "lower bound and not a tally: the bet label is unreadable on "
+               "roughly 60% of lit seat-frames and a check leaves no label on "
+               "the felt at all. No aggression ratio is computed from them -- "
+               "the under-detection is not uniform across kinds, checks fare "
+               "worst, so a ratio over them is biased rather than noisy. An "
+               "all-in is counted under its own name and added to neither "
+               "bets nor raises, because which one it was is not recorded.")
 
 
 def _street_tab(key, label, letter, saw, fold, fold_opp, saw_typical,
@@ -115,12 +123,13 @@ def _street_tab(key, label, letter, saw, fold, fold_opp, saw_typical,
                  "It cannot tell a fold from a disconnect or a sit-out, and "
                  "it only counts when the board actually reached the next "
                  "street."),
-            Count(f"cnt_{key}_bet", "Bets seen", f"s.cnt_{letter}_bet", LOWER_BOUND),
-            Count(f"cnt_{key}_raise", "Raises seen", f"s.cnt_{letter}_raise", LOWER_BOUND),
-            Count(f"cnt_{key}_call", "Calls seen", f"s.cnt_{letter}_call", LOWER_BOUND),
-            Count(f"cnt_{key}_check", "Checks seen", f"s.cnt_{letter}_check", LOWER_BOUND),
-            Count(f"cnt_{key}_fold", "Folds seen", f"s.cnt_{letter}_fold", LOWER_BOUND),
+            Count(f"cnt_{key}_bet", "Bets seen", f"s.cnt_{letter}_bet"),
+            Count(f"cnt_{key}_raise", "Raises seen", f"s.cnt_{letter}_raise"),
+            Count(f"cnt_{key}_call", "Calls seen", f"s.cnt_{letter}_call"),
+            Count(f"cnt_{key}_check", "Checks seen", f"s.cnt_{letter}_check"),
+            Count(f"cnt_{key}_fold", "Folds seen", f"s.cnt_{letter}_fold"),
         ],
+        "note": COUNTS_NOTE,
         "blocked": [
             (cbet, AGGRESSOR),
             (f"Fold to {label} CBet", AGGRESSOR),
@@ -153,9 +162,9 @@ def tabs() -> list[dict]:
                      "Raised preflop, in any spot. A LOWER BOUND -- it rests "
                      "entirely on a read action, with no rule of poker to "
                      "recover the ones the CV missed."),
-                Count("cnt_p_raise", "Raises seen", "s.cnt_p_raise", LOWER_BOUND),
-                Count("cnt_p_call", "Calls seen", "s.cnt_p_call", LOWER_BOUND),
-                Count("cnt_p_fold", "Folds seen", "s.cnt_p_fold", LOWER_BOUND),
+                Count("cnt_p_raise", "Raises seen", "s.cnt_p_raise"),
+                Count("cnt_p_call", "Calls seen", "s.cnt_p_call"),
+                Count("cnt_p_fold", "Folds seen", "s.cnt_p_fold"),
                 Count("vpip_inferred", "VPIP from the flop rule",
                       "s.vpip_inferred",
                       "Of the VPIP hands above, how many were counted because "
@@ -180,6 +189,7 @@ def tabs() -> list[dict]:
                 ("VP$IP SB", ORDER),
                 ("AF / AFq Preflop", CHECKS),
             ],
+            "note": COUNTS_NOTE,
         },
         _street_tab("flop", "Flop", "f", "saw_flop", "fold_flop",
                     "fold_flop_opp", 0.25, 0.35, "CBet Flop",
@@ -210,6 +220,13 @@ def tabs() -> list[dict]:
                 ("Amount Won / $ per hand / bb per 100", MONEY),
                 ("Rake / MGR", MONEY),
             ],
+            "note": (
+                "Everything in the money family is blocked on the same "
+                "missing thing: the pot attributed to a player. "
+                "`hands.pot` is the pot SIZE read off the felt, not who won "
+                "it, and there is no showdown-winner detector and no "
+                "stack-delta-across-the-boundary read. Nothing here can be "
+                "approximated from what exists."),
         },
     ]
 
@@ -239,6 +256,7 @@ def player_battery(conn: sqlite3.Connection, player_id: str,
     for t in spec:
         out_tabs.append({
             "key": t["key"], "label": t["label"],
+            "note": t.get("note", ""),
             "stats": [it.read(row) for it in t["stats"]],
             "blocked": [{"label": lbl, "reason": why} for lbl, why in t["blocked"]],
         })

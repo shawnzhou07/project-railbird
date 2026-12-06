@@ -5,6 +5,17 @@ import { useAsync } from '../lib/useAsync.js'
 import { hms, pct, stake } from '../lib/format.js'
 import { Failed, Loading, Pill, Stat, StatCell } from '../components.jsx'
 
+// Blocked stats collapse to one row per reason: they are blocked in groups,
+// because each reason is one thing the parser cannot see.
+function byReason(blocked) {
+  const groups = new Map()
+  for (const b of blocked) {
+    if (!groups.has(b.reason)) groups.set(b.reason, [])
+    groups.get(b.reason).push(b.label)
+  }
+  return [...groups]
+}
+
 export default function Opponent() {
   const { id } = useParams()
   const [tab, setTab] = useState('preflop')
@@ -114,17 +125,23 @@ export default function Opponent() {
                   ))}
                 </tbody></table>
 
+                {!!t.note && <p className="note">{t.note}</p>}
+
                 {/* Listed, not hidden, and never as a zero. A zero would read
                     as "this player never 3-bets" rather than "nobody
                     watched", and the shape of what is missing is the most
                     useful thing this page can say about itself. */}
                 <h3 className="blocked-h">Not computed{' '}
                   <span className="dim">({t.blocked.length})</span></h3>
+                {/* Grouped by reason, not listed one per row. A dozen stats
+                    blocked on the same missing thing is one fact about the
+                    parser, and repeating the sentence twelve times buried
+                    the numbers above it. */}
                 <table className="grid"><tbody>
-                  {t.blocked.map((b) => (
-                    <tr key={b.label}>
-                      <td className="dim">{b.label}</td>
-                      <td className="dim">{b.reason}</td>
+                  {byReason(t.blocked).map(([reason, labels]) => (
+                    <tr key={reason}>
+                      <td className="dim">{labels.join(', ')}</td>
+                      <td className="dim">{reason}</td>
                     </tr>
                   ))}
                 </tbody></table>
