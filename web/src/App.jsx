@@ -1,6 +1,11 @@
-import { NavLink, Outlet } from 'react-router-dom'
+import { NavLink, Outlet, useLocation } from 'react-router-dom'
+import { ErrorBoundary } from './components.jsx'
 
 export default function App() {
+  // Keyed on the path so navigating away clears a crash: an error boundary
+  // holds its error until it is remounted, and without this a single bad
+  // page would look like every page being broken.
+  const { pathname } = useLocation()
   return (
     <>
       <header>
@@ -13,7 +18,9 @@ export default function App() {
           <NavLink to="/settings" title="settings" aria-label="settings">⚙</NavLink>
         </nav>
       </header>
-      <main><Outlet /></main>
+      <main>
+        <ErrorBoundary key={pathname}><Outlet /></ErrorBoundary>
+      </main>
     </>
   )
 }

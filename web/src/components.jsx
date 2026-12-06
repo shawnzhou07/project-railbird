@@ -1,4 +1,50 @@
+import { Component } from 'react'
 import { sessionName } from './lib/format.js'
+
+export class ErrorBoundary extends Component {
+  /* A page that throws must not take the whole app down.
+   *
+   * It did: the opponent page read `stats.table_sizes.length` against a
+   * server that predated the field, React unmounted the tree, and the
+   * result was a black screen with nothing on it -- no message, no nav, no
+   * way to tell a crash from a hang. The cause took a session to find.
+   *
+   * Server and bundle drift apart whenever one is rebuilt or restarted
+   * without the other, so this is a recurring shape rather than one bug,
+   * and the useful thing is to name it where it happens. The header stays
+   * mounted either way, so the rest of the app is still reachable.
+   */
+  constructor(props) {
+    super(props)
+    this.state = { error: null }
+  }
+
+  static getDerivedStateFromError(error) {
+    return { error }
+  }
+
+  componentDidCatch(error, info) {
+    // Still log it: the boundary is for the person, not instead of the stack.
+    console.error('page crashed', error, info)
+  }
+
+  render() {
+    if (!this.state.error) return this.props.children
+    return (
+      <section className="card danger">
+        <h2>This page stopped rendering</h2>
+        <p className="err-box mono">{String(this.state.error.message || this.state.error)}</p>
+        <p className="note">The usual cause is the server and the built page
+        being out of step — one of them restarted or was rebuilt and the other
+        was not, so a field the page expects is missing from the API. Restart
+        the server, or rebuild <span className="mono">web/</span>, and
+        reload.</p>
+        <p className="note">Nothing is wrong with your data: this is the page,
+        not the parse. The other pages still work.</p>
+      </section>
+    )
+  }
+}
 
 export function Loading({ what = 'Loading' }) {
   return <p className="empty">{what}…</p>
