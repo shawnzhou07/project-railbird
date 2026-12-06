@@ -750,3 +750,50 @@ def test_the_largest_amount_is_blamed_for_the_money_not_the_newest():
         [(a.seat, a.kind, a.amount) for a in acts]
     assert any("is misread" in g.reason for g in gaps), [g.reason for g in gaps]
     print("blame the larger amount  ok (the limp survives)")
+
+
+def test_chips_read_off_a_folded_seat_match_nobody():
+    """One misread used to poison a whole street.
+
+    A folded seat's chips stay in the pot but set nobody's price: the amount
+    to call is fixed by the players still in the hand. `to_match` counted them
+    anyway, and worse, the branch that reports such a commitment as NOT
+    RECORDED wrote it into `committed` on its way out. A single 2500 BB raise
+    read off a seat that had already folded therefore put `to_match` at 2500,
+    after which the rules wanted 9998 BB of calls and every pot check in the
+    hand failed. 130 of 182 vetoed street closes across three videos were
+    this, with shortfalls reaching 14257 BB.
+    """
+    acts, gaps = _run(
+        # Seat 5 folds, then its chip label reads 2500 BB. Seat 3 then puts in
+        # 2 BB, which is a bet of 2 and not a call of 2500.
+        [[_seat(3), _seat(5)]] * 2
+        + [[_seat(3), _seat(5, lit=False)]] * 2
+        + [[_seat(3), _seat(5, lit=False, committed=2500.0)]] * 2
+        + [[_seat(3, committed=2.0), _seat(5, lit=False, committed=2500.0)]] * 2,
+        pot_per_row={i: 4.6 for i in range(8)}, pot=4.6,
+        dealt_in=[1, 3, 5])
+    mine = [a for a in acts if a.seat == 3 and a.kind != "post"]
+    assert [(a.kind, a.amount) for a in mine] == [("bet", 2.0)], \
+        [(a.seat, a.kind, a.amount) for a in acts]
+    assert not [a for a in acts if a.seat == 5 and a.kind != "fold"], \
+        [(a.seat, a.kind, a.amount) for a in acts]
+
+    # The same shape with a PLAUSIBLE amount, so the pot ceilings pass and it
+    # is the fold alone that keeps the money out of `to_match`: seat 5 folds
+    # and then shows 3 BB. Seat 3's 2 BB is still an opening bet, not a call.
+    acts, gaps = _run(
+        [[_seat(3), _seat(5)]] * 2
+        + [[_seat(3), _seat(5, lit=False)]] * 2
+        + [[_seat(3), _seat(5, lit=False, committed=3.0)]] * 2
+        + [[_seat(3, committed=2.0), _seat(5, lit=False, committed=3.0)]] * 2,
+        pot_per_row={i: 20.0 for i in range(8)}, pot=20.0,
+        dealt_in=[1, 3, 5])
+    mine = [a for a in acts if a.seat == 3 and a.kind != "post"]
+    assert [(a.kind, a.amount) for a in mine] == [("bet", 2.0)], \
+        [(a.seat, a.kind, a.amount) for a in acts]
+    assert any("after folding" in g.reason for g in gaps), [g.reason for g in gaps]
+    # ...and reported once, not once per frame the label stayed legible.
+    assert sum("after folding" in g.reason for g in gaps) == 1, \
+        [g.reason for g in gaps]
+    print("chips after a fold       ok (in the pot, matched by nobody)")

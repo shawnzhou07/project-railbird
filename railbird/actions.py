@@ -517,6 +517,9 @@ def reconstruct(tables, frames, table: TableId | None, *,
     # and they are in `committed`.
     pot_seen: float | None = None         # last readable Total Pot caption
     prior = 0.0                           # committed on streets already closed
+    # Chips read off a seat that has already folded. In the pot, so the
+    # accounting counts them; matched by nobody, so `committed` must not.
+    after_fold: dict[int, float] = {}
 
     # The blinds, from the button rather than from the felt. Only when this
     # record actually contains the preflop: a fragment that starts on the flop
@@ -570,7 +573,8 @@ def reconstruct(tables, frames, table: TableId | None, *,
         found = _eliminate_checks(street, live, committed, folded, acted,
                                  checked, walk, at_frame, bool(derived))
         room = (None if pot_seen is None
-                else pot_seen - (dead + prior + sum(committed.values())))
+                else pot_seen - (dead + prior + sum(committed.values())
+                                 + sum(after_fold.values())))
         calls, note = _eliminate_calls(street, live, committed, folded,
                                        checked, walk, at_frame, room)
         if note:
@@ -579,6 +583,18 @@ def reconstruct(tables, frames, table: TableId | None, *,
                      seq, walk)
 
     for idx, (t, frame) in enumerate(zip(tables, frames)):
+        # Read before the close below, deliberately. The caption on the frame
+        # the new street's cards appear on is the whole pot INCLUDING
+        # everything the street just closed put in -- the chips have been
+        # swept into the middle, which is the one moment the caption is
+        # certain to account for all of it. Asking the previous frame instead
+        # meant asking a caption that could be several frames stale, which
+        # understates the room and refuses calls the money was there for.
+        # Worth little in practice -- three more checks and one more call
+        # across 248 hands -- so the staleness was not what the veto was
+        # mostly refusing. Kept because it is the right caption to ask.
+        if t.pot is not None:
+            pot_seen = t.pot
         now = street_of(len(t.board))
         if now != street:
             # Chips are swept into the middle between streets, so nothing
@@ -589,15 +605,13 @@ def reconstruct(tables, frames, table: TableId | None, *,
             # checked, and whoever owes something called it -- see
             # _eliminate_checks and _eliminate_calls.
             close(frames[idx - 1] if idx else frame)
-            prior += sum(committed.values())
+            prior += sum(committed.values()) + sum(after_fold.values())
             street, committed, opened = now, {}, False
+            after_fold = {}
             checked = set()
             acted = set()
             behind = {}
             walk.restart(action_cycle(ring, button_seat, street))
-
-        if t.pot is not None:
-            pot_seen = t.pot
 
         # Everything this frame shows, collected before any of it is emitted,
         # so the whole frame can be put in betting order at once.
@@ -671,18 +685,28 @@ def reconstruct(tables, frames, table: TableId | None, *,
                 continue
 
             # The seat put chips in. What KIND depends on what it had to match.
-            to_match = max([v for k, v in committed.items() if k != s.seat],
-                           default=0.0)
+            # A FOLDED seat's chips stay in the pot but match nobody: the
+            # amount to call is set by the players still in the hand. Counting
+            # them was how one misread turned into a whole hand of nonsense --
+            # see the folded branch below.
+            to_match = max([v for k, v in committed.items()
+                            if k != s.seat and k not in folded], default=0.0)
+            # Classified without side effects. `opened` used to be set right
+            # here, which meant an action the checks below went on to REJECT
+            # still told every later action that the betting was open -- so a
+            # 2 BB opening bet behind a refused 2500 BB label came out as a
+            # raise. The flag is set at the append, where the action is real.
             blind = (_blind_kind(total, table, posted)
                      if street == "preflop" and not opened else None)
+            opens = False
             if blind:
                 kind = blind
             elif not opened and to_match <= EPS:
-                kind, opened = "bet", True
+                kind, opens = "bet", True
             elif total <= to_match + EPS:
                 kind = "call"
             else:
-                kind, opened = "raise", True
+                kind, opens = "raise", True
 
             # GG's own label wins over the inference when both are present --
             # it knows whether a matching amount was a call or an all-in.
@@ -690,13 +714,6 @@ def reconstruct(tables, frames, table: TableId | None, *,
             confidence = witness
             if named:
                 kind, confidence = named, CONF_CHIPS_AND_PILL
-
-            if s.seat in folded:
-                gaps.append(Gap(frame, frame,
-                                f"seat {s.seat} committed chips after folding; "
-                                f"{kind} {total:g} BB not recorded"))
-                committed[s.seat] = total
-                continue
 
             # Table stakes: a seat cannot put in more than it brought to the
             # street. Nothing enforced that, and both witnesses produced
@@ -766,6 +783,7 @@ def reconstruct(tables, frames, table: TableId | None, *,
             # ever account for them.
             if pot is not None:
                 running = (dead + prior + sum(committed.values())
+                           + sum(after_fold.values())
                            - committed.get(s.seat, 0.0) + total)
                 if running > pot + POT_SLACK:
                     # Something recorded on this street is wrong, and the
@@ -798,6 +816,28 @@ def reconstruct(tables, frames, table: TableId | None, *,
                                     f"a pot that never read above {pot:g} BB, "
                                     f"so a larger amount than seat {s.seat}'s "
                                     f"{total:g} BB is misread"))
+            if s.seat in folded:
+                # Chips from a seat already out of the hand. Reported, and
+                # kept OUT of `committed`, which is the amount other seats
+                # have to match. Writing it there -- which this did, even
+                # while saying the action was "not recorded" -- let a single
+                # misread poison the whole street: one 2500 BB raise read off
+                # a folded seat put `to_match` at 2500, after which the rules
+                # wanted 9998 BB of calls and every pot check in the hand
+                # failed. 130 of 182 vetoed street closes across three videos
+                # were this, with shortfalls to 14257 BB.
+                #
+                # It is kept in `after_fold` instead, which the pot accounting
+                # does count -- the money really is in the middle -- and
+                # which also stops the gap being re-reported on every
+                # following frame.
+                if abs(after_fold.get(s.seat, 0.0) - total) > EPS:
+                    gaps.append(Gap(frame, frame,
+                                    f"seat {s.seat} committed chips after "
+                                    f"folding; {kind} {total:g} BB not "
+                                    f"recorded"))
+                after_fold[s.seat] = total
+                continue
             pending.append((walk.rank(s.seat), Action(
                 street=street, seq=0, seat=s.seat, kind=kind,
                 # The amount a seat is in FOR on this street, not the increment:
@@ -806,6 +846,7 @@ def reconstruct(tables, frames, table: TableId | None, *,
             )))
             acted.add(s.seat)
             committed[s.seat] = total
+            opened = opened or opens
 
         # A check moves no chips and does not dim the plate, so the transient
         # label is the only thing that can ever show one.
