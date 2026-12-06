@@ -32,10 +32,12 @@ def _table(seats, board=()):
                       board=list(board))
 
 
-def _run(rows, board_per_row=None, *, button_seat=None, dealt_in=None):
+def _run(rows, board_per_row=None, *, button_seat=None, dealt_in=None,
+         stacks=None):
     tables = [_table(r, (board_per_row or {}).get(i, ())) for i, r in enumerate(rows)]
     return reconstruct(tables, list(range(1, len(rows) + 1)), T,
-                       button_seat=button_seat, dealt_in=dealt_in)
+                       button_seat=button_seat, dealt_in=dealt_in,
+                       stacks=stacks)
 
 
 def test_a_falling_stack_witnesses_a_commitment_the_chips_missed():
@@ -108,6 +110,39 @@ def test_two_witnesses_that_disagree_are_reported():
         [_seat(1, stack=90.0, committed=2.5)],
     ])
     assert any("stack says" in g.reason for g in gaps), [g.reason for g in gaps]
+
+
+def test_a_seat_cannot_put_in_more_than_it_brought():
+    """Table stakes. Nothing enforced it, and both witnesses broke it: a
+    1754.5 BB raise from a 199.2 BB stack read off a falling stack, and a
+    578.0 BB raise from an 84.7 BB stack read off a chip label -- which
+    predates the stack witness entirely. One bad digit does this, and the
+    amount then poisons `to_match` for every seat after it."""
+    acts, gaps = _run([
+        [_seat(1, committed=500.0)],
+    ], stacks={1: 84.7})
+    assert acts == [], [(a.kind, a.amount) for a in acts]
+    assert any("cannot be in for" in g.reason for g in gaps), gaps
+
+
+def test_the_ceiling_comes_from_consensus_not_from_one_frame():
+    """A misread stack must not raise its own ceiling and let itself through.
+    The bound is the hand's per-seat consensus stack, so a frame claiming the
+    seat has thousands behind it does not licence a thousand-BB bet."""
+    acts, _ = _run([
+        [_seat(1, stack=1800.0)], [_seat(1, stack=1800.0)],
+        [_seat(1, stack=45.5)], [_seat(1, stack=45.5)],
+    ], stacks={1: 199.2})
+    assert acts == [], [(a.kind, a.amount) for a in acts]
+
+
+def test_a_legal_all_in_is_still_recorded():
+    """The bound is the rule and nothing more: a seat putting in everything it
+    has is the largest legal commitment, not an error."""
+    acts, _ = _run([
+        [_seat(1, committed=84.7)],
+    ], stacks={1: 84.7})
+    assert [(a.kind, a.amount) for a in acts] == [("bet", 84.7)]
 
 
 def test_street_from_board():

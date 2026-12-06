@@ -165,8 +165,19 @@ def _stack_drop(seat, raw_seen: dict[int, float], confirmed: dict[int, float],
     another hand, and neither is a commitment.
 
     `absorb` carries blinds that were derived but may not have left the stack
-    yet, when the record caught the deal. That drop is a post already
-    recorded, so it is taken out of the drop rather than counted again.
+    yet, when the record caught the deal. Such a drop IS the post, already
+    recorded, so it reports nothing.
+
+    It has to MATCH the blind to be treated as one. Subtracting the blind from
+    whatever the first drop happened to be was wrong, and the pot caught it:
+    the blinds are posted within a second of the deal and the record usually
+    starts after that, so the blind has normally left the stack before the
+    first frame and the first drop is a real commitment. Eating a big blind
+    out of it recorded a seat calling to 3.0 BB as 2.0, and the median
+    commitments-over-pot fell from 1.01 to 0.93 -- deriving the blinds made
+    the sum of money worse, which deriving them cannot do. One chance per
+    seat either way: if the first drop is not the blind, the blind went before
+    the record began and there is nothing left to absorb.
 
     Returns the drop in big blinds, or None when there is nothing to believe.
     Updates all three dicts in place.
@@ -183,17 +194,17 @@ def _stack_drop(seat, raw_seen: dict[int, float], confirmed: dict[int, float],
     if was is None or raw > was + EPS:
         return None
     drop = was - raw
-    owed = absorb.get(seat.seat, 0.0)
-    if owed > 0:
-        take = min(owed, drop)
-        absorb[seat.seat] = owed - take
-        drop -= take
+    owed = absorb.pop(seat.seat, 0.0)
+    if owed > 0 and abs(drop - owed) < EPS:
+        return None
     return drop if drop > STACK_DELTA_MIN else None
 
 
 def reconstruct(tables, frames, table: TableId | None, *,
                 button_seat: int | None = None,
-                dealt_in: list[int] | None = None) -> tuple[list[Action], list[Gap]]:
+                dealt_in: list[int] | None = None,
+                stacks: dict[int, float] | None = None
+                ) -> tuple[list[Action], list[Gap]]:
     """Derive actions for one hand.
 
     `tables` are that hand's per-frame TableStates in order and `frames` their
@@ -226,6 +237,7 @@ def reconstruct(tables, frames, table: TableId | None, *,
     stack_raw: dict[int, float] = {}      # seat -> last stack read, unconfirmed
     stack_at: dict[int, float] = {}       # seat -> last stack seen twice
     absorb: dict[int, float] = {}         # blind seat -> blind still to pay for
+    behind: dict[int, float] = {}         # seat -> stack at the street's start
     if street == "preflop" and table is not None and table.bb:
         ring = sorted(dealt_in or [])
         sb_seat, bb_seat = blind_seats(button_seat, ring)
@@ -259,6 +271,7 @@ def reconstruct(tables, frames, table: TableId | None, *,
             # bet from reading as a raise over the last street's total.
             street, committed, opened = now, {}, False
             checked = set()
+            behind = {}
 
         for s in sorted(t.seats, key=lambda x: x.seat):
             was_live = live.get(s.seat)
@@ -285,6 +298,8 @@ def reconstruct(tables, frames, table: TableId | None, *,
             # than from wherever the chip label last happened to be readable.
             drop = _stack_drop(s, stack_raw, stack_at, absorb)
             before = committed.get(s.seat, 0.0)
+            if s.stack is not None and s.seat not in behind:
+                behind[s.seat] = s.stack
 
             if s.committed is not None:
                 total, witness = s.committed, CONF_CHIPS
@@ -352,6 +367,29 @@ def reconstruct(tables, frames, table: TableId | None, *,
                                 f"{kind} {total:g} BB not recorded"))
                 committed[s.seat] = total
                 continue
+
+            # Table stakes: a seat cannot put in more than it brought to the
+            # street. Nothing enforced that, and both witnesses produced
+            # commitments that broke it -- a 1754.5 BB raise from a 199.2 BB
+            # stack read off a falling stack, and a 578.0 BB raise from an
+            # 84.7 BB stack read off a chip label, which predates the stack
+            # witness entirely. One bad digit does this, and the amount then
+            # poisons `to_match` for every seat after it.
+            #
+            # The ceiling is the stack at the start of this street plus any
+            # blind already out of it, since `committed` resets per street.
+            # Rejected rather than clamped: a number known to be wrong should
+            # not be replaced by a guess, and the seat keeps its old
+            # `committed` so the rest of the street still classifies.
+            room = (stacks or {}).get(s.seat, behind.get(s.seat))
+            if room is not None:
+                post_out = derived[s.seat].amount if s.seat in derived else 0.0
+                if total > room + (post_out or 0.0) + EPS:
+                    gaps.append(Gap(frame, frame,
+                                    f"seat {s.seat} cannot be in for "
+                                    f"{total:g} BB with {room:g} BB behind; "
+                                    f"{kind} not recorded"))
+                    continue
             actions.append(Action(
                 street=street, seq=seq, seat=s.seat, kind=kind,
                 # The amount a seat is in FOR on this street, not the increment:

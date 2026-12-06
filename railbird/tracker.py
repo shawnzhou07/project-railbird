@@ -636,7 +636,11 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
     acts, gaps = actions_mod.reconstruct(
         tables, [o.frame for o in g], session.table,
         button_seat=button_seat,
-        dealt_in=[st.seat for st in seats if st.dealt_in])
+        dealt_in=[st.seat for st in seats if st.dealt_in],
+        # Opening stacks bound what a seat can commit. Taken from the hand's
+        # own per-seat consensus, since a single misread stack would otherwise
+        # raise its own ceiling and let itself through.
+        stacks={st.seat: st.stack for st in seats if st.stack is not None})
     hand.actions = acts
     for gap in gaps:
         hand.occlusions.append(Occlusion(
