@@ -231,4 +231,28 @@ def relink(out_dir: str | Path) -> tuple[list[Hand], list[Player]]:
     return hands, players
 
 
-PARSER_VERSION = "v1-0"
+def _parser_version() -> str:
+    """The commit the parse ran at, so an artifact is attributable to code.
+
+    This was the literal string "v1-0" and never moved, which made the field
+    worse than empty: every artifact in `out/` claimed the same parser while
+    the CV underneath it changed daily, so "was this hand parsed before or
+    after the button fix" was unanswerable -- and re-parse measurement is the
+    entire reason layer 1 is a text artifact.
+
+    Falls back to "v1-0-unknown" outside a git checkout rather than failing:
+    a parse must not depend on git being present.
+    """
+    import subprocess
+    try:
+        r = subprocess.run(
+            ["git", "-C", str(Path(__file__).resolve().parent), "describe",
+             "--always", "--dirty", "--abbrev=12"],
+            capture_output=True, text=True, timeout=5)
+        rev = r.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        rev = ""
+    return f"v1-{rev}" if rev else "v1-0-unknown"
+
+
+PARSER_VERSION = _parser_version()

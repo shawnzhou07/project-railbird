@@ -38,7 +38,18 @@ from railbird.video import INGEST_FPS, VideoError
 from .jobs import Paths, abandon_orphans, register, start
 
 ROOT = Path(__file__).resolve().parents[1]
-DATA = Path(os.environ.get("RAILBIRD_DATA", ROOT / "data")).resolve()
+# Footage and the derived database live OUTSIDE the repo by default.
+#
+# Not `<repo>/data`, which is where this pointed: the repo sits under
+# ~/Desktop, which is iCloud-synced on this machine, so a few sessions of
+# source video -- 13 GB and growing, and CLAUDE.md says footage is RETAINED so
+# old hands can be re-parsed as the CV improves -- would be pushed to iCloud
+# and counted against the user's storage. Not /tmp either, which macOS
+# periodically sweeps. RAILBIRD_DATA still overrides it, and the path is
+# relative to the home directory rather than absolute, so a clean checkout on
+# another machine comes up with no configuration.
+DATA = Path(os.environ.get("RAILBIRD_DATA",
+                           Path.home() / "railbird-data")).resolve()
 DIST = ROOT / "web" / "dist"
 VIDEO_SUFFIXES = {".mov", ".mp4", ".m4v", ".mkv", ".avi"}
 SAFE = re.compile(r"[^A-Za-z0-9._-]+")
