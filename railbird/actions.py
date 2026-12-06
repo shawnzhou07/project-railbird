@@ -203,7 +203,8 @@ def _stack_drop(seat, raw_seen: dict[int, float], confirmed: dict[int, float],
 def reconstruct(tables, frames, table: TableId | None, *,
                 button_seat: int | None = None,
                 dealt_in: list[int] | None = None,
-                stacks: dict[int, float] | None = None
+                stacks: dict[int, float] | None = None,
+                pot: float | None = None
                 ) -> tuple[list[Action], list[Gap]]:
     """Derive actions for one hand.
 
@@ -390,6 +391,30 @@ def reconstruct(tables, frames, table: TableId | None, *,
                                     f"{total:g} BB with {room:g} BB behind; "
                                     f"{kind} not recorded"))
                     continue
+            # The pot is a second, independent ceiling, and the one witness a
+            # misread bet cannot influence: GG's "Total Pot" caption counts
+            # the live bets, so no single seat can be in for more than the
+            # largest pot the hand ever showed. Table stakes alone does not
+            # catch these -- a 260 BB raise from a 200 BB stack is legal and
+            # was recorded in a hand whose pot never read above 5.8 BB.
+            #
+            # Measured over recording A, 300s: seven actions break it, and
+            # they carry the WHOLE of the money error. Total recorded
+            # commitments against total pot goes 1.43x -> 0.96x. Three are
+            # gross (260 vs 5.8, 150 vs 28.5, 56 vs 8.6) and the rest are
+            # near the line, where the pot is the likelier misread; those are
+            # reported rather than kept, because two witnesses disagreeing is
+            # exactly what `partial` is for.
+            #
+            # The hand's MAXIMUM pot reading is used, which is the most
+            # generous bound available and so the least likely to reject a
+            # real bet.
+            if pot is not None and total > pot + EPS:
+                gaps.append(Gap(frame, frame,
+                                f"seat {s.seat} cannot be in for {total:g} BB "
+                                f"when the pot never read above {pot:g} BB; "
+                                f"{kind} not recorded"))
+                continue
             actions.append(Action(
                 street=street, seq=seq, seat=s.seat, kind=kind,
                 # The amount a seat is in FOR on this street, not the increment:

@@ -781,7 +781,8 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
         # Opening stacks bound what a seat can commit. Taken from the hand's
         # own per-seat consensus, since a single misread stack would otherwise
         # raise its own ceiling and let itself through.
-        stacks={st.seat: st.stack for st in seats if st.stack is not None})
+        stacks={st.seat: st.stack for st in seats if st.stack is not None},
+        pot=pot)
     hand.actions = acts
     for gap in gaps:
         hand.occlusions.append(Occlusion(

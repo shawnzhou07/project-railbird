@@ -33,11 +33,11 @@ def _table(seats, board=()):
 
 
 def _run(rows, board_per_row=None, *, button_seat=None, dealt_in=None,
-         stacks=None):
+         stacks=None, pot=None):
     tables = [_table(r, (board_per_row or {}).get(i, ())) for i, r in enumerate(rows)]
     return reconstruct(tables, list(range(1, len(rows) + 1)), T,
                        button_seat=button_seat, dealt_in=dealt_in,
-                       stacks=stacks)
+                       stacks=stacks, pot=pot)
 
 
 def test_a_falling_stack_witnesses_a_commitment_the_chips_missed():
@@ -360,3 +360,35 @@ def test_sampling_gap_is_reported():
     complete transcript."""
     _, gaps = _run([[_seat(1)], [_seat(1)]])
     assert any("not observed" in g.reason for g in gaps)
+
+
+def test_a_seat_cannot_be_in_for_more_than_the_pot_ever_held():
+    """The pot is the one ceiling a misread bet cannot raise for itself.
+
+    Table stakes does not catch these, which is why it is a second ceiling
+    and not a duplicate of the first: a 260 BB bet from a 300 BB stack is
+    perfectly legal, and one was recorded in a hand whose pot never read
+    above 5.8 BB. GG's "Total Pot" caption counts the live bets, so a single
+    seat being in for more than the biggest pot the hand ever showed is
+    impossible however deep they are.
+
+    Measured over recording A, 300s: seven actions break it and they carry
+    the whole of the money error -- total recorded commitments against total
+    pot goes 1.43x to 0.96x, and hands within 25% of their pot go 8 to 11
+    of 31.
+    """
+    acts, gaps = _run([
+        [_seat(1, committed=260.0, stack=300.0)],
+    ], stacks={1: 300.0}, pot=5.8)
+    assert acts == [], [(a.kind, a.amount) for a in acts]
+    assert any("never read above" in g.reason for g in gaps), [g.reason for g in gaps]
+
+
+def test_a_bet_the_pot_can_account_for_is_still_recorded():
+    """The bound must not swallow legal bets. A seat in for 4 BB with a pot
+    reading 9 BB is ordinary, and an unread pot imposes no ceiling at all."""
+    for pot in (9.0, None):
+        acts, _gaps = _run([
+            [_seat(1, committed=4.0, stack=200.0)],
+        ], stacks={1: 200.0}, pot=pot)
+        assert [(a.kind, a.amount) for a in acts] == [("bet", 4.0)], (pot, acts)
