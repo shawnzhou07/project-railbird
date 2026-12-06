@@ -469,6 +469,32 @@ def hand_boundaries(obs: list[Observation], *,
     #     board grew          42     16s        26%           14     54%
     #     board non-empty     32     30s        22%            7     61%
     #
+    # A FOURTH form was tried later and REJECTED; do not rebuild it. The board
+    # cannot speak for a preflop-only hand -- it has no board, so every frame
+    # of it is empty felt and a boundary may land anywhere inside it, which is
+    # where the splits are. The pot can: a fresh hand's pot is the dead money
+    # and nothing else, measured to the cent on 15 of 32 hands, so a frame
+    # whose pot stands above dead money is mid-hand whatever the felt shows.
+    # Used only as a veto, never as evidence FOR a boundary, which is the
+    # direction a reset-shaped drop cannot support.
+    #
+    # It does what it was built for and costs more elsewhere. Across three
+    # videos, 244-248 hands:
+    #
+    #                        hands  median  2 buttons  relit  actor  pot      preflop
+    #                                       in a hand   >3f   recall carries  closes
+    #     board only           248     33s         1%     27  75.4%      14%      50%
+    #     board + fresh pot    244     34s         3%     27  74.4%      10%      51%
+    #
+    # One hand cut in two falls from 14% of adjacent pairs to 10%, and hands
+    # holding two deals rise from 1% to 3% -- it trades one fragment shape for
+    # the other, which is the same trade the "last empty frame" placement made
+    # and was rejected for. Preflop closure, the thing it was aimed at, moves
+    # one point. Carrying an unread pot forward the way the board is carried
+    # was far worse again (relit 27 -> 280, two-deal records 6%): the caption
+    # often goes unread straight through the next deal, and a failed read is
+    # not evidence that the money is still out there.
+    #
     # The fragment signatures go to zero under it, but that is partly by
     # construction and is not the evidence. These are: a hand whose frames
     # show the button settled in two places is two hands read as one, and it
