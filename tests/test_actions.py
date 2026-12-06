@@ -20,9 +20,9 @@ T = TableId("NLHA", "Purple", "01", 0.25, 0.50, 0.10, bracket_n=9)
 FLOP = ["Ah", "Kd", "7c"]
 
 
-def _seat(i, *, committed=None, lit=True, action=None):
+def _seat(i, *, committed=None, lit=True, action=None, stack=None):
     return SeatState(seat=i, anchor=(0.5, 0.9), name=f"p{i}", name_text="",
-                     stack=None, stack_text="", is_hero=False, is_dealer=False,
+                     stack=stack, stack_text="", is_hero=False, is_dealer=False,
                      action=action, committed=committed, has_cards=lit)
 
 
@@ -36,6 +36,78 @@ def _run(rows, board_per_row=None, *, button_seat=None, dealt_in=None):
     tables = [_table(r, (board_per_row or {}).get(i, ())) for i, r in enumerate(rows)]
     return reconstruct(tables, list(range(1, len(rows) + 1)), T,
                        button_seat=button_seat, dealt_in=dealt_in)
+
+
+def test_a_falling_stack_witnesses_a_commitment_the_chips_missed():
+    """The point of the second witness. A chip label is legible for 13.3% of
+    preflop seat-frames and the stack for 99.9%, so most commitments are only
+    ever visible as the seat's own stack going down."""
+    acts, _ = _run([
+        [_seat(1, stack=100.0), _seat(3, stack=100.0)],
+        [_seat(1, stack=100.0), _seat(3, stack=100.0)],
+        [_seat(1, stack=97.5), _seat(3, stack=100.0)],
+        [_seat(1, stack=97.5), _seat(3, stack=100.0)],
+    ])
+    assert [(a.seat, a.kind, a.amount, a.confidence) for a in acts] == [
+        (1, "bet", 2.5, 0.6)]
+
+
+def test_one_stack_read_is_not_enough_to_believe_a_drop():
+    """Two agreeing reads, the same discipline the button and hole cards use:
+    one misread digit turns 67.1 BB into 7.1 and would invent a 60 BB raise."""
+    acts, _ = _run([
+        [_seat(1, stack=100.0)],
+        [_seat(1, stack=100.0)],
+        [_seat(1, stack=7.1)],          # a single bad read, never confirmed
+        [_seat(1, stack=100.0)],
+    ])
+    assert acts == [], [(a.kind, a.amount) for a in acts]
+
+
+def test_a_rising_stack_reports_nothing_and_resyncs():
+    """Chips do not come back inside a hand, so a rise is a misread or the
+    frames have crossed into another hand. Neither is a commitment."""
+    acts, _ = _run([
+        [_seat(1, stack=50.0)], [_seat(1, stack=50.0)],
+        [_seat(1, stack=80.0)], [_seat(1, stack=80.0)],
+    ])
+    assert acts == []
+
+
+def test_an_ante_sized_drop_is_not_an_action():
+    """These tables run a $0.10 ante against a $0.50 big blind -- 0.2 BB, paid
+    by every seat every hand. Counting it would invent an action per player per
+    hand."""
+    acts, _ = _run([
+        [_seat(1, stack=100.0)], [_seat(1, stack=100.0)],
+        [_seat(1, stack=99.8)], [_seat(1, stack=99.8)],
+    ])
+    assert acts == []
+
+
+def test_a_derived_blind_leaving_the_stack_is_not_also_a_call():
+    """When the record catches the deal, the blind has not left the stack yet
+    and the stack witness watches it go. That drop is the post already
+    recorded."""
+    acts, _ = _run([
+        [_seat(1), _seat(3), _seat(5, stack=100.0), _seat(7, stack=100.0)],
+        [_seat(1), _seat(3), _seat(5, stack=100.0), _seat(7, stack=100.0)],
+        [_seat(1), _seat(3), _seat(5, stack=99.5), _seat(7, stack=99.0)],
+        [_seat(1), _seat(3), _seat(5, stack=99.5), _seat(7, stack=99.0)],
+    ], button_seat=3, dealt_in=[1, 3, 5, 7])
+    assert [(a.seat, a.kind) for a in acts] == [(5, "post"), (7, "post")], \
+        [(a.seat, a.kind, a.amount) for a in acts]
+
+
+def test_two_witnesses_that_disagree_are_reported():
+    """They read different pixels for one fact, so a disagreement means one of
+    them is wrong and the amount cannot be trusted."""
+    acts, gaps = _run([
+        [_seat(1, stack=100.0)], [_seat(1, stack=100.0)],
+        [_seat(1, stack=90.0, committed=2.5)],
+        [_seat(1, stack=90.0, committed=2.5)],
+    ])
+    assert any("stack says" in g.reason for g in gaps), [g.reason for g in gaps]
 
 
 def test_street_from_board():

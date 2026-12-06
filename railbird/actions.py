@@ -15,7 +15,18 @@ What it reads, in order of how much it can be trusted:
 2. The plate going dim. GG dims a seat once it is out of the hand, measured as
    a clean split (live peaks at V 253, folded at V 154). A live->dim transition
    is a fold, and it agreed with every one of the 17 "Fold" pills read.
-3. The action pill. Transient -- caught in 22 of 60 frames -- so it cannot
+3. The seat's own stack falling. The same fact as (1) read off a different
+   pixel region, and the reason it is here is availability: measured over
+   6411 preflop seat-frames where the seat held cards, a chip label was read
+   in 13.3% of them and the stack in 99.9%. The stack is the largest text on
+   the plate; the chip label is small white text out on the felt. A drop says
+   a seat committed and by how much, but not what it was called, so the kind
+   is inferred exactly as in (1).
+
+   It is believed only once two consecutive reads agree, which is the same
+   discipline the button and the hole cards already use, because one misread
+   digit turns 67.1 BB into 7.1 and would invent a 60 BB raise.
+4. The action pill. Transient -- caught in 22 of 60 frames -- so it cannot
    carry the reconstruction, but it is the ONLY evidence of a check, which
    moves no chips and does not dim the plate.
 
@@ -66,6 +77,16 @@ CONF_PILL_ONLY = 0.5           # only the transient label, no persistent change
 # of the dealt-in ring under it, not of any pixel at the seat itself.
 CONF_BLIND_DERIVED = 0.8
 CONF_BLIND_CONFIRMED = 0.95    # and then the chips showed the same amount
+# A commitment seen only as the seat's own stack falling. Weaker than a chip
+# label, which says the amount outright, but available far more often.
+CONF_STACK = 0.6
+
+# A stack has to fall by at least this much, in big blinds, to count as a
+# commitment. Set just under the small blind so the smallest real commitment
+# still registers, while the ante does not: these tables run a $0.10 ante
+# against a $0.50 big blind, which is 0.2 BB and every seat pays it, so
+# treating it as a bet would invent an action for every player every hand.
+STACK_DELTA_MIN = 0.4
 
 # Chip labels are read to one decimal, so two readings of one amount can differ
 # by a rounding step without either being wrong.
@@ -130,6 +151,46 @@ def blind_seats(button: int | None,
     return ring[(i + 1) % len(ring)], ring[(i + 2) % len(ring)]
 
 
+def _stack_drop(seat, raw_seen: dict[int, float], confirmed: dict[int, float],
+                absorb: dict[int, float]) -> float | None:
+    """How much this seat's stack has fallen since it was last believed.
+
+    Believed only once two consecutive reads agree, which is the discipline
+    the button and the hole cards already use here: one misread digit turns
+    67.1 BB into 7.1 and would otherwise invent a 60 BB raise.
+
+    A stack that ROSE resyncs the baseline instead of reporting anything. It
+    cannot happen inside a hand -- chips do not come back until the pot is
+    awarded -- so it is either a misread or the frames have crossed into
+    another hand, and neither is a commitment.
+
+    `absorb` carries blinds that were derived but may not have left the stack
+    yet, when the record caught the deal. That drop is a post already
+    recorded, so it is taken out of the drop rather than counted again.
+
+    Returns the drop in big blinds, or None when there is nothing to believe.
+    Updates all three dicts in place.
+    """
+    raw = seat.stack
+    if raw is None:
+        return None
+    prior = raw_seen.get(seat.seat)
+    raw_seen[seat.seat] = raw
+    if prior is None or abs(prior - raw) > EPS:
+        return None
+    was = confirmed.get(seat.seat)
+    confirmed[seat.seat] = raw
+    if was is None or raw > was + EPS:
+        return None
+    drop = was - raw
+    owed = absorb.get(seat.seat, 0.0)
+    if owed > 0:
+        take = min(owed, drop)
+        absorb[seat.seat] = owed - take
+        drop -= take
+    return drop if drop > STACK_DELTA_MIN else None
+
+
 def reconstruct(tables, frames, table: TableId | None, *,
                 button_seat: int | None = None,
                 dealt_in: list[int] | None = None) -> tuple[list[Action], list[Gap]]:
@@ -162,6 +223,9 @@ def reconstruct(tables, frames, table: TableId | None, *,
     # hands' posts in one record.
     derived: dict[int, Action] = {}       # blind seat -> its derived post
     queried: set[int] = set()             # blind seats the chips contradicted
+    stack_raw: dict[int, float] = {}      # seat -> last stack read, unconfirmed
+    stack_at: dict[int, float] = {}       # seat -> last stack seen twice
+    absorb: dict[int, float] = {}         # blind seat -> blind still to pay for
     if street == "preflop" and table is not None and table.bb:
         ring = sorted(dealt_in or [])
         sb_seat, bb_seat = blind_seats(button_seat, ring)
@@ -181,6 +245,11 @@ def reconstruct(tables, frames, table: TableId | None, *,
                 # when its own chips are finally read.
                 committed[seat] = amount
                 posted.add(name)
+                # If this record caught the deal, the blind has not left the
+                # stack yet and the stack witness below will watch it go. That
+                # drop is this post, already recorded, so it is absorbed
+                # rather than counted a second time as a call.
+                absorb[seat] = amount
 
     for idx, (t, frame) in enumerate(zip(tables, frames)):
         now = street_of(len(t.board))
@@ -211,9 +280,28 @@ def reconstruct(tables, frames, table: TableId | None, *,
                                     f"seat {s.seat} read as live again after folding"))
                 live[s.seat] = s.has_cards
 
-            if s.committed is None:
-                continue
+            # The stack is tracked every frame whether or not it is used, so
+            # that the next drop is measured from a current baseline rather
+            # than from wherever the chip label last happened to be readable.
+            drop = _stack_drop(s, stack_raw, stack_at, absorb)
             before = committed.get(s.seat, 0.0)
+
+            if s.committed is not None:
+                total, witness = s.committed, CONF_CHIPS
+                # Both witnesses at once. They are reading different pixels
+                # for one fact, so a disagreement is worth saying: it means
+                # one of them is wrong and the amount cannot be trusted.
+                if drop is not None and abs(before + drop - s.committed) > EPS:
+                    gaps.append(Gap(frame, frame,
+                                    f"seat {s.seat} chips say {s.committed:g} BB "
+                                    f"in, stack says {before + drop:g} BB"))
+            elif drop is not None:
+                # The usual case, because the chip label is legible for 13.3%
+                # of preflop seat-frames and the stack for 99.9%. A drop is an
+                # INCREMENT, so it adds to what the seat was already in for.
+                total, witness = before + drop, CONF_STACK
+            else:
+                continue
 
             # Cross-check a derived blind the first time its own chips are
             # read. Agreement is not expected often -- the chips are the thing
@@ -224,29 +312,29 @@ def reconstruct(tables, frames, table: TableId | None, *,
             # mode deriving the blinds introduces.
             post = derived.get(s.seat)
             if post is not None and post.amount is not None:
-                if abs(s.committed - post.amount) < EPS:
+                if abs(total - post.amount) < EPS:
                     post.confidence = CONF_BLIND_CONFIRMED
-                elif s.committed + EPS < post.amount and s.seat not in queried:
+                elif total + EPS < post.amount and s.seat not in queried:
                     queried.add(s.seat)
                     gaps.append(Gap(frame, frame,
-                                    f"seat {s.seat} shows {s.committed:g} BB "
+                                    f"seat {s.seat} shows {total:g} BB "
                                     f"where the button puts a "
                                     f"{post.amount:g} BB blind"))
 
-            if s.committed <= before + EPS:
-                committed[s.seat] = max(before, s.committed)
+            if total <= before + EPS:
+                committed[s.seat] = max(before, total)
                 continue
 
             # The seat put chips in. What KIND depends on what it had to match.
             to_match = max([v for k, v in committed.items() if k != s.seat],
                            default=0.0)
-            blind = (_blind_kind(s.committed, table, posted)
+            blind = (_blind_kind(total, table, posted)
                      if street == "preflop" and not opened else None)
             if blind:
                 kind = blind
             elif not opened and to_match <= EPS:
                 kind, opened = "bet", True
-            elif s.committed <= to_match + EPS:
+            elif total <= to_match + EPS:
                 kind = "call"
             else:
                 kind, opened = "raise", True
@@ -254,24 +342,24 @@ def reconstruct(tables, frames, table: TableId | None, *,
             # GG's own label wins over the inference when both are present --
             # it knows whether a matching amount was a call or an all-in.
             named = s.action if s.action in ("bet", "raise", "call", "allin") else None
-            confidence = CONF_CHIPS
+            confidence = witness
             if named:
                 kind, confidence = named, CONF_CHIPS_AND_PILL
 
             if s.seat in folded:
                 gaps.append(Gap(frame, frame,
                                 f"seat {s.seat} committed chips after folding; "
-                                f"{kind} {s.committed:g} BB not recorded"))
-                committed[s.seat] = s.committed
+                                f"{kind} {total:g} BB not recorded"))
+                committed[s.seat] = total
                 continue
             actions.append(Action(
                 street=street, seq=seq, seat=s.seat, kind=kind,
                 # The amount a seat is in FOR on this street, not the increment:
                 # that is how a raise is quoted, and it is what was measured.
-                amount=s.committed, frame=frame, confidence=confidence,
+                amount=total, frame=frame, confidence=confidence,
             ))
             seq += 1
-            committed[s.seat] = s.committed
+            committed[s.seat] = total
 
         # A check moves no chips and does not dim the plate, so the transient
         # label is the only thing that can ever show one.
