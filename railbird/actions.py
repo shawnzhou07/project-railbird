@@ -72,6 +72,10 @@ CONF_CHIPS_AND_PILL = 0.9      # the amount moved and GG named the action
 CONF_CHIPS = 0.7               # the amount moved; the kind is inferred
 CONF_DIM = 0.7                 # the plate went dim
 CONF_PILL_ONLY = 0.5           # only the transient label, no persistent change
+# A check nobody saw, deduced from the street closing with this seat still in
+# and owing nothing. Rated ABOVE the pill it replaces: the pill is a transient
+# label caught in 22 frames of 60, while this is a rule over persistent state.
+CONF_ELIMINATION = 0.75
 # A blind nobody was seen to post. The rules guarantee it happened; what can
 # be wrong is WHO, so this is the reliability of the button read (95-98%) and
 # of the dealt-in ring under it, not of any pixel at the seat itself.
@@ -279,6 +283,58 @@ def _stack_drop(seat, raw_seen: dict[int, float], confirmed: dict[int, float],
 REOPENS = ("bet", "raise", "allin")
 
 
+def _eliminate_checks(street: Street, live: dict[int, bool],
+                      committed: dict[int, float], folded: set[int],
+                      acted: set[int], checked: set[int],
+                      walk: "_Walk", frame: int,
+                      blinds_known: bool) -> list[Action]:
+    """The checks nobody saw, deduced from the street closing.
+
+    A check moves no chips and does not dim the plate, so the only direct
+    evidence is the action pill -- transient, caught in 22 frames of 60. The
+    rules supply the rest: when a street closes, every player still in it owes
+    the same amount, so a seat that is still holding cards, owes nothing more
+    than it has already put in, and was never seen to act, CHECKED. There is
+    nothing else it could have done.
+
+    The `committed == to_match` test is what keeps this from inventing calls.
+    If someone bet 3 and a seat with nothing in is still live at the close,
+    that seat did not check -- it called 3 and the call was missed. Recording
+    a check there would turn a missing action into a wrong one, which is
+    worse. So that case is left alone for the pot-accounting work.
+
+    It also does the right thing preflop with no special case. The derived
+    blinds seed `committed`, so `to_match` is one big blind: the big blind
+    itself owes nothing and checks, while everyone else sits at 0 against 1
+    and is correctly not counted -- you cannot check facing the big blind.
+
+    Emitted in betting order, since with nobody betting the table checks
+    round clockwise like anything else.
+    """
+    if not live:
+        return []
+    if street == "preflop" and not blinds_known:
+        # No button, so no derived blinds, so `committed` is empty and
+        # to_match reads 0 -- under which every live seat looks like it
+        # checked. Preflop there is always a big blind to answer, so nobody
+        # checks for free except the big blind itself, and without the blinds
+        # there is no way to say who that is.
+        return []
+    to_match = max(committed.values(), default=0.0)
+    out = []
+    for seat in sorted(live, key=walk.rank):
+        if (seat in folded or seat in acted or seat in checked
+                or not live.get(seat)):
+            continue
+        if abs(committed.get(seat, 0.0) - to_match) > EPS:
+            continue            # owes money: a missed call, not a check
+        checked.add(seat)
+        out.append(Action(street=street, seq=0, seat=seat, kind="check",
+                          frame=frame, confidence=CONF_ELIMINATION,
+                          order=ORDER_INFERRED))
+    return out
+
+
 def _flush(actions: list[Action], pending: list[tuple[int, Action]],
            seq: int, walk: "_Walk") -> int:
     """Emit one frame's actions in betting order, and say how sure that is.
@@ -320,7 +376,8 @@ def reconstruct(tables, frames, table: TableId | None, *,
                 button_seat: int | None = None,
                 dealt_in: list[int] | None = None,
                 stacks: dict[int, float] | None = None,
-                pot: float | None = None
+                pot: float | None = None,
+                closed: bool = False
                 ) -> tuple[list[Action], list[Gap]]:
     """Derive actions for one hand.
 
@@ -328,6 +385,10 @@ def reconstruct(tables, frames, table: TableId | None, *,
     frame numbers. `button_seat` and `dealt_in` are what the blinds are
     derived from -- without them no post is recorded at all, since reading
     them off the chips does not work (see the module docstring).
+
+    `closed` says this record witnessed the hand ENDING, which is what lets
+    the last street's checks be deduced; without it the record may simply have
+    run out of frames mid-street.
 
     Returns the actions and the gaps that could not be read.
     """
@@ -344,6 +405,7 @@ def reconstruct(tables, frames, table: TableId | None, *,
     posted: set[str] = set()              # which blinds have been seen posted
     folded: set[int] = set()
     checked: set[int] = set()             # seats already recorded checking, this street
+    acted: set[int] = set()               # seats seen acting at all, this street
 
     # The blinds, from the button rather than from the felt. Only when this
     # record actually contains the preflop: a fragment that starts on the flop
@@ -393,8 +455,17 @@ def reconstruct(tables, frames, table: TableId | None, *,
             # Chips are swept into the middle between streets, so nothing
             # carries over. Starting clean is what keeps a new street's first
             # bet from reading as a raise over the last street's total.
+            # The street has closed. Everyone still in it owed the same
+            # amount, so whoever was never seen to act and owes nothing
+            # checked -- see _eliminate_checks.
+            seq = _flush(actions, [
+                (walk.rank(a.seat), a) for a in _eliminate_checks(
+                    street, live, committed, folded, acted, checked, walk,
+                    frames[idx - 1] if idx else frame, bool(derived))
+            ], seq, walk)
             street, committed, opened = now, {}, False
             checked = set()
+            acted = set()
             behind = {}
             walk.restart(action_cycle(ring, button_seat, street))
 
@@ -412,6 +483,7 @@ def reconstruct(tables, frames, table: TableId | None, *,
                             CONF_CHIPS_AND_PILL if s.action == "fold" else CONF_DIM),
                     )))
                     folded.add(s.seat)
+                    acted.add(s.seat)
                 elif was_live is False and s.has_cards is True:
                     # Nobody comes back from a fold. Either the plate was
                     # misjudged or this seat index is being shared by two
@@ -548,6 +620,7 @@ def reconstruct(tables, frames, table: TableId | None, *,
                 # that is how a raise is quoted, and it is what was measured.
                 amount=total, frame=frame, confidence=confidence,
             )))
+            acted.add(s.seat)
             committed[s.seat] = total
 
         # A check moves no chips and does not dim the plate, so the transient
@@ -566,6 +639,7 @@ def reconstruct(tables, frames, table: TableId | None, *,
             if s.action != "check" or s.seat in checked:
                 continue
             checked.add(s.seat)
+            acted.add(s.seat)
             pending.append((walk.rank(s.seat), Action(
                 street=street, seq=0, seat=s.seat, kind="check",
                 frame=frame, confidence=CONF_PILL_ONLY,
@@ -576,6 +650,18 @@ def reconstruct(tables, frames, table: TableId | None, *,
         if idx and frames[idx] - frames[idx - 1] > 1:
             gaps.append(Gap(frames[idx - 1], frames[idx],
                             "frames not sampled; actions inside are unobserved"))
+
+    # The final street closed only if this record actually saw the hand end.
+    # A street TRANSITION proves the street before it closed -- the next
+    # street's cards are on the board. Running out of frames proves nothing,
+    # and eliminating checks there would invent them for a street still in
+    # progress.
+    if closed:
+        _flush(actions, [
+            (walk.rank(a.seat), a) for a in _eliminate_checks(
+                street, live, committed, folded, acted, checked, walk,
+                frames[-1], bool(derived))
+        ], seq, walk)
 
     if len(frames) > 1:
         gaps.append(Gap(frames[0], frames[-1],

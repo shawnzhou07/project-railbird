@@ -566,3 +566,89 @@ def test_the_walk_carries_across_frames_and_restarts_each_street():
     assert walk.rank(1) == 0 and walk.rank(8) == 3
     walk.restart(action_cycle([1, 4, 7, 8], 7, "turn"))
     assert walk.rank(8) == 0, "a new street starts the walk over"
+
+
+# --- checks by elimination ---------------------------------------------------
+#
+# A check moves no chips and does not dim the plate, so the only direct
+# evidence is the action pill, caught in 22 frames of 60. The rules supply the
+# rest: when a street closes every player still in it owes the same amount, so
+# a seat still holding cards that owes nothing and was never seen to act
+# checked. 675 checks were recorded across 880 clean hands before this.
+
+def test_a_street_that_closes_with_a_seat_owing_nothing_is_a_check():
+    """Nobody bet the flop and the turn came. Everyone still in checked."""
+    from railbird.actions import CONF_ELIMINATION
+
+    ring = [1, 4, 7, 8]
+    base = [_seat(1, stack=100.0), _seat(4, stack=100.0),
+            _seat(7, stack=100.0), _seat(8, stack=100.0)]
+    acts, _ = _run([base] * 4,
+                   {0: FLOP, 1: FLOP, 2: FLOP + ["2d"], 3: FLOP + ["2d"]},
+                   button_seat=7, dealt_in=ring)
+    flop = [a for a in acts if a.street == "flop"]
+    assert [(a.seat, a.kind) for a in flop] == [
+        (8, "check"), (1, "check"), (4, "check"), (7, "check")], flop
+    assert all(a.confidence == CONF_ELIMINATION for a in flop)
+    # Clockwise from the button, like any other street: 7 is the button, so
+    # the small blind at 8 is first to speak.
+
+
+def test_a_seat_that_owes_money_is_a_missed_call_not_a_check():
+    """The guard that stops this inventing calls.
+
+    Somebody bet 3 on the flop and a seat with nothing in is still holding
+    cards when the turn comes. It did not check -- it called and the call was
+    missed. Recording a check turns a missing action into a wrong one.
+    """
+    ring = [1, 4, 7, 8]
+    base = [_seat(1, stack=100.0), _seat(4, stack=100.0),
+            _seat(7, stack=100.0), _seat(8, stack=100.0)]
+    bet = [_seat(1, stack=100.0), _seat(4, stack=100.0),
+           _seat(7, stack=100.0), _seat(8, committed=3.0, stack=97.0)]
+    acts, _ = _run([base, bet, bet, base],
+                   {0: FLOP, 1: FLOP, 2: FLOP, 3: FLOP + ["2d"]},
+                   button_seat=7, dealt_in=ring)
+    flop = [(a.seat, a.kind) for a in acts if a.street == "flop"]
+    assert (8, "bet") in flop
+    assert not [x for x in flop if x[1] == "check"], \
+        f"a seat owing 3 BB was recorded as checking: {flop}"
+
+
+def test_preflop_nobody_checks_for_free_except_the_big_blind():
+    """There is always a big blind to answer.
+
+    With the blinds derived, `to_match` is one big blind: the big blind owes
+    nothing and checks, everyone else sits at 0 against 1 and is correctly
+    not counted. Without a button there are no derived blinds, `to_match`
+    reads 0, and every live seat would look like it checked -- so elimination
+    must not run preflop at all.
+    """
+    ring = [1, 4, 7, 8]
+    base = [_seat(1, stack=100.0), _seat(4, stack=100.0),
+            _seat(7, stack=100.0), _seat(8, stack=100.0)]
+    # Button 7 -> small blind 8, big blind 1.
+    acts, _ = _run([base] * 3, {2: FLOP}, button_seat=7, dealt_in=ring)
+    checks = [a.seat for a in acts if a.street == "preflop" and a.kind == "check"]
+    assert checks == [1], f"only the big blind checks for free: {checks}"
+
+    # No button, so no blinds, so no claim at all.
+    acts2, _ = _run([base] * 3, {2: FLOP}, button_seat=None, dealt_in=ring)
+    assert not [a for a in acts2 if a.street == "preflop" and a.kind == "check"]
+
+
+def test_a_record_that_ran_out_of_frames_closes_no_street():
+    """A street TRANSITION proves the street before it closed -- the next
+    street's cards are down. Running out of frames proves nothing, and
+    eliminating checks there invents them for a street still in progress."""
+    ring = [1, 4, 7, 8]
+    base = [_seat(1, stack=100.0), _seat(4, stack=100.0),
+            _seat(7, stack=100.0), _seat(8, stack=100.0)]
+    tables = [_table(r, FLOP) for r in [base] * 3]
+    open_ended, _ = reconstruct(tables, [1, 2, 3], T, button_seat=7,
+                                dealt_in=ring, closed=False)
+    assert not [a for a in open_ended if a.kind == "check"]
+
+    ended, _ = reconstruct(tables, [1, 2, 3], T, button_seat=7,
+                           dealt_in=ring, closed=True)
+    assert len([a for a in ended if a.kind == "check"]) == 4
