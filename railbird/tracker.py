@@ -375,7 +375,37 @@ def hand_boundaries(obs: list[Observation], *,
                 and any(abs(cur.frame - f) <= merge for f in reasons)):
             reasons[cur.frame].append(f"pot reset {a.pot:g}->{b.pot:g}")
 
-    found = [Boundary(f, reasons[f]) for f in sorted(reasons)]
+    # A hand cannot begin while there are cards on the felt. Boards are swept
+    # between hands and the next one has to be dealt and bet before its flop
+    # appears -- a median of 18 sampled frames at 2 fps -- so a boundary has a
+    # wide window of empty felt to land in, and one that lands outside it is
+    # some other signal misfiring mid-hand. This overrules every signal above
+    # including the two primary ones, because it is a rule of the game and
+    # they are detectors: the button's measured failure mode is a misread that
+    # holds for two frames, which is exactly long enough to fire.
+    #
+    # Measured against three weaker forms on a 300s span. Vetoing only frames
+    # where the board GREW -- which is what the "board extends the previous
+    # hand's" fragments looked like -- changed NOTHING, byte for byte: those
+    # splits fire where a flicker RETURNS, not where the board grows.
+    #
+    #                      hands  median  2 buttons  relit after  actor
+    #                                      in a hand     a fold   recall
+    #     no veto             42     16s        26%           14     54%
+    #     board grew          42     16s        26%           14     54%
+    #     board non-empty     32     30s        22%            7     61%
+    #
+    # The fragment signatures go to zero under it, but that is partly by
+    # construction and is not the evidence. These are: a hand whose frames
+    # show the button settled in two places is two hands read as one, and it
+    # falls; seats coming back alive after folding halve; hands over 90s and
+    # chips-after-folding do not move; and the median span goes from 16s to
+    # 30s against a preflop that alone runs a median of 22s on this corpus.
+    # Actor recall -- dealt-in players witnessed acting, where the rules say
+    # every one of them acted -- gains 7 points.
+    on_felt = {obs[i].frame for i in range(1, len(board)) if board[i] > 0}
+    found = [Boundary(f, reasons[f]) for f in sorted(reasons)
+             if f not in on_felt]
 
     merged: list[Boundary] = []
     for b in found:

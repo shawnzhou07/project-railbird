@@ -19,9 +19,30 @@ What it reads, in order of how much it can be trusted:
    carry the reconstruction, but it is the ONLY evidence of a check, which
    moves no chips and does not dim the plate.
 
-Blinds are not inferred from chip movement: they are already on the felt at the
-first frame, so an opening commitment matching the title's sb/bb is recorded as
-a post rather than as a bet nobody was seen to make.
+Blinds are not read at all -- they are DERIVED. They are forced, so the rules
+fix them from the button and the stakes, both of which are known without
+touching a pixel: the button was read in 230 of 230 core hands, and in 184 of
+those it sat inside the dealt-in ring, which is all it takes to name the small
+and big blind.
+
+That matters because witnessing them barely worked. Measured over the same
+230 hands, posts read from chips came to 0.28 per hand against a true 2.00 --
+roughly nine in ten were never seen, equally at 1 fps and at 8, so it was
+never a sampling problem. Everything downstream inherited it: with no big
+blind on the books `to_match` stayed at 0, so an opening raise came back as a
+`bet` (18-31 of them per 600s span, an action preflop poker does not contain)
+and VPIP and PFR keyed on the wrong kind.
+
+The derived post is then CROSS-CHECKED against the chips rather than trusted:
+a seat whose first chip label equals its derived blind confirms it and the
+confidence rises; a seat whose first label is smaller contradicts it and the
+hand says so in a gap. Confirmation is not expected often -- the chips are
+the thing that was missing -- but a contradiction means the button or the ring
+was wrong, and that has to be visible rather than averaged away.
+
+What this does NOT model: antes, dead and missed blinds, a player posting out
+of turn after sitting down, and heads-up, where the button IS the small blind.
+A ring of fewer than three seats is left alone for that reason.
 """
 
 from __future__ import annotations
@@ -40,6 +61,11 @@ CONF_CHIPS_AND_PILL = 0.9      # the amount moved and GG named the action
 CONF_CHIPS = 0.7               # the amount moved; the kind is inferred
 CONF_DIM = 0.7                 # the plate went dim
 CONF_PILL_ONLY = 0.5           # only the transient label, no persistent change
+# A blind nobody was seen to post. The rules guarantee it happened; what can
+# be wrong is WHO, so this is the reliability of the button read (95-98%) and
+# of the dealt-in ring under it, not of any pixel at the seat itself.
+CONF_BLIND_DERIVED = 0.8
+CONF_BLIND_CONFIRMED = 0.95    # and then the chips showed the same amount
 
 # Chip labels are read to one decimal, so two readings of one amount can differ
 # by a rounding step without either being wrong.

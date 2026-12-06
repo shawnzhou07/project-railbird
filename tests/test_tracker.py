@@ -116,8 +116,12 @@ def test_hand_consensus_and_validity():
     # nothing -- a window clipped by the screen edge -- is recorded as an
     # occlusion but must NOT by itself make the hand partial, or
     # `WHERE validity = 'ok'` stops meaning anything.
-    mid = [_table(T1, pot=3.3, dealer=2, board=FLOP, notes=["window: clipped at bottom"],
-                  seats=[_seat(4, "Hero", 48.0, hero=True)])] * 5
+    # The middle hand opens on empty felt, as a dealt hand does: a boundary is
+    # only placed where there is no board.
+    mid = [_table(T1, pot=3.3, dealer=2, board=[], notes=["window: clipped at bottom"],
+                  seats=[_seat(4, "Hero", 48.0, hero=True)])] * 3
+    mid += [_table(T1, pot=3.3, dealer=2, board=FLOP, notes=["window: clipped at bottom"],
+                   seats=[_seat(4, "Hero", 48.0, hero=True)])] * 5
     rows2 = ([_table(T1, pot=9.9, dealer=1, board=FLOP,
                      seats=[_seat(4, "Hero", 48.0, hero=True)])] * 5
              + mid
@@ -235,8 +239,16 @@ def _hero(hole=None):
 
 def _three_hands(board, hole=None):
     """Three hands at one table; the middle one is the one under test, so it
-    is bounded on both sides and cannot be flagged merely for truncation."""
-    rows = [_table(T1, pot=9.9, dealer=1, board=FLOP, seats=[_hero()])] * 5
+    is bounded on both sides and cannot be flagged merely for truncation.
+
+    Each hand opens on empty felt, because that is what a real hand does and
+    hand_boundaries will not place a boundary anywhere else -- boards are
+    swept between hands. A fixture whose second hand showed a board from its
+    very first frame was asking the tracker to find a hand that cannot exist.
+    """
+    rows = [_table(T1, pot=9.9, dealer=1, board=FLOP + ["2d", "9s"],
+                   seats=[_hero()])] * 5
+    rows += [_table(T1, pot=3.3, dealer=2, board=[], seats=[_hero(hole)])] * 3
     rows += [_table(T1, pot=3.3, dealer=2, board=list(board),
                     seats=[_hero(hole)])] * 5
     rows += [_table(T1, pot=2.9, dealer=3, board=[], seats=[_hero()])] * 5
@@ -421,6 +433,39 @@ def test_a_table_the_hero_never_sat_at_does_not_flag_for_a_missing_hero():
         "a table the hero never sat at must not flag for a missing hero"
     assert watching == "ok", "nothing else about the hand was wrong"
     print("railing a table reads ok; a missed hero still flags")
+
+
+def test_a_boundary_is_not_believed_while_cards_are_on_the_felt():
+    """A hand cannot begin while there is a board, so a signal firing there is
+    misfiring mid-hand.
+
+    The button is the tracker's most trusted signal and it still loses to
+    this: its measured failure mode is a misread that holds for two frames,
+    which is exactly long enough to fire. Here it fires on the turn card, and
+    the felt overrules it.
+
+    The weaker version of this rule -- veto only where the board GREW --
+    changed nothing at all on a 300s span, because these splits fire where a
+    flicker returns rather than where the board grows.
+    """
+    rows = [_table(T1, pot=3.3, dealer=2, board=FLOP, seats=[_hero()])] * 4
+    # The turn lands, and the dealer reads one seat over from there on.
+    rows += [_table(T1, pot=6.0, dealer=3, board=FLOP + ["2d"],
+                    seats=[_hero()])] * 6
+    built = build_hands(table_sessions(_states(rows), "vid")[0])
+    assert len(built) == 1, [(h.frame_start, h.frame_end, h.board) for h in built]
+    assert len(built[0].board) == 4, built[0].board
+
+
+def test_a_real_new_hand_still_starts_when_the_board_is_swept():
+    """The veto must not cost a genuine boundary: a cleared board is a DROP,
+    and the next hand's flop comes long after it."""
+    rows = [_table(T1, pot=9.9, dealer=1, board=FLOP + ["2d", "9s"],
+                   seats=[_hero()])] * 5
+    rows += [_table(T1, pot=3.3, dealer=2, board=[], seats=[_hero()])] * 5
+    rows += [_table(T1, pot=6.0, dealer=2, board=FLOP, seats=[_hero()])] * 5
+    built = build_hands(table_sessions(_states(rows), "vid")[0])
+    assert len(built) == 2, [(h.frame_start, h.frame_end, h.board) for h in built]
 
 
 def test_a_misread_pool_name_does_not_fork_a_table_in_two():
