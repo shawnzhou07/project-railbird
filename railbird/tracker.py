@@ -639,6 +639,17 @@ def _hero_seat(per_seat: dict[int, list]) -> int | None:
 PRESENCE_MIN_FRAMES = 2
 
 
+def _still_in(reads) -> bool | None:
+    """Was this seat holding cards at the last frame that could judge it.
+
+    No read at all is unknown, NOT still in. The old fallback
+    (`dealt_in is not False`) turned every unjudged plate into a survivor and
+    gave 36 clean hands all nine players at showdown; see model.Seat.has_cards.
+    """
+    lit = [r.has_cards for r in reads if r.has_cards is not None]
+    return bool(lit[-1]) if lit else None
+
+
 def _presence(reads, boards, final_board: int, truncated: bool
               ) -> tuple[bool | None, bool | None, bool | None, bool | None]:
     """Gate B: did this seat still hold cards when each street came down.
@@ -746,6 +757,20 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
 
     hero = _hero_seat(per_seat)
 
+    # Does this record show the hand ENDING? A hand ends with one player left
+    # or with five cards on the board, and a record holding neither stopped
+    # watching early even though it has frames on both sides of itself -- a
+    # plate that never dimmed, a river that went unread. 16 of 35 hands on one
+    # video are this.
+    #
+    # It has to be settled before presence, because it changes what a short
+    # board MEANS. "Three cards and nobody at showdown" from a concluded
+    # record says the hand ended on the flop; from this one it says the turn
+    # and river were not watched, which is None and not False. Writing False
+    # there put a 0 in WTSD's numerator for a showdown nobody looked at.
+    survivors = sum(1 for rs in per_seat.values() if _still_in(rs))
+    unconcluded = survivors > 1 and len(board) < 5
+
     seats = []
     for idx in sorted(per_seat):
         reads = per_seat[idx]
@@ -778,12 +803,9 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
             dealt_in = None
         else:
             dealt_in = False
-        # No read at all means unknown, NOT still in. The old fallback
-        # (`dealt_in is not False`) turned every unjudged plate into a
-        # survivor; see model.Seat.has_cards.
-        still_in = bool(lit[-1]) if lit else None
+        still_in = _still_in(reads)
         presence = _presence(reads, per_seat_board[idx], len(board),
-                             truncated_start or truncated_end)
+                             truncated_start or truncated_end or unconcluded)
         seen = collections.Counter(
             tuple(r.hole_cards) for r in reads if r.hole_cards)
         # The fullest reading wins, the same rule the board uses: a hole-card
@@ -855,7 +877,10 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
         # own per-seat consensus, since a single misread stack would otherwise
         # raise its own ceiling and let itself through.
         stacks={st.seat: st.stack for st in seats if st.stack is not None},
-        pot=pot)
+        pot=pot,
+        # Only a record that saw the hand end can have its last street's
+        # checks deduced; see actions._eliminate_checks.
+        closed=not truncated_end)
     hand.actions = acts
     for gap in gaps:
         hand.occlusions.append(Occlusion(
@@ -917,7 +942,14 @@ ACTIONS = "actions"     # who acted, in what order, for how much
 IDENTITY = "identity"   # which player sat at a seat
 CARDS = "cards"         # hole cards or board: review and showdown
 HERO = "hero"           # which seat was the hero's
-BREAKS = (RECORD, ACTIONS, IDENTITY, CARDS, HERO)
+# How the hand ENDED -- who was still in at the finish, who took it down.
+# The betting up to that point can be perfectly good, so this does NOT
+# demote: demoting it threw away the VPIP and PFR of long, well-read hands
+# whose river card simply went unread. What it breaks is the showdown end of
+# Gate B -- WTSD, Fold River, Saw Showdown -- which must read such a hand as
+# unknown rather than as "nobody got there".
+OUTCOME = "outcome"
+BREAKS = (RECORD, ACTIONS, IDENTITY, CARDS, HERO, OUTCOME)
 DEMOTES = (RECORD, ACTIONS)
 
 
@@ -1001,6 +1033,65 @@ def _validity(hand: Hand, truncated_start: bool, truncated_end: bool,
         faults.append((INCOMPLETE,
                        f"board shows {len(hand.board)} cards, which no street "
                        f"deals", ACTIONS))
+    # A record that never judged a seat's plate does not know what became of
+    # that player, and a hand whose outcome is unknown for some of its players
+    # is not a complete hand.
+    #
+    # This is the fragment detector. Measured before it existed: 204 of 880
+    # clean hands (23%) spanned ten sampled frames or fewer -- five seconds at
+    # 2 fps, where a real nine-handed hand runs twenty to sixty. They carried
+    # 1,840 dealt seats into every stat denominator while contributing 167
+    # actions between them, which drags VPIP down by diluting it with players
+    # who were never observed doing anything.
+    #
+    # It is expressed as "whose fate is unknown" rather than as a minimum
+    # frame count on purpose. A threshold would be a tuned parameter standing
+    # in for the thing actually wanted; this asks the question directly, and
+    # a short record that DID see everyone fold is a real hand and stays `ok`.
+    #
+    # It could not be written until Seat.has_cards became three-state: it
+    # defaulted to True, so every unjudged plate arrived as a survivor and
+    # this test caught nothing at all.
+    unjudged = [s.seat for s in hand.seats
+                if s.dealt_in is True and s.has_cards is None]
+    if unjudged:
+        faults.append((INCOMPLETE,
+                       "plate never read, so the hand's outcome is unknown "
+                       "for seats: " + ", ".join(str(i) for i in unjudged),
+                       ACTIONS))
+    # A hand ends with one player holding cards, or with a showdown on a
+    # five-card board. Anything else means this record stopped before the hand
+    # resolved -- or that a plate never dimmed, or the river card was never
+    # read, and there is no way here to tell those apart.
+    #
+    # Measured on one 635s recording: only 11 of 35 records show a hand
+    # concluding, and none of the causes is rare -- genuine one-to-six-frame
+    # fragments, boards never read at all (one record runs 161 frames with an
+    # empty board and four lit plates, and 80 seconds of nine-handed poker
+    # certainly saw a flop), and plates that stay lit.
+    #
+    # Tagged OUTCOME rather than RECORD after measuring what demoting costs:
+    # it took the clean rate from 60% to 23%, and much of what it removed was
+    # long well-read hands -- 169 frames, 10 actions, a board of four --
+    # whose betting is fine and whose river card was simply missed.
+    survivors = [s.seat for s in hand.seats if s.has_cards is True]
+    if len(survivors) > 1 and len(hand.board) < 5 and not truncated_end:
+        faults.append((CONTRADICTION,
+                       f"{len(survivors)} players still holding cards with no "
+                       f"showdown (board of {len(hand.board)}), so this record "
+                       f"does not show the hand ending", OUTCOME))
+    # A record in which NOBODY was seen to do anything did not witness the
+    # hand at all. There is no threshold in this: a hand of poker cannot
+    # happen with zero voluntary actions, because somebody has to put the
+    # last chip in or fold. This is what a true fragment looks like -- one to
+    # three frames, every plate lit, nothing else -- and unlike the rule
+    # above it DOES demote, because an empty betting record is exactly what a
+    # stat denominator must not be counting.
+    if hand.seats and not [a for a in hand.actions
+                           if a.kind not in ("post", "ante")]:
+        faults.append((INCOMPLETE,
+                       "no action of any kind was observed, so this record "
+                       "did not witness the hand", ACTIONS))
     # The same card cannot be in two places at once. This does not say WHICH
     # read is wrong, only that one of them is, so the hand must stop reading
     # as complete.

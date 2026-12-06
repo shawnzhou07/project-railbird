@@ -20,10 +20,10 @@ T2 = TableId("NLHA", "Purple", "17", 0.25, 0.50, 0.10, bracket_n=9)
 FLOP = ["Ah", "Kd", "7c"]
 
 
-def _seat(i, name, stack, hero=False, action=None):
+def _seat(i, name, stack, hero=False, action=None, lit=None):
     return SeatState(seat=i, anchor=(0.5, 0.9), name=name, name_text=name,
                      stack=stack, stack_text="", is_hero=hero, is_dealer=False,
-                     action=action)
+                     action=action, has_cards=lit)
 
 
 def _table(table, *, board=(), pot=None, dealer=None, seats=(), notes=()):
@@ -122,7 +122,8 @@ def test_hand_consensus_and_validity():
     mid = [_table(T1, pot=3.3, dealer=2, board=[], notes=["window: clipped at bottom"],
                   seats=[_seat(4, "Hero", 48.0, hero=True)])] * 3
     mid += [_table(T1, pot=3.3, dealer=2, board=FLOP, notes=["window: clipped at bottom"],
-                   seats=[_seat(4, "Hero", 48.0, hero=True)])] * 5
+                   seats=[_seat(4, "Hero", 48.0, hero=True,
+                                action="check")])] * 5
     rows2 = ([_table(T1, pot=9.9, dealer=1, board=FLOP,
                      seats=[_seat(4, "Hero", 48.0, hero=True)])] * 5
              + mid
@@ -231,8 +232,8 @@ def test_dealt_in_is_unknown_when_the_deal_was_not_seen():
     assert hand.seats[0].dealt_in is None
 
 
-def _hero(hole=None):
-    s = _seat(4, "Hero", 48.0, hero=True)
+def _hero(hole=None, action=None, lit=None):
+    s = _seat(4, "Hero", 48.0, hero=True, action=action, lit=lit)
     if hole:
         s.hole_cards = list(hole)
     return s
@@ -251,7 +252,7 @@ def _three_hands(board, hole=None):
                    seats=[_hero()])] * 5
     rows += [_table(T1, pot=3.3, dealer=2, board=[], seats=[_hero(hole)])] * 3
     rows += [_table(T1, pot=3.3, dealer=2, board=list(board),
-                    seats=[_hero(hole)])] * 5
+                    seats=[_hero(hole, action="check")])] * 5
     rows += [_table(T1, pot=2.9, dealer=3, board=[], seats=[_hero()])] * 5
     built = build_hands(table_sessions(_states(rows), "vid")[0])
     assert len(built) == 3, [(h.frame_start, h.frame_end) for h in built]
@@ -419,7 +420,7 @@ def test_a_table_the_hero_never_sat_at_does_not_flag_for_a_missing_hero():
     The distinction is per table session, not per hand: inside one hand "no
     hero found" looks identical whether they were absent or missed.
     """
-    from railbird.model import Hand, Seat, TableId
+    from railbird.model import Action, Hand, Seat, TableId
     from railbird.tracker import _validity
 
     def a_hand():
@@ -428,6 +429,8 @@ def test_a_table_the_hero_never_sat_at_does_not_flag_for_a_missing_hero():
                                   sb=0.25, bb=0.5, ante=0.1, bracket_n=9),
                     frame_start=0, frame_end=10, hero_seat=None,
                     button_seat=3, seats=[Seat(seat=1, name_raw="x")],
+                    actions=[Action(street="preflop", seq=0, seat=1,
+                                    kind="fold")],
                     board=[])
 
     from railbird.tracker import HERO
@@ -632,7 +635,7 @@ def test_only_a_fault_that_breaks_the_betting_demotes_a_hand():
     Every fault is still written to `occlusions` with its tag beside it, so
     none of this is discarded and all of it is filterable.
     """
-    from railbird.model import Hand, Seat, TableId
+    from railbird.model import Action, Hand, Seat, TableId
     from railbird.tracker import ACTIONS, CARDS, DEMOTES, HERO, IDENTITY, _validity
 
     def a_hand(**kw):
@@ -640,7 +643,9 @@ def test_only_a_fault_that_breaks_the_betting_demotes_a_hand():
                     table=TableId(game="NLHA", pool="Purple", table_no="23",
                                   sb=0.25, bb=0.5, ante=0.1, bracket_n=9),
                     frame_start=0, frame_end=10, hero_seat=4, button_seat=3,
-                    seats=[Seat(seat=1, name_raw="x")], board=[])
+                    seats=[Seat(seat=1, name_raw="x")],
+                    actions=[Action(street="preflop", seq=0, seat=1,
+                                    kind="fold")], board=[])
         return Hand(**(base | kw))
 
     # Peripheral: recorded, tagged, and the hand stays usable.
@@ -671,6 +676,50 @@ def test_only_a_fault_that_breaks_the_betting_demotes_a_hand():
     # Every tag a fault can carry is either known to demote or known not to.
     assert set(DEMOTES) <= set(BREAKS)
     assert HERO not in DEMOTES and CARDS not in DEMOTES and IDENTITY not in DEMOTES
+
+
+def test_a_record_with_no_action_at_all_did_not_witness_a_hand():
+    """A span of frames showing a table is not evidence of a hand being played.
+
+    Without this the flag model fabricates zeros. `vpip_opp` is 1 for every
+    dealt seat and `vpip` is 0 unless something was seen, so a 4-frame
+    fragment where nothing was read writes nine "had the chance and declined"
+    rows from no evidence at all. Measured on one video: 204 of 880 clean
+    hands spanned ten frames or fewer, and 36.7% of dealt seat-hands had no
+    preflop action -- 25.5% on fragments against 78.7% on hands of real
+    length. The fragments are where the deflation comes from.
+
+    Tagged ACTIONS, so it demotes and the battery's `validity = 'ok'` filter
+    keeps those rows out. The record is still written, as always.
+    """
+    from railbird.model import Action, Hand, Seat, TableId
+    from railbird.tracker import ACTIONS, INCOMPLETE, _validity
+
+    def a_hand(actions):
+        return Hand(hand_id="h", video_id="v", table_session_id="ts",
+                    table=TableId(game="NLHA", pool="Purple", table_no="23",
+                                  sb=0.25, bb=0.5, ante=0.1, bracket_n=9),
+                    frame_start=0, frame_end=10, hero_seat=4, button_seat=3,
+                    seats=[Seat(seat=1, name_raw="x")], actions=actions,
+                    board=[])
+
+    v, faults = _validity(a_hand([]), False, False)
+    assert v == "partial", (v, faults)
+    assert [(f[0], f[2]) for f in faults] == [(INCOMPLETE, ACTIONS)], faults
+    assert "no action of any kind" in faults[0][1], faults
+
+    # The blinds are posted by the dealer, not chosen by a player, so a record
+    # holding only posts has still witnessed nothing.
+    posts = [Action(street="preflop", seq=0, seat=1, kind="post", amount=0.5),
+             Action(street="preflop", seq=1, seat=1, kind="ante", amount=0.1)]
+    v, faults = _validity(a_hand(posts), False, False)
+    assert v == "partial", (v, faults)
+
+    v, faults = _validity(
+        a_hand([Action(street="preflop", seq=0, seat=1, kind="fold")]),
+        False, False)
+    assert v == "ok", (v, faults)
+    print("no action observed      ok (a fragment is not a hand)")
 
 
 def test_street_presence_separates_never_came_from_never_seen():
@@ -723,6 +772,71 @@ def test_street_presence_separates_never_came_from_never_seen():
     assert seen == (True, True, True, True), seen
     gone = _presence([R(True), R(False)], [5, 5], 5, False)
     assert gone[2] is True and gone[3] is False, gone
+
+
+def test_a_record_that_never_shows_the_hand_ending_knows_no_street_never_came():
+    """"Three cards and nobody at showdown" means two different things.
+
+    From a record that shows the hand ending it means the hand ended on the
+    flop: the turn never came, which is False. From a record that stops with
+    four plates still lit and three cards down it means the turn and river
+    went unwatched, which is None. The two were indistinguishable and both
+    came out False, so every such hand put a 0 in WTSD's numerator for a
+    showdown nobody had looked at. 16 of 35 hands on one video are this.
+
+    A hand ends with one player left or with five cards out. The flag it sets
+    (tracker.OUTCOME) deliberately does not demote the hand -- the betting up
+    to that point is fine -- so the correction has to land in the presence
+    flags themselves rather than in a filter.
+    """
+    lead = [_table(T1, pot=9.9, dealer=1, board=FLOP + ["2d", "9s"],
+                   seats=[_hero(lit=True),
+                          _seat(6, "Villain", 40.0, lit=False)])] * 5
+    rows = lead + [_table(T1, pot=3.3, dealer=2, board=[],
+                   seats=[_hero(action="check", lit=True),
+                          _seat(6, "Villain", 40.0, lit=True)])] * 4
+    rows += [_table(T1, pot=6.0, dealer=2, board=FLOP,
+                    seats=[_hero(action="check", lit=True),
+                           _seat(6, "Villain", 40.0, lit=True)])] * 5
+    rows += [_table(T1, pot=2.9, dealer=3, board=[],
+                    seats=[_hero(lit=True),
+                           _seat(6, "Villain", 40.0, lit=True)])] * 5
+    built = build_hands(table_sessions(_states(rows), "vid")[0])
+    assert len(built) == 3, [(x.frame_start, x.frame_end) for x in built]
+    h = built[1]
+    assert len(h.seats) == 2
+    # Both plates still lit on a three-card board: this record did not watch
+    # the hand finish, so the turn is unknown and so is the showdown.
+    assert all(s.has_cards is True for s in h.seats), \
+        [(s.seat, s.has_cards) for s in h.seats]
+    for s in h.seats:
+        assert s.saw_flop is True, (s.seat, s.saw_flop)
+        assert s.saw_turn is None, (s.seat, s.saw_turn)
+        assert s.saw_river is None, (s.seat, s.saw_river)
+        assert s.saw_showdown is None, (s.seat, s.saw_showdown)
+    from railbird.tracker import CONTRADICTION, OUTCOME
+    tagged = [o for o in h.occlusions
+              if o.cause == CONTRADICTION and o.breaks == OUTCOME]
+    assert tagged, [(o.cause, o.breaks, o.cost) for o in h.occlusions]
+    # ...and it does not demote: the betting is still good evidence.
+    assert h.validity == "ok", (h.validity, [o.cost for o in h.occlusions])
+
+    # One survivor on a three-card board IS a hand ending: the turn never came.
+    rows2 = lead + [_table(T1, pot=3.3, dealer=2, board=[],
+                    seats=[_hero(action="check", lit=True),
+                           _seat(6, "Villain", 40.0, lit=True)])] * 4
+    rows2 += [_table(T1, pot=6.0, dealer=2, board=FLOP,
+                     seats=[_hero(action="check", lit=True),
+                            _seat(6, "Villain", 40.0, action="fold",
+                                  lit=False)])] * 5
+    rows2 += [_table(T1, pot=2.9, dealer=3, board=[],
+                     seats=[_hero(lit=True),
+                            _seat(6, "Villain", 40.0, lit=True)])] * 5
+    done = build_hands(table_sessions(_states(rows2), "vid")[0])[1]
+    hero = [s for s in done.seats if s.seat == 4][0]
+    assert hero.saw_turn is False, hero.saw_turn
+    assert hero.saw_showdown is False, hero.saw_showdown
+    print("unconcluded record       ok (no street is known not to have come)")
 
 
 def test_a_plate_that_was_never_judged_is_not_a_player_still_in_the_hand():
