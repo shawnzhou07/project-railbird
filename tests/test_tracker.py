@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from railbird.frame import FrameState, SeatState, TableState
 from railbird.model import TableId
-from railbird.tracker import (_stable_buttons, build_hands, hand_boundaries,
+from railbird.tracker import (_runs, _stable_buttons, build_hands, hand_boundaries,
                               table_sessions)
 
 T1 = TableId("NLHA", "Purple", "08", 0.25, 0.50, 0.10, bracket_n=9)
@@ -368,8 +368,14 @@ def test_one_misread_board_frame_does_not_split_a_hand():
     than short -- no street deals one or two cards -- and a lone dip to a
     legal length must not fire the signal either.
     """
+    # Every frame carries a seat plate and a pot, because a real swept felt
+    # does: the plates stay put between hands. A frame with no plates, no pot
+    # and no board read nothing at all, and is carried over rather than
+    # believed -- see TableState.unread -- so a fixture without them tests a
+    # frame shape the reader cannot produce.
     def bounds(lengths):
-        rows = [_table(T1, board=["Xx"] * n, dealer=2) for n in lengths]
+        rows = [_table(T1, board=["Xx"] * n, dealer=2, pot=3.3,
+                       seats=[_hero()]) for n in lengths]
         s = table_sessions(_states(rows), "vid")[0]
         return [r for b in hand_boundaries(s.observations) for r in b.reasons]
 
@@ -555,3 +561,48 @@ def test_a_misread_pool_name_does_not_fork_a_table_in_two():
     mixed = [state(i, "Purple") for i in range(6)] + [state(6, "Bronze")]
     assert _canonical_pools(mixed) == {}
     print("misread pool names merge; real and novel pool names do not")
+
+
+def test_a_frame_that_read_nothing_does_not_end_a_hand():
+    """Two paths through `read_table` give up before reading anything, and
+    both leave a state with no seats, no pot and no board. Taken at face value
+    that is a swept felt and a table that all folded at once, so the board and
+    lit-seat detectors both fire and a hand is split in two.
+
+    Measured on recording A: three such frames mid-hand split one hand whose
+    board, pot and button were IDENTICAL either side of the gap, and the same
+    signature appeared three times in one table session. See
+    TableState.unread.
+    """
+    live = _table(T1, board=FLOP, pot=13.3, dealer=3, seats=[_hero()])
+    blank = _table(T1)                      # nothing read: no seats, no pot
+    assert blank.unread and not live.unread
+    rows = [live] * 6 + [blank] * 3 + [live] * 6
+    built = build_hands(table_sessions(_states(rows), "vid")[0])
+    assert len(built) == 1, [(h.frame_start, h.frame_end) for h in built]
+
+
+def test_the_button_never_returns_to_a_seat_it_left():
+    """A -> B -> A cannot happen: the button advances one seat and does not
+    come back. The hold filter cannot catch these because the flicker is
+    between two ADJACENT plates and holds for two to four seconds.
+
+    Measured on recording A: 11 of 30 advances over four table sessions were
+    impossible returns, 10 of them in one session reading
+    3,4,3,4,3,4,3,4,3,4,5,6,5,6 -- an oscillation, not a button going round a
+    table. Enforcing the rule took that session from 9 records to 6 against 6
+    real advances, an exact hand count where it had been out by five.
+    """
+    runs = lambda raw: [v for v, _a, _b in _runs(_stable_buttons(raw, hold=2))]
+
+    # The unambiguous case: the excursion is the minority reading on BOTH
+    # sides, so it is the misread.
+    assert runs([3] * 8 + [4] * 2 + [3] * 8) == [3]
+    # A real advance is untouched, however short the hand.
+    assert runs([3] * 8 + [4] * 8) == [3, 4]
+    assert runs([6, 6, 7, 7, 8, 8, 0, 0]) == [6, 7, 8, 0]
+    # Ambiguous: a LONG middle run between two short ones. The rule says one
+    # side is wrong but not which, so neither is touched.
+    assert runs([3] * 2 + [4] * 9 + [3] * 2) == [3, 4, 3]
+    # A gap does not end a run -- the button is occluded exactly when it moves.
+    assert runs([3] * 4 + [None] * 3 + [3] * 4) == [3]

@@ -258,7 +258,68 @@ def _stable_buttons(raw: list[int | None], hold: int = 2) -> list[int | None]:
                 break
             run += 1
         out.append(v if run >= hold else None)
-    return out
+    return _no_returns(out)
+
+
+def _runs(seq: list[int | None]) -> list[tuple[int, int, int]]:
+    """Runs of equal non-None readings as (value, first index, last index).
+
+    Gaps are stepped over rather than ending a run, the same way the button
+    comparison in `hand_boundaries` steps over them: the button is occluded by
+    the dealing animation at precisely the frame it moves, so treating a gap
+    as a change invents the transitions being looked for.
+    """
+    runs: list[list[int]] = []
+    for i, v in enumerate(seq):
+        if v is None:
+            continue
+        if runs and runs[-1][0] == v:
+            runs[-1][2] = i
+        else:
+            runs.append([v, i, i])
+    return [(v, a, b) for v, a, b in runs]
+
+
+def _no_returns(seq: list[int | None]) -> list[int | None]:
+    """Remove button excursions that the rules of the game forbid.
+
+    The button advances one seat and NEVER comes back, so a reading of the
+    shape A -> B -> A contains a misread. That is a rule rather than a
+    threshold, and it is worth having because the hold filter above cannot
+    catch these: the flicker is between two ADJACENT plates, and it holds for
+    two to four seconds, far longer than a single-frame excursion.
+
+    Which side is wrong is not given by the rule, so only the unambiguous case
+    is acted on -- B shorter than BOTH neighbouring A runs, making it the
+    minority reading on either side. A long B between two short A runs is left
+    alone, because there the data genuinely does not say.
+
+    Measured on recording A, 300s: of 30 button advances over four table
+    sessions, 11 were impossible returns, and ONE session held 10 of them --
+    its runs read 3,4,3,4,3,4,3,4,3,4,5,6,5,6, an oscillation between two
+    adjacent seats rather than a button going round a table. This pass takes
+    that session from 13 advances to 5 and kills the two spurious hand
+    boundaries it was producing, each firing five frames after a real one
+    while the same deal was still animating.
+
+    The two returns it leaves are the honest residue: that session's button
+    cannot be trusted, which is now visible instead of being averaged in.
+    """
+    out = list(seq)
+    while True:
+        runs = _runs(out)
+        for k in range(1, len(runs) - 1):
+            (pv, pa, pb), (v, a, b), (nv, na, nb) = runs[k - 1:k + 2]
+            if pv != nv:
+                continue
+            if (b - a) >= (pb - pa) or (b - a) >= (nb - na):
+                continue
+            for i in range(a, b + 1):
+                if out[i] is not None:
+                    out[i] = pv
+            break
+        else:
+            return out
 
 
 def _median3(values: list[int]) -> list[int]:
@@ -324,10 +385,13 @@ def hand_boundaries(obs: list[Observation], *,
     #      street deals one or two cards. Such frames are carried over from the
     #      last believable reading rather than taken at face value.
     #   2. Then a three-frame median, so a lone bad frame cannot fire it.
+    #   3. A frame that read NOTHING is not a reading of empty felt. Its board
+    #      is empty because nothing was looked at, so it is carried over the
+    #      same way a misread is -- see TableState.unread.
     believable: list[int] = []
     for o in obs:
         n = len(o.table.board)
-        if n in (1, 2):
+        if n in (1, 2) or o.table.unread:
             n = believable[-1] if believable else 0
         believable.append(n)
     board = _median3(believable)
@@ -358,7 +422,17 @@ def hand_boundaries(obs: list[Observation], *,
     # The count is median-filtered first. The dealing animation slides cards
     # over the plates and drops the count for a single frame (8, 3, 9), which
     # would otherwise read as a fold and then a deal.
-    lit = _median3([sum(1 for st in o.table.seats if st.has_cards) for o in obs])
+    #
+    # A frame that read nothing is carried over here too: it has no lit plates
+    # because it has no plates, and taken at face value it reads as the whole
+    # table folding at once and then being dealt back in.
+    counted: list[int] = []
+    for o in obs:
+        if o.table.unread:
+            counted.append(counted[-1] if counted else 0)
+        else:
+            counted.append(sum(1 for st in o.table.seats if st.has_cards))
+    lit = _median3(counted)
     for i in range(1, len(lit)):
         if lit[i] - lit[i - 1] >= DEAL_RISE:
             reasons[obs[i].frame].append(f"seats dealt in {lit[i - 1]}->{lit[i]}")
@@ -564,6 +638,28 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
     start, end = g[0].frame, g[-1].frame
     times = [o.t_ms for o in g if o.t_ms is not None]
     tables = [o.table for o in g]
+
+    # A hand begins on empty felt, so a record whose own first frames already
+    # show a board began before the deal -- its start is lost whether or not it
+    # sits at the edge of the session. Being at the edge is only the cause that
+    # was easy to see; a boundary that could not be placed leaves exactly the
+    # same record in the middle of a session, and judging those two differently
+    # is judging the cause rather than the record.
+    #
+    # This is the same rule hand_boundaries uses to place a boundary, applied
+    # here to judge one. It matters twice, because `truncated_start` also
+    # governs `dealt_in`: in a record that starts after the deal, a seat whose
+    # plate is dim throughout is a player who folded before the record began,
+    # and calling that "never dealt in" is a false statement about the hand,
+    # not a missing read. Measured on recording A, 300s: of 7 hands whose
+    # button fell outside the dealt ring, 5 held no preflop street at all and
+    # a 3-5 card board -- all of them this.
+    #
+    # Two frames are required where there are two, since a board that is
+    # present at the deal is a misread and will not repeat, while a real board
+    # cannot shrink once it is out.
+    if tables[0].board and (len(tables) < 2 or tables[1].board):
+        truncated_start = True
 
     button_seat, _ = _modal([t.dealer_seat for t in tables])
     max_seats, _ = _modal([t.max_seats for t in tables if t.max_seats])

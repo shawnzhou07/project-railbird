@@ -146,6 +146,28 @@ class TableState:
     def hero_seat(self) -> int | None:
         return next((s.seat for s in self.seats if s.is_hero), None)
 
+    @property
+    def unread(self) -> bool:
+        """True when this frame witnessed nothing about the table.
+
+        Two paths through `read_table` give up before reading anything -- no
+        window extents, and seat anchors that sit off the calibrated ring --
+        and both return a state whose board, pot and seats are all empty.
+        That is not a reading of an empty table, it is the absence of a
+        reading, and the difference matters because the boundary detectors in
+        `tracker` take an empty board and a zero lit-seat count as positive
+        evidence that a hand ended. Measured on recording A: three such
+        frames mid-hand split one hand in two, the next frame resuming the
+        same board, pot and button; the signature appeared three times in one
+        table session alone.
+
+        Deliberately a statement about the EVIDENCE rather than the cause. A
+        table with no plates, no board and no pot tells a boundary detector
+        nothing whether the reader failed or everyone stood up, so there is no
+        need to tell those apart here, and no note text to match on.
+        """
+        return not self.seats and self.pot is None and not self.board
+
 
 @dataclass
 class FrameState:
