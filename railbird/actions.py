@@ -110,11 +110,37 @@ def _blind_kind(amount: float, table: TableId | None, posted: set[str]) -> str |
     return None
 
 
-def reconstruct(tables, frames, table: TableId | None) -> tuple[list[Action], list[Gap]]:
+def blind_seats(button: int | None,
+                ring: list[int]) -> tuple[int | None, int | None]:
+    """The small and big blind seats, by the rules: the two occupied seats
+    after the button, wrapping round.
+
+    `ring` is the seats dealt into this hand, ascending. Seat numbers run
+    clockwise, which is also the order the blinds are posted in.
+
+    Returns (None, None) when the button is unknown, when it is not itself in
+    the ring -- a button read on a seat that was never dealt in is a misread,
+    not a dead button -- or for fewer than three players, because heads-up
+    reverses it: the button IS the small blind there, and this corpus is
+    9-max, so that case is declined rather than guessed at.
+    """
+    if button is None or button not in ring or len(ring) < 3:
+        return None, None
+    i = ring.index(button)
+    return ring[(i + 1) % len(ring)], ring[(i + 2) % len(ring)]
+
+
+def reconstruct(tables, frames, table: TableId | None, *,
+                button_seat: int | None = None,
+                dealt_in: list[int] | None = None) -> tuple[list[Action], list[Gap]]:
     """Derive actions for one hand.
 
     `tables` are that hand's per-frame TableStates in order and `frames` their
-    frame numbers. Returns the actions and the gaps that could not be read.
+    frame numbers. `button_seat` and `dealt_in` are what the blinds are
+    derived from -- without them no post is recorded at all, since reading
+    them off the chips does not work (see the module docstring).
+
+    Returns the actions and the gaps that could not be read.
     """
     actions: list[Action] = []
     gaps: list[Gap] = []
@@ -129,6 +155,32 @@ def reconstruct(tables, frames, table: TableId | None) -> tuple[list[Action], li
     posted: set[str] = set()              # which blinds have been seen posted
     folded: set[int] = set()
     checked: set[int] = set()             # seats already recorded checking, this street
+
+    # The blinds, from the button rather than from the felt. Only when this
+    # record actually contains the preflop: a fragment that starts on the flop
+    # did not witness the blinds, and attributing them to it would put two
+    # hands' posts in one record.
+    derived: dict[int, Action] = {}       # blind seat -> its derived post
+    queried: set[int] = set()             # blind seats the chips contradicted
+    if street == "preflop" and table is not None and table.bb:
+        ring = sorted(dealt_in or [])
+        sb_seat, bb_seat = blind_seats(button_seat, ring)
+        if sb_seat is not None:
+            for seat, amount, name in ((sb_seat, table.sb / table.bb, "sb"),
+                                       (bb_seat, 1.0, "bb")):
+                act = Action(street="preflop", seq=seq, seat=seat, kind="post",
+                             amount=amount, frame=frames[0],
+                             confidence=CONF_BLIND_DERIVED)
+                actions.append(act)
+                derived[seat] = act
+                seq += 1
+                # Seeding `committed` is half the point. It leaves `to_match`
+                # at one big blind, so the first voluntary commitment is a
+                # raise or a call rather than the `bet` that preflop poker
+                # does not contain, and it stops a blind being counted twice
+                # when its own chips are finally read.
+                committed[seat] = amount
+                posted.add(name)
 
     for idx, (t, frame) in enumerate(zip(tables, frames)):
         now = street_of(len(t.board))
@@ -162,6 +214,25 @@ def reconstruct(tables, frames, table: TableId | None) -> tuple[list[Action], li
             if s.committed is None:
                 continue
             before = committed.get(s.seat, 0.0)
+
+            # Cross-check a derived blind the first time its own chips are
+            # read. Agreement is not expected often -- the chips are the thing
+            # that was missing -- but a reading SMALLER than the blind that
+            # seat is supposed to have posted means it is not that blind, so
+            # the button or the dealt-in ring was wrong. That has to be
+            # visible rather than averaged away, because it is the one failure
+            # mode deriving the blinds introduces.
+            post = derived.get(s.seat)
+            if post is not None and post.amount is not None:
+                if abs(s.committed - post.amount) < EPS:
+                    post.confidence = CONF_BLIND_CONFIRMED
+                elif s.committed + EPS < post.amount and s.seat not in queried:
+                    queried.add(s.seat)
+                    gaps.append(Gap(frame, frame,
+                                    f"seat {s.seat} shows {s.committed:g} BB "
+                                    f"where the button puts a "
+                                    f"{post.amount:g} BB blind"))
+
             if s.committed <= before + EPS:
                 committed[s.seat] = max(before, s.committed)
                 continue

@@ -10,7 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from railbird.actions import reconstruct, street_of
+from railbird.actions import blind_seats, reconstruct, street_of
 from railbird.frame import SeatState, TableState
 from railbird.model import TableId
 
@@ -32,14 +32,96 @@ def _table(seats, board=()):
                       board=list(board))
 
 
-def _run(rows, board_per_row=None):
+def _run(rows, board_per_row=None, *, button_seat=None, dealt_in=None):
     tables = [_table(r, (board_per_row or {}).get(i, ())) for i, r in enumerate(rows)]
-    return reconstruct(tables, list(range(1, len(rows) + 1)), T)
+    return reconstruct(tables, list(range(1, len(rows) + 1)), T,
+                       button_seat=button_seat, dealt_in=dealt_in)
 
 
 def test_street_from_board():
     assert [street_of(n) for n in (0, 3, 4, 5)] == [
         "preflop", "flop", "turn", "river"]
+
+
+def test_blinds_come_from_the_button_not_from_the_chips():
+    """The blinds are forced, so the rules fix them from the button and the
+    stakes -- no pixel at the seat is involved.
+
+    Reading them off the felt gave 0.17 posts per hand against a true 2.00;
+    deriving them gives 1.62, the shortfall being hands where the button is
+    not in the dealt-in ring.
+    """
+    acts, _ = _run([[_seat(1), _seat(3), _seat(5), _seat(7)]],
+                   button_seat=3, dealt_in=[1, 3, 5, 7])
+    assert [(a.seat, a.kind, a.amount) for a in acts] == [
+        (5, "post", 0.5), (7, "post", 1.0)]
+    assert all(a.confidence == 0.8 for a in acts), "derived, not witnessed"
+
+
+def test_the_blinds_wrap_round_the_ring():
+    """Seat numbers run clockwise and so do the blinds, so the button on the
+    last occupied seat puts them on the first two."""
+    assert blind_seats(7, [1, 3, 5, 7]) == (1, 3)
+    assert blind_seats(5, [1, 3, 5, 7]) == (7, 1)
+
+
+def test_no_blinds_are_invented_when_the_button_is_unsafe():
+    """Three ways the derivation declines rather than guesses: no button, a
+    button on a seat that was never dealt in, and heads-up -- where the button
+    IS the small blind, which this reverses."""
+    assert blind_seats(None, [1, 3, 5]) == (None, None)
+    assert blind_seats(9, [1, 3, 5]) == (None, None)
+    assert blind_seats(1, [1, 3]) == (None, None)
+
+
+def test_a_derived_blind_is_not_counted_twice_when_its_chips_appear():
+    """Its own chips confirm it instead, and the confidence says so."""
+    acts, _ = _run([
+        [_seat(1), _seat(3), _seat(5), _seat(7)],
+        [_seat(1), _seat(3), _seat(5, committed=0.5), _seat(7, committed=1.0)],
+    ], button_seat=3, dealt_in=[1, 3, 5, 7])
+    assert [(a.seat, a.kind) for a in acts] == [(5, "post"), (7, "post")]
+    assert all(a.confidence == 0.95 for a in acts), "chips agreed with the button"
+
+
+def test_chips_smaller_than_the_derived_blind_are_reported():
+    """A seat holding less than the blind it supposedly posted means the
+    button or the ring was wrong. That is the failure mode deriving the blinds
+    introduces, so it is said out loud rather than averaged away."""
+    acts, gaps = _run([
+        [_seat(1), _seat(3), _seat(5), _seat(7)],
+        [_seat(1), _seat(3), _seat(5), _seat(7, committed=0.5)],
+    ], button_seat=3, dealt_in=[1, 3, 5, 7])
+    assert any("where the button puts" in g.reason for g in gaps), gaps
+
+
+def test_an_open_over_a_derived_blind_is_a_raise_not_a_bet():
+    """Preflop has no `bet` in it: there is always a blind to beat. Seeding
+    to_match with the derived big blind is what makes that true -- 18-31
+    illegal preflop bets per 600s span came from to_match sitting at 0."""
+    acts, _ = _run([
+        [_seat(1), _seat(3), _seat(5), _seat(7)],
+        [_seat(1, committed=2.5), _seat(3), _seat(5), _seat(7)],
+    ], button_seat=3, dealt_in=[1, 3, 5, 7])
+    opens = [a for a in acts if a.seat == 1]
+    assert [(a.kind, a.amount) for a in opens] == [("raise", 2.5)], opens
+
+
+def test_a_limp_over_a_derived_blind_is_a_call():
+    acts, _ = _run([
+        [_seat(1), _seat(3), _seat(5), _seat(7)],
+        [_seat(1, committed=1.0), _seat(3), _seat(5), _seat(7)],
+    ], button_seat=3, dealt_in=[1, 3, 5, 7])
+    assert [(a.kind, a.amount) for a in acts if a.seat == 1] == [("call", 1.0)]
+
+
+def test_no_blinds_are_derived_for_a_record_that_starts_after_the_flop():
+    """A fragment beginning on the flop did not witness the blinds, and
+    crediting them to it would put two hands' posts in one record."""
+    acts, _ = _run([[_seat(1), _seat(3), _seat(5), _seat(7)]],
+                   button_seat=3, dealt_in=[1, 3, 5, 7],
+                   board_per_row={0: FLOP})
+    assert [a for a in acts if a.kind == "post"] == []
 
 
 def test_blinds_post_rather_than_bet():

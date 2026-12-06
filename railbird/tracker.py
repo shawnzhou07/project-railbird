@@ -629,7 +629,14 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
         occlusions=_occlusions(g),
     )
 
-    acts, gaps = actions_mod.reconstruct(tables, [o.frame for o in g], session.table)
+    # The blinds are derived from the button and the ring rather than read off
+    # the felt, so reconstruct needs both. `dealt_in` is True only where a
+    # plate was actually seen lit; a seat whose deal was never witnessed is
+    # left out, which declines to name blinds rather than guessing them.
+    acts, gaps = actions_mod.reconstruct(
+        tables, [o.frame for o in g], session.table,
+        button_seat=button_seat,
+        dealt_in=[st.seat for st in seats if st.dealt_in])
     hand.actions = acts
     for gap in gaps:
         hand.occlusions.append(Occlusion(
