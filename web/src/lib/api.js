@@ -36,9 +36,11 @@ export const api = {
     const body = new FormData()
     return request(`/api/sessions/${id}/reingest`, { method: 'POST', body })
   },
-  upload: (file) => {
+  // Takes a list: a sitting is several QuickTime files, and the server
+  // queues them so the parses run back to back instead of one per visit.
+  upload: (files) => {
     const body = new FormData()
-    body.append('file', file)
+    for (const f of files) body.append('files', f)
     return request('/api/upload', { method: 'POST', body })
   },
 }

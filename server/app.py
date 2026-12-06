@@ -23,7 +23,8 @@ import shutil
 import sqlite3
 from pathlib import Path
 
-from fastapi import FastAPI, Form, HTTPException, Request, UploadFile
+from fastapi import (FastAPI, File, Form, HTTPException, Request,
+                     UploadFile)
 from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse,
                                RedirectResponse)
 from fastapi.staticfiles import StaticFiles
@@ -243,8 +244,20 @@ def evidence_crop(name: str):
 # ---------------------------------------------------------------------
 
 @app.post("/api/upload")
-async def upload(file: UploadFile):
-    """Ingest a recording. One sampling rate, and identity is always resolved.
+async def upload(files: list[UploadFile] = File(...)):
+    """Ingest one or more recordings. A session is usually several files.
+
+    Takes a LIST because the natural unit of work is an evening of footage,
+    not a clip: QuickTime writes one file per recording and a sitting produces
+    half a dozen. Uploading them one at a time meant waiting for each parse
+    before starting the next, which is pure idle time -- `jobs.start` already
+    queues and serialises, so the parses run back to back on their own.
+
+    Each file is independent. One unreadable video reports its own error and
+    the rest still queue, because a batch that fails whole on a bad file is
+    worse than no batch at all: the caller cannot tell which one was bad.
+
+    One sampling rate, and identity is always resolved.
 
     This used to take a `fps` form field behind a dropdown and a `link_players`
     field behind a checkbox. Both are gone, for different reasons.
@@ -260,17 +273,38 @@ async def upload(file: UploadFile):
     every artifact's frame indices incomparable with every other's for no
     gain, since a frame index counts SAMPLED frames.
     """
-    name = safe_upload_name(file.filename)
-    target = resolve_under(paths.uploads, name)
-    with target.open("wb") as fh:
-        shutil.copyfileobj(file.file, fh)       # streamed: never held in memory
-    try:
-        video_id = register(paths, target)
-    except VideoError as e:
-        target.unlink(missing_ok=True)
-        raise HTTPException(400, f"could not read that video: {e}") from e
-    start(paths, video_id, target)
-    return {"video_id": video_id}
+    if not files:
+        raise HTTPException(400, "no file uploaded")
+    accepted: list[dict] = []
+    rejected: list[dict] = []
+    for file in files:
+        try:
+            name = safe_upload_name(file.filename)
+            target = resolve_under(paths.uploads, name)
+        except HTTPException as e:
+            rejected.append({"filename": file.filename,
+                             "error": str(e.detail)})
+            continue
+        with target.open("wb") as fh:
+            shutil.copyfileobj(file.file, fh)   # streamed: never held in memory
+        try:
+            video_id = register(paths, target)
+        except VideoError as e:
+            target.unlink(missing_ok=True)
+            rejected.append({"filename": file.filename,
+                             "error": f"could not read that video: {e}"})
+            continue
+        start(paths, video_id, target)
+        accepted.append({"filename": file.filename, "video_id": video_id})
+    if not accepted:
+        # Nothing queued at all is a failed request, and the reason is the
+        # first file's -- with every file's reason still in the body.
+        raise HTTPException(400, rejected[0]["error"] if rejected
+                            else "no file uploaded")
+    return {"videos": accepted, "rejected": rejected,
+            # Kept so a caller that uploaded exactly one file, as every caller
+            # did before this took a list, still reads the id where it was.
+            "video_id": accepted[0]["video_id"]}
 
 
 # ---------------------------------------------------------------------

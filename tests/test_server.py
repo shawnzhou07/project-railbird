@@ -232,8 +232,12 @@ def test_upload_always_links_opponents():
         blob = ("clip.mov", b"not really a video", "video/quicktime")
         for extra in ({}, {"link_players": "false"}, {"link_players": "true"}):
             seen.clear()
-            client.post("/api/upload", files={"file": blob},
-                        data={"fps": "1", **extra})
+            r = client.post("/api/upload", files={"files": blob},
+                            data={"fps": "1", **extra})
+            # Pinned, because the field name is the whole test: posted under
+            # the old singular "file" this 422s, `seen` stays empty and the
+            # assertion below passes without the handler ever running.
+            assert r.status_code == 200, (r.status_code, r.text)
             assert "link_players" not in seen, \
                 f"upload still forwards a link setting: {seen}"
         # The seam is still reachable where it belongs: the library default.
@@ -643,3 +647,72 @@ def test_ingests_run_one_at_a_time():
     conn.execute("DELETE FROM videos WHERE video_id IN ('aaaa','bbbb')")
     conn.commit(); conn.close()
     print("ingest serialisation     ok (second waits for the first)")
+
+
+def test_several_recordings_can_be_ingested_at_once():
+    """A sitting is several QuickTime files, and they should queue together.
+
+    `jobs.start` already serialises, so the only thing missing was being able
+    to hand it more than one -- uploading singly meant waiting out each parse
+    before starting the next.
+    """
+    queued = []
+    real_start, real_register = appmod.start, appmod.register
+    appmod.start = lambda paths, vid, path, **kw: queued.append(vid)
+    appmod.register = lambda paths, p: f"vid-{p.name}"
+    try:
+        client = TestClient(appmod.app)
+        r = client.post("/api/upload", files=[
+            ("files", ("a.mov", b"x", "video/quicktime")),
+            ("files", ("b.mov", b"y", "video/quicktime")),
+            ("files", ("c.mov", b"z", "video/quicktime")),
+        ])
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert [v["filename"] for v in body["videos"]] == ["a.mov", "b.mov", "c.mov"]
+        assert queued == ["vid-a.mov", "vid-b.mov", "vid-c.mov"], queued
+        # A single-file caller still reads its id where it always did.
+        assert body["video_id"] == "vid-a.mov"
+    finally:
+        appmod.start, appmod.register = real_start, real_register
+    print("multi-upload             ok (3 queued in one request)")
+
+
+def test_one_unreadable_recording_does_not_sink_the_batch():
+    """A batch that fails whole on one bad file is worse than no batch: the
+    caller cannot tell which file was bad, and loses the good ones too."""
+    from railbird.video import VideoError
+
+    queued = []
+    real_start, real_register = appmod.start, appmod.register
+
+    def fake_register(paths, p):
+        if p.name == "bad.mov":
+            raise VideoError("moov atom not found")
+        return f"vid-{p.name}"
+
+    appmod.start = lambda paths, vid, path, **kw: queued.append(vid)
+    appmod.register = fake_register
+    try:
+        client = TestClient(appmod.app)
+        r = client.post("/api/upload", files=[
+            ("files", ("good.mov", b"x", "video/quicktime")),
+            ("files", ("bad.mov", b"y", "video/quicktime")),
+        ])
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert queued == ["vid-good.mov"], queued
+        assert [x["filename"] for x in body["rejected"]] == ["bad.mov"]
+        assert "moov atom" in body["rejected"][0]["error"]
+        # The rejected upload must not be left lying in the uploads directory.
+        assert not (appmod.paths.uploads / "bad.mov").exists()
+
+        # But a batch where NOTHING queued is a failed request, not a 200
+        # with an empty list -- that would read as success to a caller.
+        queued.clear()
+        r = client.post("/api/upload", files=[
+            ("files", ("bad.mov", b"y", "video/quicktime"))])
+        assert r.status_code == 400, (r.status_code, r.text)
+    finally:
+        appmod.start, appmod.register = real_start, real_register
+    print("partial batch failure    ok (good queued, bad reported)")

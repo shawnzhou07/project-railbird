@@ -20,14 +20,26 @@ export default function Ingest() {
     return () => clearInterval(t)
   }, [running.length, reload])
 
+  const [rejected, setRejected] = useState([])
+
   async function submit(e) {
     e.preventDefault()
-    const file = fileRef.current?.files?.[0]
-    if (!file) return
-    setBusy(true); setError(null)
+    const files = Array.from(fileRef.current?.files || [])
+    if (!files.length) return
+    setBusy(true); setError(null); setRejected([])
     try {
-      const { video_id } = await api.upload(file)
-      navigate(`/session/${video_id}`)
+      const res = await api.upload(files)
+      setRejected(res.rejected || [])
+      // One recording goes straight to its own page, as it always has. A
+      // batch does not -- there is no single session to show, and the queue
+      // below is the thing worth watching.
+      if ((res.videos || []).length === 1 && !(res.rejected || []).length) {
+        navigate(`/session/${res.videos[0].video_id}`)
+        return
+      }
+      fileRef.current.value = ''
+      setBusy(false)
+      reload()
     } catch (err) {
       setError(err); setBusy(false)
     }
@@ -42,12 +54,19 @@ export default function Ingest() {
 
       <section className="card">
         <form className="upload" onSubmit={submit}>
-          <input type="file" ref={fileRef} required
+          <input type="file" ref={fileRef} required multiple
             accept=".mov,.mp4,.m4v,.mkv,.avi" />
           <button className="btn" type="submit" disabled={busy}>
             {busy ? 'Uploading…' : 'Ingest'}</button>
         </form>
         {error && <p className="err">{String(error.message || error)}</p>}
+        {rejected.map((r) => (
+          <p className="err" key={r.filename}>{r.filename}: {r.error}</p>
+        ))}
+        <p className="note">Pick as many recordings as you like — a sitting is
+        usually several files. They upload together and parse one after
+        another; a file that cannot be read reports itself and the rest still
+        go.</p>
         <p className="note">Sampling is fixed at 2 fps and there is nothing to
         choose. It costs about 12 minutes per hour of footage, and it was
         measured against 1, 4, 8 and 16 fps over the same span of three
