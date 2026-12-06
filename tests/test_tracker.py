@@ -723,3 +723,39 @@ def test_street_presence_separates_never_came_from_never_seen():
     assert seen == (True, True, True, True), seen
     gone = _presence([R(True), R(False)], [5, 5], 5, False)
     assert gone[2] is True and gone[3] is False, gone
+
+
+def test_a_plate_that_was_never_judged_is_not_a_player_still_in_the_hand():
+    """`has_cards` is three states, not two, and this is why.
+
+    It used to default to True, with the fallback `dealt_in is not False` when
+    no frame judged the plate -- so a seat nobody could read came out as still
+    holding cards at the end. Measured on the corpus that produced 36 clean
+    hands in which all NINE players survived, which no hand of poker ends
+    like, and it quietly defeated every rules-based completeness check: "folds
+    plus survivors equals players dealt" cannot be tested when a survivor is
+    what unknown decays to.
+
+    seats.SeatRead.has_cards was always bool | None. The unknown was being
+    thrown away one layer up, the same way per-street presence was.
+    """
+    def row(*lit):
+        return _table(T1, dealer=2, seats=[
+            SeatState(seat=i, anchor=(0.1 + 0.3 * i, 0.9), name=f"p{i}",
+                      name_text="", stack=None, stack_text="", is_hero=False,
+                      is_dealer=False, action=None, has_cards=v)
+            for i, v in enumerate(lit)])
+
+    # A deal, then seat 0 stays lit, seat 1 goes dim, and seat 2's plate is
+    # never judged in any frame of the hand.
+    rows = [row(False, False, None), row(False, False, None),
+            row(True, True, None), row(True, True, None),
+            row(True, False, None)]
+    s = table_sessions(_states(rows), "vid")[0]
+    by = {x.seat: x for x in build_hands(s)[-1].seats}
+
+    assert by[0].has_cards is True,  "a lit plate is a player still in"
+    assert by[1].has_cards is False, "a dim plate is a player who folded"
+    assert by[2].has_cards is None, \
+        "a plate nobody could read must not be reported as still in the hand"
+    print("unjudged plate           ok (unknown, not a survivor)")

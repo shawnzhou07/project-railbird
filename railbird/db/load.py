@@ -309,7 +309,8 @@ def _load_hand(conn, hand: Hand, seen_videos: set[str], seen_sessions: set[str])
              " ".join(s.hole_cards) if s.hole_cards else None,
              int(s.is_hero),
              None if s.dealt_in is None else int(s.dealt_in),
-             int(s.has_cards), int(s.is_dealer)),
+             None if s.has_cards is None else int(s.has_cards),
+             int(s.is_dealer)),
         )
         # Raw OCR goes to its own table, uncleaned. Stats never join on it.
         if s.name_raw is not None:

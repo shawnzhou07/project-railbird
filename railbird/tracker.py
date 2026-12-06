@@ -778,7 +778,10 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
             dealt_in = None
         else:
             dealt_in = False
-        still_in = bool(lit[-1]) if lit else (dealt_in is not False)
+        # No read at all means unknown, NOT still in. The old fallback
+        # (`dealt_in is not False`) turned every unjudged plate into a
+        # survivor; see model.Seat.has_cards.
+        still_in = bool(lit[-1]) if lit else None
         presence = _presence(reads, per_seat_board[idx], len(board),
                              truncated_start or truncated_end)
         seen = collections.Counter(

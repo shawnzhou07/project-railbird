@@ -77,6 +77,10 @@ def render(hand: Hand) -> str:
         # and saying "folded" of them would be wrong.
         if s.dealt_in is False:
             folded = "  (waiting for blinds)"
+        elif s.has_cards is None:
+            # The plate was never judged. Saying nothing here would read as
+            # "still in", which is the claim this state exists to withhold.
+            folded = "  (plate never read)"
         elif s.dealt_in is None and not s.has_cards:
             folded = "  (not in hand; deal not observed)"
         elif not s.has_cards:

@@ -102,6 +102,16 @@ def positions(hand: m.Hand) -> dict[int, int | None]:
     # is not something to guess at. The corpus is 9-max; leave it unknown.
     if len(dealt) < 3:
         return out
+    # A dealt ring bigger than the table has chairs is a seat-geometry misread,
+    # not a big game: 16 hands in this corpus came back with 13 and 14 players
+    # dealt at a nine-seat table. Positions off such a ring are meaningless,
+    # and the encoding makes them actively dangerous -- PT3 pins the blinds at
+    # 8 and 9, so a ring of 11 or more produces a non-blind seat numbered 8
+    # that is indistinguishable from the big blind.
+    if hand.max_seats and len(dealt) > hand.max_seats:
+        return out
+    if len(dealt) > BB_POSITION:
+        return out
     b = dealt.index(hand.button_seat)
     ring = dealt[b:] + dealt[:b]        # button first, then clockwise
     n = len(ring)

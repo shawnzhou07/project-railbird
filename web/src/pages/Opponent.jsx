@@ -46,9 +46,13 @@ export default function Opponent() {
           <tr><th>Dealt in</th>
             <td>{p.dealt_in} <span className="dim">of {p.hands_ok} clean hands</span></td></tr>
           <tr><th>Still holding cards at the end</th>
-            <td>{p.dealt_in
-              ? <>{pct(100 * p.still_in / p.dealt_in)}{' '}
-                <span className="dim">{p.still_in} / {p.dealt_in} dealt in</span></>
+            {/* The denominator excludes seat-hands whose plate was never
+                judged. That is not the same as folded, and defaulting it to
+                "still in" is what used to inflate this. */}
+            <td>{p.dealt_in - p.still_unknown > 0
+              ? <>{pct(100 * p.still_in / (p.dealt_in - p.still_unknown))}{' '}
+                <span className="dim">{p.still_in} / {p.dealt_in - p.still_unknown} judged
+                  {p.still_unknown ? `, ${p.still_unknown} plate never read` : ''}</span></>
               : <span className="dim">—</span>}</td></tr>
           <tr><th>Stack</th>
             <td>{p.stack.n
@@ -248,7 +252,8 @@ export default function Opponent() {
                 <td className="num">{h.stack ? Math.round(h.stack) : '?'}</td>
                 <td>{h.dealt_in === 0 ? <span className="dim">not dealt in</span>
                   : h.dealt_in == null ? <span className="dim">unknown</span>
-                    : h.has_cards ? 'held cards' : 'folded'}</td>
+                    : h.has_cards == null ? <span className="dim">plate never read</span>
+                      : h.has_cards ? 'held cards' : 'folded'}</td>
                 <td><Pill kind={`v-${h.validity}`}>{h.validity}</Pill></td>
                 <td className="dim mono">{hms(h.t_start_ms)}</td>
               </tr>

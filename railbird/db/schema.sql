@@ -88,7 +88,9 @@ CREATE TABLE IF NOT EXISTS hand_players (
     hole_cards      TEXT,
     is_hero         INTEGER NOT NULL DEFAULT 0,
     dealt_in        INTEGER,          -- 1 dealt, 0 waiting for the blinds, NULL unknown
-    has_cards       INTEGER NOT NULL DEFAULT 1,
+    -- NULL = the plate was never judged. Not the same as folded, and not
+    -- the same as still in. See model.Seat.has_cards.
+    has_cards       INTEGER,
     is_dealer       INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (hand_id, seat)
 );

@@ -100,11 +100,23 @@ class Seat:
     #   dealt_in False -> seated, waiting for the blinds; not in the hand
     #   dealt_in True, has_cards False -> dealt in and folded
     #   dealt_in True, has_cards True  -> dealt in and still holding cards
+    #   dealt_in True, has_cards None  -> dealt in; the plate was never judged
     # dealt_in is None when it cannot be told: if the hand's start was not
     # observed, a player who folded before the first frame looks exactly like
     # one who was never dealt in.
     dealt_in: bool | None = None
-    has_cards: bool = True
+    # THREE states, like dealt_in and the saw_* flags, and for the same
+    # reason. This defaulted to True, so a seat whose plate was never judged
+    # was recorded as still holding cards -- absence of evidence written down
+    # as presence. Measured on the corpus that produced 36 clean hands in
+    # which all NINE players were still in at the end, which no hand of poker
+    # ends like, and it defeated every rules-based completeness check: "folds
+    # plus survivors equals players dealt" cannot be tested when a survivor
+    # is the default.
+    #
+    # seats.SeatRead.has_cards has always been bool | None; the unknown was
+    # being discarded one layer up.
+    has_cards: bool | None = None
     is_dealer: bool = False
     # Gate B (docs/stats.md): did this seat still hold cards when each street
     # came down. Three states like dealt_in -- None means the street could not

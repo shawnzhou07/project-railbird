@@ -100,6 +100,11 @@ def player(conn: sqlite3.Connection, player_id: str) -> dict | None:
                                                                  AS dealt_unknown,
                SUM(CASE WHEN {OK} AND hp.dealt_in = 1 AND hp.has_cards = 1
                         THEN 1 ELSE 0 END)                       AS still_in,
+               -- The plate was never judged, which is neither folded nor
+               -- still in. It used to default to "still in" and inflated
+               -- this rate; see model.Seat.has_cards.
+               SUM(CASE WHEN {OK} AND hp.dealt_in = 1 AND hp.has_cards IS NULL
+                        THEN 1 ELSE 0 END)                       AS still_unknown,
                SUM(CASE WHEN {OK} AND hp.hole_cards IS NOT NULL THEN 1 ELSE 0 END)
                                                                  AS cards_seen
           FROM hand_players hp
