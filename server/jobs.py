@@ -21,9 +21,9 @@ from railbird.db.load import (HAND_TABLES, connect, load_hands,
                              rebuild)
 from railbird.pipeline import (PARSER_VERSION, ParseProgress, parse,
                                relink)
-from railbird.video import probe
+from railbird.video import INGEST_FPS, probe
 
-# Progress is written at most this often. Without it a 1 fps parse writes to
+# Progress is written at most this often. Without it a parse writes to
 # SQLite once a frame, which is pointless contention for a bar that a human
 # reads a few times a second.
 PROGRESS_EVERY = 0.4
@@ -77,7 +77,7 @@ def register(paths: Paths, video_path: Path) -> str:
     return info.video_id
 
 
-def run(paths: Paths, video_id: str, video_path: Path, *, fps: float = 1.0,
+def run(paths: Paths, video_id: str, video_path: Path, *, fps: float = INGEST_FPS,
         workers: int | None = None, link_players: bool = True) -> None:
     """Parse one video to completion, updating its row as it goes."""
     conn = connect(paths.db)

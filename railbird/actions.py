@@ -102,6 +102,7 @@ def reconstruct(tables, frames, table: TableId | None) -> tuple[list[Action], li
     opened = False                        # has anyone voluntarily bet this street
     posted: set[str] = set()              # which blinds have been seen posted
     folded: set[int] = set()
+    checked: set[int] = set()             # seats already recorded checking, this street
 
     for idx, (t, frame) in enumerate(zip(tables, frames)):
         now = street_of(len(t.board))
@@ -110,6 +111,7 @@ def reconstruct(tables, frames, table: TableId | None) -> tuple[list[Action], li
             # carries over. Starting clean is what keeps a new street's first
             # bet from reading as a raise over the last street's total.
             street, committed, opened = now, {}, False
+            checked = set()
 
         for s in sorted(t.seats, key=lambda x: x.seat):
             was_live = live.get(s.seat)
@@ -176,12 +178,20 @@ def reconstruct(tables, frames, table: TableId | None) -> tuple[list[Action], li
 
         # A check moves no chips and does not dim the plate, so the transient
         # label is the only thing that can ever show one.
+        #
+        # Once per seat per street, which is all the rules allow: a seat that
+        # has checked cannot check again on that street, because the only way
+        # it acts again is someone betting behind it, and then it is facing a
+        # bet. The guard used to key on the frame as well, which only
+        # suppressed a duplicate WITHIN one frame -- so a pill still legible
+        # across N frames emitted N checks, and the count scaled with the
+        # sampling rate while the information did not. Measured on one 600s
+        # span: 22 raw preflop checks at 8 fps collapse to 5 distinct
+        # seat-streets (3, 5, 11, 22 raw at 1, 2, 4, 8 fps for the same 5).
         for s in sorted(t.seats, key=lambda x: x.seat):
-            if s.action != "check":
+            if s.action != "check" or s.seat in checked:
                 continue
-            if any(a.seat == s.seat and a.street == street and a.kind == "check"
-                   and a.frame == frame for a in actions):
-                continue
+            checked.add(s.seat)
             actions.append(Action(
                 street=street, seq=seq, seat=s.seat, kind="check",
                 frame=frame, confidence=CONF_PILL_ONLY,

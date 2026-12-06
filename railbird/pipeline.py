@@ -23,7 +23,7 @@ from .frame import FrameState, read_frame
 from .model import Hand
 from .registry import Player, apply, link, observe, resolve
 from .tracker import TableSession, track
-from .video import VideoInfo, iter_frames, probe
+from .video import INGEST_FPS, VideoInfo, iter_frames, probe
 
 Progress = Callable[["ParseProgress"], None]
 
@@ -85,7 +85,7 @@ def _read_one(job):
     return state
 
 
-def read_states(path: str | Path, *, fps: float = 1.0, start: float = 0.0,
+def read_states(path: str | Path, *, fps: float = INGEST_FPS, start: float = 0.0,
                 duration: float | None = None, info: VideoInfo | None = None,
                 on_progress: Progress | None = None,
                 workers: int | None = None) -> Iterator[FrameState]:
@@ -144,7 +144,8 @@ def read_states(path: str | Path, *, fps: float = 1.0, start: float = 0.0,
             yield _finish()
 
 
-def parse(path: str | Path, *, out: str | Path | None = None, fps: float = 1.0,
+def parse(path: str | Path, *, out: str | Path | None = None,
+          fps: float = INGEST_FPS,
           start: float = 0.0, duration: float | None = None,
           on_progress: Progress | None = None,
           workers: int | None = None,
@@ -155,6 +156,11 @@ def parse(path: str | Path, *, out: str | Path | None = None, fps: float = 1.0,
 
     `link_players=False` disables opponent identity resolution entirely; the
     parse is otherwise identical and every seat keeps player_id = None.
+
+    `fps` exists so the sampling rate stays measurable -- the choice of
+    INGEST_FPS is a measurement and has to be repeatable. Nothing in the
+    product sets it: the CLI and the web app offer no rate to choose, on
+    ingest or on re-ingest.
 
     `on_phase(name)` names the stage about to run. Reading frames is only the
     first of five, and it is the only one `on_progress` covers -- the evidence

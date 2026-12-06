@@ -32,7 +32,7 @@ from railbird.db import queries
 from railbird.db.load import connect
 from railbird.export import read_hands
 from railbird.render import render
-from railbird.video import VideoError
+from railbird.video import INGEST_FPS, VideoError
 
 from .jobs import Paths, abandon_orphans, register, start
 
@@ -238,17 +238,22 @@ def evidence_crop(name: str):
 # ---------------------------------------------------------------------
 
 @app.post("/api/upload")
-async def upload(file: UploadFile, fps: float = Form(1.0)):
-    """Ingest a recording. Opponent identity is ALWAYS resolved.
+async def upload(file: UploadFile):
+    """Ingest a recording. One sampling rate, and identity is always resolved.
 
-    This used to take a `link_players` form field behind a checkbox. The
-    checkbox is gone, and so is the field: it could not be turned off in any
-    way that lasted. Linking is corpus-wide, so the next ingest re-resolves
-    every artifact in out/ and would link the "unlinked" recording anyway --
-    the switch promised something the architecture does not offer.
+    This used to take a `fps` form field behind a dropdown and a `link_players`
+    field behind a checkbox. Both are gone, for different reasons.
 
-    The seam itself is still there and still matters; it is just not a UI
-    setting. `railbird parse --no-link` is the way to run a parse without it.
+    `link_players` could not be turned off in any way that lasted: linking is
+    corpus-wide, so the next ingest re-resolves every artifact in out/ and
+    would link the "unlinked" recording anyway. The seam is still there and
+    still matters; it is just not a UI setting, and `railbird parse --no-link`
+    is the way to run a parse without it.
+
+    `fps` is gone because the rate is a measurement, not a preference -- see
+    INGEST_FPS in video.py for the sweep behind it. Offering a dropdown made
+    every artifact's frame indices incomparable with every other's for no
+    gain, since a frame index counts SAMPLED frames.
     """
     name = safe_upload_name(file.filename)
     target = resolve_under(paths.uploads, name)
@@ -259,7 +264,7 @@ async def upload(file: UploadFile, fps: float = Form(1.0)):
     except VideoError as e:
         target.unlink(missing_ok=True)
         raise HTTPException(400, f"could not read that video: {e}") from e
-    start(paths, video_id, target, fps=max(0.1, min(fps, 8.0)))
+    start(paths, video_id, target)
     return {"video_id": video_id}
 
 
@@ -294,7 +299,7 @@ def api_settings():
 
 
 @app.post("/api/sessions/{video_id}/reingest")
-def api_reingest(video_id: str, fps: float | None = Form(None)):
+def api_reingest(video_id: str):
     """Parse a stored recording again, in place.
 
     This is the normal thing to do, not an error path: the CV keeps improving
@@ -310,7 +315,7 @@ def api_reingest(video_id: str, fps: float | None = Form(None)):
     conn = db()
     try:
         row = conn.execute(
-            "SELECT path, status, sample_fps FROM videos WHERE video_id = ?",
+            "SELECT path, status FROM videos WHERE video_id = ?",
             (video_id,)).fetchone()
     finally:
         conn.close()
@@ -327,12 +332,11 @@ def api_reingest(video_id: str, fps: float | None = Form(None)):
         raise HTTPException(
             409, "the recording for this session is no longer on disk, so it "
                  "cannot be parsed again")
-    # Repeat the rate it was parsed at unless asked otherwise: a frame index
-    # counts SAMPLED frames, so changing the rate silently would make the new
-    # records incomparable with the old ones for no stated reason.
-    rate = fps if fps is not None else (row["sample_fps"] or 1.0)
-    start(paths, video_id, source, fps=max(0.1, min(rate, 8.0)))
-    return {"video_id": video_id, "fps": rate}
+    # Always INGEST_FPS, which is also what every other parse used. A frame
+    # index counts SAMPLED frames, so one rate is what makes two parses of one
+    # recording comparable at all.
+    start(paths, video_id, source)
+    return {"video_id": video_id, "fps": INGEST_FPS}
 
 
 @app.post("/api/settings/reset")

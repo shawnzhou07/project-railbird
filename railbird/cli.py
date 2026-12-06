@@ -19,7 +19,7 @@ from .export import read_hands
 from .pipeline import PARSER_VERSION, ParseProgress, parse, relink
 from .registry import apply, observe, resolve
 from .render import render
-from .video import VideoError, probe
+from .video import INGEST_FPS, VideoError, probe
 
 
 def _progress(start: float):
@@ -62,7 +62,7 @@ def cmd_parse(args) -> int:
     # Videos get deleted; crops are the only way to audit a parse afterwards.
     evidence_dir = None if args.no_evidence else (
         (out.parent if out else Path("out")) / "evidence")
-    result = parse(args.video, out=out, fps=args.fps, start=args.start,
+    result = parse(args.video, out=out, start=args.start,
                    duration=args.duration, on_progress=_progress(started),
                    workers=args.workers, link_players=not args.no_link,
                    evidence_dir=evidence_dir)
@@ -72,7 +72,7 @@ def cmd_parse(args) -> int:
     total = len(result.hands)
     print("video     %s  (%dx%d, %.1fs)" % (result.video.video_id,
           result.video.width, result.video.height, result.video.duration))
-    print("frames    %d read at %g fps" % (result.frames_read, args.fps))
+    print("frames    %d read at %g fps" % (result.frames_read, INGEST_FPS))
     print("tables    %d session(s)" % len(result.sessions))
     for s in result.sessions:
         print("            %s %s  frames %d-%d  %d hands"
@@ -84,10 +84,9 @@ def cmd_parse(args) -> int:
     if total:
         print("          %.0f%% complete, %.0f%% flagged"
               % (100 * ok / total, 100 * (total - ok) / total))
-    # Actions are not reconstructable at these rates; say so rather than let a
-    # silent empty list read as "nobody did anything".
+    # An empty action list must not read as "nobody did anything".
     if not any(h.actions for h in result.hands):
-        print("actions   none -- 1 fps cannot resolve the turn order (see video.py)")
+        print("actions   none witnessed (see video.py on what the rate can see)")
     if result.players:
         multi = [p for p in result.players if len(p.table_sessions) > 1]
         print("players   %d distinct, %d seen at more than one table"
@@ -205,8 +204,6 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("video")
     p.add_argument("--out", help="JSONL artifact to write")
     p.add_argument("--db", help="also rebuild this SQLite database from the JSONL")
-    p.add_argument("--fps", type=float, default=1.0,
-                   help="sampling rate (default 1; see video.py on why actions need more)")
     p.add_argument("--start", type=float, default=0.0, help="seconds into the video")
     p.add_argument("--duration", type=float, default=None, help="seconds to read")
     p.add_argument("--workers", type=int, default=None,

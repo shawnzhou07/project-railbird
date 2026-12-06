@@ -21,6 +21,7 @@ from railbird.db.load import connect, load_jsonl, load_players  # noqa: E402
 from railbird.export import write_hands  # noqa: E402
 from railbird.model import Evidence, Hand, Seat, TableId  # noqa: E402
 from railbird.registry import link  # noqa: E402
+from railbird.video import INGEST_FPS  # noqa: E402
 from server import app as appmod  # noqa: E402
 
 TABLE = TableId("NLHA", "Purple", "17", 0.25, 0.50, 0.10, bracket_n=9)
@@ -340,14 +341,15 @@ def test_jobs_left_running_by_a_dead_process_are_cleared_at_startup():
     print("orphan sweep             ok (no bar that never moves)")
 
 
-def test_reingest_reparses_in_place_and_repeats_the_rate():
+def test_reingest_reparses_in_place_at_the_one_rate():
     """Re-parsing is the normal path, not a recovery step: the CV keeps
     improving and the artifact is regenerated from scratch each time.
 
     It must overwrite the SAME session -- video_id is content-addressed, so a
     recording that is parsed five times is one session, not five -- and it
-    must repeat the sampling rate unless told otherwise, because a frame index
-    counts sampled frames and two rates are not comparable.
+    must offer no rate to choose. A frame index counts SAMPLED frames, so one
+    rate everywhere is what makes two parses of one recording comparable; a
+    request naming a rate is ignored rather than honoured.
     """
     _seed()
     seen = {}
@@ -365,12 +367,13 @@ def test_reingest_reparses_in_place_and_repeats_the_rate():
 
         body = client.post(f"/api/sessions/{VIDEO}/reingest").json()
         assert body["video_id"] == VIDEO, "re-ingest must not mint a new session"
-        assert seen["fps"] == 2.0, f"did not repeat the stored rate: {seen}"
+        assert "fps" not in seen, f"re-ingest must not pass a rate: {seen}"
+        assert body["fps"] == INGEST_FPS, body
         assert seen["path"] == str(movie)
 
         seen.clear()
         client.post(f"/api/sessions/{VIDEO}/reingest", data={"fps": "4"})
-        assert seen["fps"] == 4.0, "an explicit rate must win"
+        assert "fps" not in seen, "a rate in the request must be ignored"
 
         # Re-parsing reads the pixels again, so it needs the recording. The
         # artifact alone cannot stand in for it.

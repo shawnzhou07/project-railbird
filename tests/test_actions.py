@@ -120,6 +120,28 @@ def test_check_comes_only_from_the_transient_pill():
     assert [(a.seat, a.kind, a.confidence) for a in acts] == [(1, "check", 0.5)]
 
 
+def test_a_check_pill_legible_for_many_frames_is_one_check():
+    """The rules allow a seat one check per street, so a persistent pill is
+    one action however many frames it survives.
+
+    This was the bug that made the action count scale with the sampling rate
+    while the information did not: the guard keyed on the frame, so it only
+    suppressed a duplicate within a single frame.
+    """
+    acts, _ = _run([[_seat(1, action="check")] for _ in range(6)])
+    assert [(a.seat, a.kind) for a in acts] == [(1, "check")]
+
+
+def test_a_check_on_each_street_is_two_checks():
+    """Per street, not per hand -- the same seat checking the flop and then
+    the turn did both."""
+    acts, _ = _run(
+        [[_seat(1, action="check")] for _ in range(4)],
+        {0: FLOP, 1: FLOP, 2: FLOP + ["2d"], 3: FLOP + ["2d"]})
+    assert [(a.street, a.seat, a.kind) for a in acts] == [
+        ("flop", 1, "check"), ("turn", 1, "check")]
+
+
 def test_chips_collected_between_streets_do_not_read_as_a_raise():
     """Bets are swept into the middle at a street change. If the previous
     street's total carried over, the flop's first bet would read as a raise

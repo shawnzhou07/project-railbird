@@ -5,7 +5,6 @@ import { useAsync } from '../lib/useAsync.js'
 import { Bar, Pill, SessionName } from '../components.jsx'
 
 export default function Ingest() {
-  const [fps, setFps] = useState('1')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
   const fileRef = useRef(null)
@@ -27,7 +26,7 @@ export default function Ingest() {
     if (!file) return
     setBusy(true); setError(null)
     try {
-      const { video_id } = await api.upload(file, { fps: Number(fps) })
+      const { video_id } = await api.upload(file)
       navigate(`/session/${video_id}`)
     } catch (err) {
       setError(err); setBusy(false)
@@ -45,25 +44,22 @@ export default function Ingest() {
         <form className="upload" onSubmit={submit}>
           <input type="file" ref={fileRef} required
             accept=".mov,.mp4,.m4v,.mkv,.avi" />
-          <label>sampling
-            <select value={fps} onChange={(e) => setFps(e.target.value)}>
-              <option value="1">1 fps — hands (v1)</option>
-              <option value="2">2 fps</option>
-              <option value="4">4 fps — slower, finer</option>
-            </select>
-          </label>
           <button className="btn" type="submit" disabled={busy}>
             {busy ? 'Uploading…' : 'Ingest'}</button>
         </form>
         {error && <p className="err">{String(error.message || error)}</p>}
-        <p className="note">At 1 fps the turn order cannot be recovered —
-        13–27% of turns last under a second — so hands carry seats, stacks,
-        board, pot and button, and the action list stays empty rather than
-        being guessed.</p>
-        <p className="note">Higher rates do not recover flagged hands: over the
-        same 300s, flagged counts were 8, 8 and 9 at 1, 2 and 4 fps. They cost
-        proportionally more time (0.57× realtime at 1 fps, 2.1× at 4) and
-        currently split some hands in two.</p>
+        <p className="note">Sampling is fixed at 2 fps and there is nothing to
+        choose. It costs about 12 minutes per hour of footage, and it was
+        measured against 1, 4, 8 and 16 fps over the same span of three
+        recordings: 2 fps sees 73% of every action the five rates found between
+        them, against 62% at 1 fps and 76% at 4, and it is the rate at which
+        hands spanning one or two frames stop appearing.</p>
+        <p className="note">No rate sees everything — the best of the five saw
+        86% of their combined total, and 16 fps missed a tenth of what 8 fps
+        caught. Preflop is worse and does not improve with the rate at all:
+        roughly half the players dealt into a hand are never witnessed acting,
+        and about nine in ten blind posts are never read, equally at 1 fps and
+        at 8. Treat the action list as a lower bound.</p>
         <p className="note">Opponents are always linked across tables and
         across recordings, so the same player is one identity wherever they
         turn up.</p>
