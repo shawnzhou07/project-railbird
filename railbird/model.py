@@ -157,6 +157,9 @@ class Action:
     #   ambiguous  shared the frame with a bet or raise, so a lap boundary may
     #              fall inside it and this seat might have been responding
     #              rather than acting first
+    #   deduced    never observed at all. The street closed with this seat
+    #              still holding cards, so the rules say it checked or called;
+    #              the walk only says where in the round it goes
     #   None       no trustworthy button, so no cycle and no order at all
     #
     # A stat that turns on who the aggressor was -- CBet, donk, float, 3bet --

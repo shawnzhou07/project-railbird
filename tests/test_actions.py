@@ -26,18 +26,20 @@ def _seat(i, *, committed=None, lit=True, action=None, stack=None):
                      action=action, committed=committed, has_cards=lit)
 
 
-def _table(seats, board=()):
+def _table(seats, board=(), pot=None):
     return TableState(slot=0, bbox=(0, 0, 100, 100), clipped=(), title_text="",
                       table=T, max_seats=9, layout="", seats=list(seats),
-                      board=list(board))
+                      board=list(board), pot=pot)
 
 
 def _run(rows, board_per_row=None, *, button_seat=None, dealt_in=None,
-         stacks=None, pot=None):
-    tables = [_table(r, (board_per_row or {}).get(i, ())) for i, r in enumerate(rows)]
+         stacks=None, pot=None, pot_per_row=None, closed=False):
+    tables = [_table(r, (board_per_row or {}).get(i, ()),
+                     (pot_per_row or {}).get(i))
+              for i, r in enumerate(rows)]
     return reconstruct(tables, list(range(1, len(rows) + 1)), T,
                        button_seat=button_seat, dealt_in=dealt_in,
-                       stacks=stacks, pot=pot)
+                       stacks=stacks, pot=pot, closed=closed)
 
 
 def test_a_falling_stack_witnesses_a_commitment_the_chips_missed():
@@ -652,3 +654,99 @@ def test_a_record_that_ran_out_of_frames_closes_no_street():
     ended, _ = reconstruct(tables, [1, 2, 3], T, button_seat=7,
                            dealt_in=ring, closed=True)
     assert len([a for a in ended if a.kind == "check"]) == 4
+
+
+def test_a_seat_still_in_when_a_street_closes_called_what_it_owed():
+    """Calls by elimination, one step past the checks and a weaker claim.
+
+    When a street closes everyone still in has matched the same amount, so a
+    seat holding cards that is in for less than that called the difference --
+    and the rules even give the size. This is where most of the missing
+    preflop action is: a limp's chip label is legible on 13.3% of seat-frames
+    and the 1 BB stack drop that would betray it is inside the read noise.
+    """
+    from railbird.actions import (CONF_ELIM_CALL_CONFIRMED, ORDER_DEDUCED)
+
+    # Three dealt, button on 1, so seat 3 is the small blind and 5 the big.
+    # Seat 3 raises to 3 BB; seat 5 is never seen doing anything but is still
+    # lit when the flop lands. The pot caption accounts for exactly the 2 BB
+    # seat 5 owed: 3 antes (0.6) + 3 + 3 = 6.6 BB.
+    acts, gaps = _run(
+        [[_seat(1, lit=False), _seat(3, committed=3.0), _seat(5)]] * 2
+        + [[_seat(1, lit=False), _seat(3, committed=3.0), _seat(5)]] * 2,
+        board_per_row={2: FLOP, 3: FLOP},
+        pot_per_row={0: 4.6, 1: 6.6, 2: 6.6, 3: 6.6},
+        button_seat=1, dealt_in=[1, 3, 5])
+    call = [a for a in acts if a.seat == 5 and a.kind == "call"]
+    assert len(call) == 1, [(a.seat, a.kind, a.amount) for a in acts]
+    assert call[0].amount == 3.0, call[0].amount
+    assert call[0].street == "preflop", call[0].street
+    # Never "witnessed", even alone in its flush: nothing was seen.
+    assert call[0].order == ORDER_DEDUCED, call[0].order
+    assert call[0].confidence == CONF_ELIM_CALL_CONFIRMED, call[0].confidence
+    print("call by elimination      ok (pot confirmed the amount)")
+
+
+def test_the_pot_refuses_a_call_the_money_cannot_cover():
+    """The gate that keeps the rules from inventing money.
+
+    `to_match` is only as good as the amount it was read from, and one misread
+    raise poisons it for every seat behind. GG's Total Pot caption is the one
+    witness a misread bet cannot influence -- measured to account for the dead
+    money exactly on 15 of 32 hands and to fall below it on one -- so it is
+    asked before anything is deduced. Here it holds nothing spare, so the call
+    the rules require is refused and said out loud instead.
+    """
+    acts, gaps = _run(
+        [[_seat(1, lit=False), _seat(3, committed=3.0), _seat(5)]] * 2
+        + [[_seat(1, lit=False), _seat(3, committed=3.0), _seat(5)]] * 2,
+        board_per_row={2: FLOP, 3: FLOP},
+        pot_per_row={0: 4.6, 1: 4.6, 2: 4.6, 3: 4.6},
+        button_seat=1, dealt_in=[1, 3, 5])
+    assert not [a for a in acts if a.seat == 5 and a.kind == "call"], \
+        [(a.seat, a.kind, a.amount) for a in acts]
+    assert any("the pot cannot cover" in g.reason for g in gaps), \
+        [g.reason for g in gaps]
+    print("pot veto                 ok (no money, no deduction)")
+
+
+def test_the_pot_bounds_what_every_seat_is_in_for_added_up():
+    """The per-action ceiling asks whether ONE seat can be in for this much.
+    The caption counts them all, so the sum is the binding constraint, and
+    nothing was applying it: 9 of 33 hands on one video recorded more money
+    than their pot ever showed -- the worst by 43.9 BB in a 232.5 BB pot --
+    while no single action broke the per-action ceiling.
+    """
+    # 8 BB and 9 BB in a pot that never read above 12. Neither breaks the
+    # per-action ceiling -- each is comfortably under 12 -- which is the
+    # point: only the total gives them away, at 17.6 BB with the antes.
+    acts, gaps = _run(
+        [[_seat(3, committed=8.0), _seat(5, committed=9.0)]] * 2,
+        pot_per_row={0: 12.0, 1: 12.0}, pot=12.0,
+        dealt_in=[1, 3, 5])
+    assert not [a for a in acts if a.seat == 5], \
+        [(a.seat, a.kind, a.amount) for a in acts]
+    assert any("on the felt in a pot" in g.reason for g in gaps), \
+        [g.reason for g in gaps]
+    print("summed pot ceiling       ok (40 BB refused in a 12 BB pot)")
+
+
+def test_the_largest_amount_is_blamed_for_the_money_not_the_newest():
+    """An OCR error inflates by digits, so the wrong number is the big one.
+
+    A 1 BB limp is the smallest bet the game allows and cannot be an
+    inflation of anything, so refusing it because a 9 BB raise before it was
+    misread keeps the fake action and throws away the real one. Measured on
+    one video, blaming whichever action arrived last cost four real
+    commitments, among them a 1 BB call rejected behind a misread raise.
+    """
+    acts, gaps = _run(
+        [[_seat(3, committed=9.0), _seat(5)]] * 2
+        + [[_seat(3, committed=9.0), _seat(5, committed=1.0)]] * 2,
+        pot_per_row={i: 9.5 for i in range(4)}, pot=9.5,
+        dealt_in=[1, 3, 5])
+    mine = [a for a in acts if a.seat == 5]
+    assert len(mine) == 1 and mine[0].amount == 1.0, \
+        [(a.seat, a.kind, a.amount) for a in acts]
+    assert any("is misread" in g.reason for g in gaps), [g.reason for g in gaps]
+    print("blame the larger amount  ok (the limp survives)")

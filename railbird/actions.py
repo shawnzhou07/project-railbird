@@ -76,6 +76,16 @@ CONF_PILL_ONLY = 0.5           # only the transient label, no persistent change
 # and owing nothing. Rated ABOVE the pill it replaces: the pill is a transient
 # label caught in 22 frames of 60, while this is a rule over persistent state.
 CONF_ELIMINATION = 0.75
+# A call nobody saw, deduced the same way but resting on one more thing: that
+# `to_match` is the right amount. Rated below the check for exactly that, and
+# below the stack witness too, since no pixel showed this money move.
+CONF_ELIM_CALL = 0.55
+CONF_ELIM_CALL_CONFIRMED = 0.65  # ...and the pot held precisely that much
+# How close the pot has to come to the money the rules require before the call
+# is called confirmed. One ante is 0.2 BB at these stakes and is the smallest
+# real unit of mis-accounting -- a seat sitting out, an ante not read -- so
+# anything under it is rounding.
+POT_SLACK = 0.3
 # A blind nobody was seen to post. The rules guarantee it happened; what can
 # be wrong is WHO, so this is the reliability of the button read (95-98%) and
 # of the dealt-in ring under it, not of any pixel at the seat itself.
@@ -160,6 +170,11 @@ def blind_seats(button: int | None,
 ORDER_WITNESSED = "witnessed"   # alone in its sampled frame; nothing to confuse
 ORDER_INFERRED = "inferred"     # ordered by the clockwise walk, unambiguously
 ORDER_AMBIGUOUS = "ambiguous"   # a raise shared the frame; the lap is in doubt
+# The action itself was never seen. The rules say it happened -- the street
+# closed with this seat still in -- and the walk says where it goes. A
+# different claim from the three above, which all describe an action that WAS
+# observed, so it gets its own word rather than borrowing "inferred".
+ORDER_DEDUCED = "deduced"
 ORDER_UNKNOWN = None            # no button, so no cycle, so no order at all
 
 
@@ -283,6 +298,18 @@ def _stack_drop(seat, raw_seen: dict[int, float], confirmed: dict[int, float],
 REOPENS = ("bet", "raise", "allin")
 
 
+def _deduced_order(walk: "_Walk") -> str | None:
+    """How sure the place in the betting is for an action nobody witnessed.
+
+    Never WITNESSED, whatever else is in the frame. An eliminated action was
+    not seen at all -- the rules say it happened and the walk says where it
+    goes -- so it is DEDUCED when there is a cycle to walk and unknown when
+    there is not. _flush would otherwise call a lone deduced action witnessed,
+    which is the one thing it certainly is not.
+    """
+    return ORDER_DEDUCED if walk.cycle is not None else ORDER_UNKNOWN
+
+
 def _eliminate_checks(street: Street, live: dict[int, bool],
                       committed: dict[int, float], folded: set[int],
                       acted: set[int], checked: set[int],
@@ -331,8 +358,83 @@ def _eliminate_checks(street: Street, live: dict[int, bool],
         checked.add(seat)
         out.append(Action(street=street, seq=0, seat=seat, kind="check",
                           frame=frame, confidence=CONF_ELIMINATION,
-                          order=ORDER_INFERRED))
+                          order=_deduced_order(walk)))
     return out
+
+
+def _eliminate_calls(street: Street, live: dict[int, bool],
+                     committed: dict[int, float], folded: set[int],
+                     checked: set[int], walk: "_Walk", frame: int,
+                     room: float | None) -> tuple[list[Action], str | None]:
+    """The calls nobody saw, deduced from the street closing -- if the pot agrees.
+
+    One step past _eliminate_checks and a weaker claim. When a street closes
+    every player still in it has matched the same amount, so a seat still
+    holding cards that is in for LESS than that amount called the difference.
+    The rules even supply the size: it is `to_match`, whatever the chip label
+    did. This is where most of the missing action is -- a limp's chip label is
+    legible on 13.3% of seat-frames and the stack drop that would betray it is
+    one big blind, inside the noise of a stack read.
+
+    It rests on one more thing than the check does, and that is why it is
+    gated. The check needs only the liveness read; this needs `to_match` to be
+    the right number, and a single misread raise poisons it for every seat
+    behind. So the pot is asked. GG's Total Pot caption counts every live bet
+    and was measured to account for the dead money exactly -- 15 of 32 hands
+    land on sb + bb + dealt * ante to the cent, and only one lands BELOW it --
+    so the money the pot holds that no recorded action explains is an
+    independent witness, and the one a misread bet cannot influence.
+
+      room  <  need - POT_SLACK   the pot cannot cover these calls, so one of
+                                  the recorded amounts is wrong. Nothing is
+                                  emitted and the caller says so.
+      room ~= need                the pot confirms them.
+      room  >  need               they fit, but money is left over, so there
+                                  is unrecorded aggression too and `to_match`
+                                  is understated. Emitted at the lower
+                                  confidence, and the leftover is reported.
+
+    Measured on one video, at hand level: of 12 hands whose pot holds money no
+    action explains, the amount the rules require lands within 20% of it on 6
+    and exactly on 2. So this recovers the action on about half of them and is
+    refused on the rest, which is the point of asking the pot at all.
+
+    `room is None` -- no pot read -- emits nothing. A rule with no witness is
+    a guess.
+    """
+    if not live:
+        return [], None
+    to_match = max(committed.values(), default=0.0)
+    if to_match <= EPS:
+        return [], None
+    owed = [s for s in live
+            if live.get(s) and s not in folded and s not in checked
+            and committed.get(s, 0.0) + EPS < to_match]
+    if not owed:
+        return [], None
+    need = sum(to_match - committed.get(s, 0.0) for s in owed)
+    if room is None:
+        return [], (f"{len(owed)} seat(s) still in at the close of {street} "
+                    f"owe {need:g} BB between them, and no pot reading can "
+                    f"say whether they paid it")
+    if room + POT_SLACK < need:
+        return [], (f"{len(owed)} seat(s) still in at the close of {street} "
+                    f"owe {need:g} BB between them, which the pot cannot "
+                    f"cover -- it holds {room:g} BB unaccounted for, so a "
+                    f"recorded amount is wrong; calls not recorded")
+    confidence = (CONF_ELIM_CALL_CONFIRMED if abs(room - need) <= POT_SLACK
+                  else CONF_ELIM_CALL)
+    out = []
+    for seat in sorted(owed, key=walk.rank):
+        committed[seat] = to_match
+        out.append(Action(street=street, seq=0, seat=seat, kind="call",
+                          amount=to_match, frame=frame, confidence=confidence,
+                          order=_deduced_order(walk)))
+    left = room - need
+    note = (f"pot holds {left:g} BB more than the close of {street} accounts "
+            f"for, so there was aggression nobody saw and these calls are "
+            f"quoted too small" if left > POT_SLACK else None)
+    return out, note
 
 
 def _flush(actions: list[Action], pending: list[tuple[int, Action]],
@@ -365,7 +467,11 @@ def _flush(actions: list[Action], pending: list[tuple[int, Action]],
         how = ORDER_INFERRED
     for _, act in pending:
         act.seq = seq
-        act.order = how
+        # An action that arrived already knowing how it was ordered keeps it:
+        # a deduced one was never witnessed, so the group's verdict does not
+        # apply to it. See _deduced_order.
+        if act.order is None:
+            act.order = how
         actions.append(act)
         seq += 1
     walk.advance_past(pending[-1][1].seat)
@@ -406,6 +512,11 @@ def reconstruct(tables, frames, table: TableId | None, *,
     folded: set[int] = set()
     checked: set[int] = set()             # seats already recorded checking, this street
     acted: set[int] = set()               # seats seen acting at all, this street
+    # Pot accounting, for _eliminate_calls. The antes are dead money that no
+    # action will ever account for, and the blinds are not -- they are posts,
+    # and they are in `committed`.
+    pot_seen: float | None = None         # last readable Total Pot caption
+    prior = 0.0                           # committed on streets already closed
 
     # The blinds, from the button rather than from the felt. Only when this
     # record actually contains the preflop: a fragment that starts on the flop
@@ -449,6 +560,24 @@ def reconstruct(tables, frames, table: TableId | None, *,
                 # rather than counted a second time as a call.
                 absorb[seat] = amount
 
+    dead = 0.0
+    if table is not None and table.bb and table.ante:
+        dead = len(ring) * (table.ante / table.bb)
+
+    def close(at_frame: int) -> None:
+        """Everything the rules can deduce from a street having closed."""
+        nonlocal seq
+        found = _eliminate_checks(street, live, committed, folded, acted,
+                                 checked, walk, at_frame, bool(derived))
+        room = (None if pot_seen is None
+                else pot_seen - (dead + prior + sum(committed.values())))
+        calls, note = _eliminate_calls(street, live, committed, folded,
+                                       checked, walk, at_frame, room)
+        if note:
+            gaps.append(Gap(at_frame, at_frame, note))
+        seq = _flush(actions, [(walk.rank(a.seat), a) for a in found + calls],
+                     seq, walk)
+
     for idx, (t, frame) in enumerate(zip(tables, frames)):
         now = street_of(len(t.board))
         if now != street:
@@ -457,17 +586,18 @@ def reconstruct(tables, frames, table: TableId | None, *,
             # bet from reading as a raise over the last street's total.
             # The street has closed. Everyone still in it owed the same
             # amount, so whoever was never seen to act and owes nothing
-            # checked -- see _eliminate_checks.
-            seq = _flush(actions, [
-                (walk.rank(a.seat), a) for a in _eliminate_checks(
-                    street, live, committed, folded, acted, checked, walk,
-                    frames[idx - 1] if idx else frame, bool(derived))
-            ], seq, walk)
+            # checked, and whoever owes something called it -- see
+            # _eliminate_checks and _eliminate_calls.
+            close(frames[idx - 1] if idx else frame)
+            prior += sum(committed.values())
             street, committed, opened = now, {}, False
             checked = set()
             acted = set()
             behind = {}
             walk.restart(action_cycle(ring, button_seat, street))
+
+        if t.pot is not None:
+            pot_seen = t.pot
 
         # Everything this frame shows, collected before any of it is emitted,
         # so the whole frame can be put in betting order at once.
@@ -614,6 +744,60 @@ def reconstruct(tables, frames, table: TableId | None, *,
                                 f"when the pot never read above {pot:g} BB; "
                                 f"{kind} not recorded"))
                 continue
+            # The same witness, read tighter. The ceiling above asks whether
+            # ONE seat can be in for this much; the pot bounds what every
+            # seat is in for ADDED UP, because the caption counts them all.
+            # That is the binding constraint and nothing was applying it:
+            # measured on one video, 9 of 33 hands record more money than
+            # their pot ever showed while no single action breaks the
+            # per-action ceiling, the worst by 43.9 BB in a 232.5 BB pot.
+            #
+            # It is what blocks the calls the rules require from being
+            # recorded -- _eliminate_calls asks the pot for room and finds
+            # none, 17 street closes on that video, four of them with the
+            # recorded money already OVER the pot. So an inflated amount does
+            # not merely sit there being wrong; it suppresses the real action
+            # behind it.
+            #
+            # The hand's maximum pot is used rather than the caption standing
+            # at this frame, because GG animates chips into the middle and the
+            # caption can lag the chip label it is being checked against.
+            # Dead money counts: the antes are in the pot and no action will
+            # ever account for them.
+            if pot is not None:
+                running = (dead + prior + sum(committed.values())
+                           - committed.get(s.seat, 0.0) + total)
+                if running > pot + POT_SLACK:
+                    # Something recorded on this street is wrong, and the
+                    # arriving action is not automatically it. An OCR error in
+                    # a stack or a chip label inflates by DIGITS, so the wrong
+                    # number is the big one -- while a 1 BB limp is the
+                    # smallest bet the game allows and cannot be an inflation
+                    # of anything. Blaming whichever action happened to arrive
+                    # last threw away four real ones on one video, including a
+                    # 1 BB call rejected because a 9 BB raise before it was
+                    # misread: the fake action survived and the real one did
+                    # not.
+                    #
+                    # So only the largest commitment on the street is refused.
+                    # A smaller one is recorded and the street is reported as
+                    # not adding up, which is what stops _eliminate_calls
+                    # deducing anything from a `to_match` that cannot be
+                    # trusted.
+                    biggest = max([v for k, v in committed.items()
+                                   if k != s.seat], default=0.0)
+                    if total >= biggest:
+                        gaps.append(Gap(frame, frame,
+                                        f"seat {s.seat} in for {total:g} BB "
+                                        f"puts {running:.1f} BB on the felt "
+                                        f"in a pot that never read above "
+                                        f"{pot:g} BB; {kind} not recorded"))
+                        continue
+                    gaps.append(Gap(frame, frame,
+                                    f"{street} holds {running:.1f} BB against "
+                                    f"a pot that never read above {pot:g} BB, "
+                                    f"so a larger amount than seat {s.seat}'s "
+                                    f"{total:g} BB is misread"))
             pending.append((walk.rank(s.seat), Action(
                 street=street, seq=0, seat=s.seat, kind=kind,
                 # The amount a seat is in FOR on this street, not the increment:
@@ -657,11 +841,7 @@ def reconstruct(tables, frames, table: TableId | None, *,
     # and eliminating checks there would invent them for a street still in
     # progress.
     if closed:
-        _flush(actions, [
-            (walk.rank(a.seat), a) for a in _eliminate_checks(
-                street, live, committed, folded, acted, checked, walk,
-                frames[-1], bool(derived))
-        ], seq, walk)
+        close(frames[-1])
 
     if len(frames) > 1:
         gaps.append(Gap(frames[0], frames[-1],

@@ -107,9 +107,11 @@ CREATE TABLE IF NOT EXISTS actions (
     t_ms            INTEGER,
     t_uncertainty_ms INTEGER,   -- never read t_ms without this
     confidence      REAL,
-    -- witnessed | inferred | ambiguous | NULL. `seq` always holds an order;
-    -- this says whether to believe it. See model.Action.order. Any stat that
-    -- turns on who the aggressor was must filter on this.
+    -- witnessed | inferred | ambiguous | deduced | NULL. `seq` always holds
+    -- an order; this says whether to believe it, and `deduced` says the
+    -- action itself was never observed -- the rules required it. See
+    -- model.Action.order. Any stat that turns on who the aggressor was must
+    -- filter on this.
     "order"         TEXT,
     PRIMARY KEY (hand_id, street, seq)
 );

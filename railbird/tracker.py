@@ -879,8 +879,13 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
         stacks={st.seat: st.stack for st in seats if st.stack is not None},
         pot=pot,
         # Only a record that saw the hand end can have its last street's
-        # checks deduced; see actions._eliminate_checks.
-        closed=not truncated_end)
+        # checks deduced; see actions._eliminate_checks. Running out of frames
+        # is the obvious way to miss the ending and not the common one: a
+        # record can hold frames on both sides of itself and still never show
+        # the hand finishing, which is `unconcluded` above. 24 of 35 hands on
+        # one video, against 6 truncated, and eliminating anything on their
+        # last street deduces from a street still in progress.
+        closed=not truncated_end and not unconcluded)
     hand.actions = acts
     for gap in gaps:
         hand.occlusions.append(Occlusion(
