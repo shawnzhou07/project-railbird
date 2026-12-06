@@ -334,9 +334,10 @@ def _load_hand(conn, hand: Hand, seen_videos: set[str], seen_sessions: set[str])
         conn.execute(
             """INSERT OR REPLACE INTO actions
                (hand_id, street, seq, seat, kind, amount, frame, t_ms,
-                t_uncertainty_ms, confidence) VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                t_uncertainty_ms, confidence, "order")
+               VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
             (hand.hand_id, a.street, a.seq, a.seat, a.kind, a.amount, a.frame,
-             a.t_ms, a.t_uncertainty_ms, a.confidence),
+             a.t_ms, a.t_uncertainty_ms, a.confidence, a.order),
         )
 
     for o in hand.occlusions:

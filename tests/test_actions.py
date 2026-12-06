@@ -392,3 +392,177 @@ def test_a_bet_the_pot_can_account_for_is_still_recorded():
             [_seat(1, committed=4.0, stack=200.0)],
         ], stacks={1: 200.0}, pot=pot)
         assert [(a.kind, a.amount) for a in acts] == [("bet", 4.0)], (pot, acts)
+
+
+# --- betting order -----------------------------------------------------------
+#
+# `seq` used to be assigned by seat NUMBER, which is clockwise from the hero's
+# chair and has nothing to do with whose turn it was. Measured on the corpus,
+# 1,555 of 5,990 non-blind actions share a sampled frame with another, so for
+# a quarter of them the recorded order was arbitrary -- and worse, folds were
+# emitted in one pass and commitments in another, so every fold in a frame
+# landed before every bet in it whoever actually acted first.
+
+def test_the_cycle_is_the_rules_not_a_reading():
+    """Preflop the blinds act last; afterwards they act first."""
+    from railbird.actions import action_cycle
+
+    ring = [0, 2, 3, 5, 7]          # five dealt, four chairs empty
+    # Button on 2: SB is 3, BB is 5, so preflop opens on 7.
+    assert action_cycle(ring, 2, "preflop") == [7, 0, 2, 3, 5]
+    # Postflop the small blind is first to act.
+    assert action_cycle(ring, 2, "flop") == [3, 5, 7, 0, 2]
+
+    # No cycle without a button that is actually in the dealt ring, and none
+    # heads-up, where the button IS the small blind.
+    assert action_cycle(ring, None, "flop") is None
+    assert action_cycle(ring, 4, "flop") is None, "a button off the ring is a misread"
+    assert action_cycle([1, 6], 1, "flop") is None
+
+
+def test_two_seats_in_one_frame_are_ordered_clockwise_from_the_button():
+    """The whole point. Seat number is not turn order.
+
+    Button on 7, so postflop the walk starts at seat 8 and runs 8, 0, 1, ...
+    Seats 1 and 8 both act inside one sampled frame. By seat number 1 comes
+    first; by the rules 8 does, and 8 is right.
+    """
+    ring = [1, 4, 7, 8]
+    rows = [
+        [_seat(1, stack=100.0), _seat(4, stack=100.0),
+         _seat(7, stack=100.0), _seat(8, stack=100.0)],
+        [_seat(1, stack=100.0), _seat(4, stack=100.0),
+         _seat(7, stack=100.0), _seat(8, stack=100.0)],
+        # One frame, two commitments: seat 8 bets 3, seat 1 calls it.
+        [_seat(1, stack=97.0), _seat(4, stack=100.0),
+         _seat(7, stack=100.0), _seat(8, stack=97.0)],
+        [_seat(1, stack=97.0), _seat(4, stack=100.0),
+         _seat(7, stack=100.0), _seat(8, stack=97.0)],
+    ]
+    acts, _ = _run(rows, {i: FLOP for i in range(4)},
+                   button_seat=7, dealt_in=ring)
+    flop = [a for a in acts if a.street == "flop"]
+    assert [a.seat for a in flop] == [8, 1], \
+        f"ordered by seat number, not by the betting: {[a.seat for a in flop]}"
+    # And the KINDS follow from the order: the first in is betting, the
+    # second is calling. Processing by seat number inverts both.
+    assert [a.kind for a in flop] == ["bet", "call"]
+
+
+def test_an_action_alone_in_its_frame_is_witnessed_not_inferred():
+    """Three states, and the strongest claim only where it is earned.
+
+    Three quarters of the corpus's actions are alone in their frame, so this
+    is the common case and it must not be tarred with the uncertainty of the
+    rest.
+    """
+    from railbird.actions import ORDER_WITNESSED
+
+    ring = [1, 4, 7, 8]
+    rows = [
+        [_seat(1, stack=100.0), _seat(4, stack=100.0),
+         _seat(7, stack=100.0), _seat(8, stack=100.0)],
+        [_seat(1, stack=100.0), _seat(4, stack=100.0),
+         _seat(7, stack=100.0), _seat(8, stack=100.0)],
+        [_seat(1, stack=100.0), _seat(4, stack=100.0),
+         _seat(7, stack=100.0), _seat(8, stack=97.0)],
+        [_seat(1, stack=100.0), _seat(4, stack=100.0),
+         _seat(7, stack=100.0), _seat(8, stack=97.0)],
+    ]
+    acts, _ = _run(rows, {i: FLOP for i in range(4)},
+                   button_seat=7, dealt_in=ring)
+    flop = [a for a in acts if a.street == "flop"]
+    assert len(flop) == 1
+    assert flop[0].order == ORDER_WITNESSED
+
+
+def test_a_raise_sharing_a_frame_makes_the_lap_ambiguous():
+    """A bet or raise starts a new lap, and the frame may straddle it.
+
+    The walk still puts them in an order -- it has to put them in some order
+    -- but a seat it ranks first might instead have been responding to the
+    aggression. That is a coin flip, and it is flagged rather than buried:
+    CBet and donk and 3bet all turn on who the aggressor was.
+    """
+    from railbird.actions import ORDER_AMBIGUOUS, ORDER_INFERRED
+
+    ring = [1, 4, 7, 8]
+    base = [_seat(1, stack=100.0), _seat(4, stack=100.0),
+            _seat(7, stack=100.0), _seat(8, stack=100.0)]
+    rows = [base, base,
+            [_seat(1, stack=97.0), _seat(4, stack=100.0),
+             _seat(7, stack=100.0), _seat(8, stack=97.0)]] * 1
+    rows.append(rows[-1])
+    acts, _ = _run(rows, {i: FLOP for i in range(4)},
+                   button_seat=7, dealt_in=ring)
+    flop = [a for a in acts if a.street == "flop"]
+    assert len(flop) == 2
+    assert all(a.order == ORDER_AMBIGUOUS for a in flop), \
+        [a.order for a in flop]
+
+    # Two folds in one frame re-open nothing, so the walk's order holds.
+    folds = [base, base,
+             [_seat(1, lit=False), _seat(4, stack=100.0),
+              _seat(7, stack=100.0), _seat(8, lit=False)]]
+    acts2, _ = _run(folds, {i: FLOP for i in range(3)},
+                    button_seat=7, dealt_in=ring)
+    flop2 = [a for a in acts2 if a.street == "flop"]
+    assert [a.seat for a in flop2] == [8, 1]
+    assert all(a.order == ORDER_INFERRED for a in flop2), [a.order for a in flop2]
+
+
+def test_no_button_means_no_claim_about_order_at_all():
+    """Without a trustworthy button there is no cycle, so `seq` is just a
+    stable tie-break and must not be presented as the betting order."""
+    ring = [1, 4, 7, 8]
+    base = [_seat(1, stack=100.0), _seat(4, stack=100.0),
+            _seat(7, stack=100.0), _seat(8, stack=100.0)]
+    moved = [_seat(1, stack=97.0), _seat(4, stack=100.0),
+             _seat(7, stack=100.0), _seat(8, stack=97.0)]
+    rows = [base, base, moved, moved]
+    acts, _ = _run(rows, {i: FLOP for i in range(4)},
+                   button_seat=None, dealt_in=ring)
+    flop = [a for a in acts if a.street == "flop"]
+    assert flop and all(a.order is None for a in flop), [a.order for a in flop]
+
+
+def test_a_fold_and_a_bet_in_one_frame_interleave_by_turn():
+    """Folds used to be emitted in their own pass, before every commitment in
+    the frame, whoever acted first. Button on 7, so the walk runs 8, 0, 1, 4:
+    seat 8 folding comes before seat 4 betting, and seat 1 folding sits
+    between them."""
+    ring = [1, 4, 7, 8]
+    base = [_seat(1, stack=100.0), _seat(4, stack=100.0),
+            _seat(7, stack=100.0), _seat(8, stack=100.0)]
+    # A chip label is believed at once, unlike a stack drop, which needs two
+    # agreeing reads -- so this puts the bet in the SAME frame as the folds,
+    # which is the case under test.
+    rows = [base, base,
+            [_seat(1, lit=False), _seat(4, committed=3.0, stack=97.0),
+             _seat(7, stack=100.0), _seat(8, lit=False)]]
+    acts, _ = _run(rows, {i: FLOP for i in range(3)},
+                   button_seat=7, dealt_in=ring)
+    flop = [(a.seat, a.kind) for a in acts if a.street == "flop"]
+    assert len({a.frame for a in acts if a.street == "flop"}) == 1, \
+        "the fixture no longer puts them in one frame"
+    assert flop == [(8, "fold"), (1, "fold"), (4, "bet")], flop
+
+
+def test_the_walk_carries_across_frames_and_restarts_each_street():
+    """Betting is one continuous lap of the cycle, not a fresh sort per frame.
+
+    A seat that has already acted is behind the walk, so when it acts again
+    it is reached LAST, not first -- that is what makes a re-raise order
+    correctly against a seat yet to speak.
+    """
+    from railbird.actions import _Walk, action_cycle
+
+    cycle = action_cycle([1, 4, 7, 8], 7, "flop")      # [8, 0?]..
+    walk = _Walk(cycle)
+    assert cycle == [8, 1, 4, 7]
+    assert walk.rank(8) == 0 and walk.rank(7) == 3
+    walk.advance_past(8)
+    # Now 8 is the furthest away, because it has had its turn.
+    assert walk.rank(1) == 0 and walk.rank(8) == 3
+    walk.restart(action_cycle([1, 4, 7, 8], 7, "turn"))
+    assert walk.rank(8) == 0, "a new street starts the walk over"

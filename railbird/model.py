@@ -134,6 +134,23 @@ class Action:
     # stored explicitly so that fact is visible rather than implied.
     t_uncertainty_ms: int | None = None
     confidence: float | None = None
+    # How this action's place in the betting was arrived at, from the closed
+    # set in actions.ORDER_*. `seq` always holds SOME order; this says whether
+    # to believe it.
+    #
+    #   witnessed  alone in its sampled frame, so nothing could be confused
+    #              with it
+    #   inferred   shared the frame with others and the clockwise walk from
+    #              the button put them in the one order the rules allow
+    #   ambiguous  shared the frame with a bet or raise, so a lap boundary may
+    #              fall inside it and this seat might have been responding
+    #              rather than acting first
+    #   None       no trustworthy button, so no cycle and no order at all
+    #
+    # A stat that turns on who the aggressor was -- CBet, donk, float, 3bet --
+    # must filter on this rather than reading `seq` and hoping. Collapsing the
+    # four to "ordered" would bury a coin flip inside a denominator.
+    order: str | None = None
 
 
 @dataclass

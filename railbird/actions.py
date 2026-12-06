@@ -151,6 +151,78 @@ def blind_seats(button: int | None,
     return ring[(i + 1) % len(ring)], ring[(i + 2) % len(ring)]
 
 
+# How an action's place in the betting was arrived at. Three values, because
+# two would force a guess to look like an observation (model.Action.order).
+ORDER_WITNESSED = "witnessed"   # alone in its sampled frame; nothing to confuse
+ORDER_INFERRED = "inferred"     # ordered by the clockwise walk, unambiguously
+ORDER_AMBIGUOUS = "ambiguous"   # a raise shared the frame; the lap is in doubt
+ORDER_UNKNOWN = None            # no button, so no cycle, so no order at all
+
+
+def action_cycle(ring: list[int], button: int | None,
+                 street: Street) -> list[int] | None:
+    """The order seats act in on one street, first to act first.
+
+    This is not inferred from pixels -- it is the rules. Action runs clockwise
+    and seat numbers already run clockwise from the hero's chair
+    (frame.assign_seat_indices), so the cycle is the dealt ring rotated to
+    start at whoever is first to act. Preflop the blinds act LAST, so that is
+    the seat after the big blind (button + 3); on every later street they act
+    first, so it is the seat after the button.
+
+    Returns None where the button cannot be trusted -- unknown, or read on a
+    seat that was never dealt in, which is a misread rather than a dead
+    button -- and for fewer than three players, since heads-up reverses the
+    blinds. Callers fall back to seat order and record no order at all, which
+    is the honest answer rather than a plausible-looking one.
+    """
+    if button is None or button not in ring or len(ring) < 3:
+        return None
+    i = ring.index(button)
+    step = 3 if street == "preflop" else 1
+    j = (i + step) % len(ring)
+    return ring[j:] + ring[:j]
+
+
+class _Walk:
+    """Where the betting has got to, around one street's cycle.
+
+    A street is ONE continuous clockwise walk, possibly several laps: a raise
+    re-opens the betting and everyone still in acts again. So ordering the
+    actions seen inside a single sampled frame is not a sort -- it is asking
+    which of them the walk reaches first from where it currently stands.
+
+    Worked through: the walk stands at seat 5 and a frame shows seats 3 and 7
+    both newly committed. Clockwise from 5 the walk reaches 5, 6, *7*, 8, 0,
+    1, 2, *3* -- so seat 7 acted first, with no coin flip. Rotating the cycle
+    is what does the work here, and it is also why this degrades gracefully
+    under a wrong button: a bad button rotates the cycle, but rotation does
+    not change the relative order of two seats inside one frame unless a lap
+    boundary falls between them.
+    """
+
+    def __init__(self, cycle: list[int] | None):
+        self.cycle = cycle
+        self.at = 0            # index into cycle of whoever acts next
+
+    def rank(self, seat: int) -> int:
+        """How many seats the walk passes before reaching this one."""
+        if self.cycle is None or seat not in self.cycle:
+            # Unknown cycle: fall back to seat order, which is at least
+            # stable. The actions emitted carry ORDER_UNKNOWN, so nothing
+            # downstream reads this as the betting order.
+            return seat
+        return (self.cycle.index(seat) - self.at) % len(self.cycle)
+
+    def advance_past(self, seat: int) -> None:
+        if self.cycle is None or seat not in self.cycle:
+            return
+        self.at = (self.cycle.index(seat) + 1) % len(self.cycle)
+
+    def restart(self, cycle: list[int] | None) -> None:
+        self.cycle, self.at = cycle, 0
+
+
 def _stack_drop(seat, raw_seen: dict[int, float], confirmed: dict[int, float],
                 absorb: dict[int, float]) -> float | None:
     """How much this seat's stack has fallen since it was last believed.
@@ -200,6 +272,50 @@ def _stack_drop(seat, raw_seen: dict[int, float], confirmed: dict[int, float],
     return drop if drop > STACK_DELTA_MIN else None
 
 
+# Kinds that re-open the betting: after one, everyone still in acts again, so
+# a new lap of the cycle begins. A frame holding one of these is the only
+# place the walk can be wrong, because a seat ranked before the aggressor
+# might have acted on either lap.
+REOPENS = ("bet", "raise", "allin")
+
+
+def _flush(actions: list[Action], pending: list[tuple[int, Action]],
+           seq: int, walk: "_Walk") -> int:
+    """Emit one frame's actions in betting order, and say how sure that is.
+
+    The sort is stable, so two actions by the same seat keep the order they
+    were detected in -- a stale check pill still follows the commitment it
+    was read alongside.
+
+    The order each action is stamped with is the honest part. Alone in its
+    frame, nothing could have been confused with it, so the order is
+    WITNESSED. Sharing a frame with others, the walk puts them in the one
+    clockwise order the rules allow, which is INFERRED. Sharing it with a
+    bet or a raise, a lap boundary may fall inside the frame and a seat the
+    walk puts first might instead have been responding to the aggression, so
+    it is AMBIGUOUS. Nothing downstream has to treat those three alike, and
+    anything that needs to know who the aggressor was should not.
+    """
+    if not pending:
+        return seq
+    pending.sort(key=lambda x: x[0])
+    if walk.cycle is None:
+        how = ORDER_UNKNOWN
+    elif len(pending) == 1:
+        how = ORDER_WITNESSED
+    elif any(a.kind in REOPENS for _, a in pending):
+        how = ORDER_AMBIGUOUS
+    else:
+        how = ORDER_INFERRED
+    for _, act in pending:
+        act.seq = seq
+        act.order = how
+        actions.append(act)
+        seq += 1
+    walk.advance_past(pending[-1][1].seat)
+    return seq
+
+
 def reconstruct(tables, frames, table: TableId | None, *,
                 button_seat: int | None = None,
                 dealt_in: list[int] | None = None,
@@ -233,6 +349,13 @@ def reconstruct(tables, frames, table: TableId | None, *,
     # record actually contains the preflop: a fragment that starts on the flop
     # did not witness the blinds, and attributing them to it would put two
     # hands' posts in one record.
+    # Betting order, from the button and the rules rather than from pixels.
+    # `ring` is every seat dealt into the hand; the walk is restarted on each
+    # street because the first to act moves (the blinds act last preflop and
+    # first afterwards).
+    ring = sorted(dealt_in or [])
+    walk = _Walk(action_cycle(ring, button_seat, street))
+
     derived: dict[int, Action] = {}       # blind seat -> its derived post
     queried: set[int] = set()             # blind seats the chips contradicted
     stack_raw: dict[int, float] = {}      # seat -> last stack read, unconfirmed
@@ -273,17 +396,21 @@ def reconstruct(tables, frames, table: TableId | None, *,
             street, committed, opened = now, {}, False
             checked = set()
             behind = {}
+            walk.restart(action_cycle(ring, button_seat, street))
 
-        for s in sorted(t.seats, key=lambda x: x.seat):
+        # Everything this frame shows, collected before any of it is emitted,
+        # so the whole frame can be put in betting order at once.
+        pending: list[tuple[int, Action]] = []
+
+        for s in sorted(t.seats, key=lambda x: walk.rank(x.seat)):
             was_live = live.get(s.seat)
             if s.has_cards is not None:
                 if was_live is True and s.has_cards is False:
-                    actions.append(Action(
-                        street=street, seq=seq, seat=s.seat, kind="fold",
+                    pending.append((walk.rank(s.seat), Action(
+                        street=street, seq=0, seat=s.seat, kind="fold",
                         frame=frame, confidence=(
                             CONF_CHIPS_AND_PILL if s.action == "fold" else CONF_DIM),
-                    ))
-                    seq += 1
+                    )))
                     folded.add(s.seat)
                 elif was_live is False and s.has_cards is True:
                     # Nobody comes back from a fold. Either the plate was
@@ -415,13 +542,12 @@ def reconstruct(tables, frames, table: TableId | None, *,
                                 f"when the pot never read above {pot:g} BB; "
                                 f"{kind} not recorded"))
                 continue
-            actions.append(Action(
-                street=street, seq=seq, seat=s.seat, kind=kind,
+            pending.append((walk.rank(s.seat), Action(
+                street=street, seq=0, seat=s.seat, kind=kind,
                 # The amount a seat is in FOR on this street, not the increment:
                 # that is how a raise is quoted, and it is what was measured.
                 amount=total, frame=frame, confidence=confidence,
-            ))
-            seq += 1
+            )))
             committed[s.seat] = total
 
         # A check moves no chips and does not dim the plate, so the transient
@@ -436,15 +562,16 @@ def reconstruct(tables, frames, table: TableId | None, *,
         # sampling rate while the information did not. Measured on one 600s
         # span: 22 raw preflop checks at 8 fps collapse to 5 distinct
         # seat-streets (3, 5, 11, 22 raw at 1, 2, 4, 8 fps for the same 5).
-        for s in sorted(t.seats, key=lambda x: x.seat):
+        for s in sorted(t.seats, key=lambda x: walk.rank(x.seat)):
             if s.action != "check" or s.seat in checked:
                 continue
             checked.add(s.seat)
-            actions.append(Action(
-                street=street, seq=seq, seat=s.seat, kind="check",
+            pending.append((walk.rank(s.seat), Action(
+                street=street, seq=0, seat=s.seat, kind="check",
                 frame=frame, confidence=CONF_PILL_ONLY,
-            ))
-            seq += 1
+            )))
+
+        seq = _flush(actions, pending, seq, walk)
 
         if idx and frames[idx] - frames[idx - 1] > 1:
             gaps.append(Gap(frames[idx - 1], frames[idx],
