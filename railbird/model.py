@@ -106,6 +106,19 @@ class Seat:
     dealt_in: bool | None = None
     has_cards: bool = True
     is_dealer: bool = False
+    # Gate B (docs/stats.md): did this seat still hold cards when each street
+    # came down. Three states like dealt_in -- None means the street could not
+    # be observed for this seat, and must never be read as "no". Coercing an
+    # unobserved street to 0 is the bias CLAUDE.md warns about: it would count
+    # a street nobody watched as one the player folded before.
+    #
+    # Presence needs no action ORDER, which is why these are available now
+    # while most of the battery is not: a frame showing three board cards says
+    # who was still in on the flop without saying who bet first.
+    saw_flop: bool | None = None
+    saw_turn: bool | None = None
+    saw_river: bool | None = None
+    saw_showdown: bool | None = None
 
 
 @dataclass

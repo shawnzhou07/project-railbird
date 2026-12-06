@@ -633,6 +633,62 @@ def _hero_seat(per_seat: dict[int, list]) -> int | None:
     return None if best is None or votes[best] <= 0.5 else best
 
 
+# How many frames must agree before a street counts as witnessed for a seat.
+# The same two-reads discipline the button and the hole cards already use: one
+# frame is a misread, two in a row is the table.
+PRESENCE_MIN_FRAMES = 2
+
+
+def _presence(reads, boards, final_board: int, truncated: bool
+              ) -> tuple[bool | None, bool | None, bool | None, bool | None]:
+    """Gate B: did this seat still hold cards when each street came down.
+
+    Presence needs no action ORDER, which is why it is available now while
+    most of docs/stats.md is not -- a frame showing three board cards says who
+    was still in on the flop without saying who bet first. It is what `Saw
+    Flop %` and `WTSD` are made of, and those are the two most informative
+    stats obtainable before action order lands.
+
+    Three states throughout. None means "could not be observed", and it is NOT
+    the same as False:
+
+      the street never came  -> False, the hand ended before it
+      the street came and the seat was lit in it -> True
+      the street came and the seat was dark in it -> False
+      the street came and the seat was never read in it -> None
+      the record is truncated and the street is not in it -> None
+
+    Coercing the unobserved to False is the bias CLAUDE.md warns about: it
+    would count a street nobody watched as one the player had folded before,
+    which is a different claim and a false one.
+    """
+    def saw(n: int) -> bool | None:
+        if final_board < n:
+            # The street never came -- unless the record is cut short, in
+            # which case we simply did not see whether it did.
+            return None if truncated else False
+        inside = [r.has_cards for r, b in zip(reads, boards)
+                  if b >= n and r.has_cards is not None]
+        if len(inside) < PRESENCE_MIN_FRAMES:
+            return None
+        return any(inside)
+
+    flop, turn, river = saw(3), saw(4), saw(5)
+    # Showdown is presence at the river carried to the end: a seat still lit
+    # in the last frames of a hand that reached five cards. It is a PROXY --
+    # it cannot see cards being turned over, so a river bet that takes the pot
+    # uncalled looks the same. Whether two players were left is not decided
+    # here; the caller knows the other seats and `queries` requires two.
+    show = None
+    if river:
+        tail = [r.has_cards for r, b in zip(reads, boards)
+                if b >= 5 and r.has_cards is not None]
+        show = bool(tail[-1]) if tail else None
+    elif river is False:
+        show = False
+    return flop, turn, river, show
+
+
 def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
           truncated_end: bool, fps: float = 1.0, hero_seated: bool = True) -> Hand:
     start, end = g[0].frame, g[-1].frame
@@ -676,9 +732,17 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
     # number is a WITHIN-session anchor only and is discarded once identities
     # resolve; it says where someone sat, not who they are.
     per_seat: dict[int, list] = collections.defaultdict(list)
+    # Gate B: the board length standing at the frame each read came from. The
+    # reads were already being gathered and the board was already beside them;
+    # only the pairing was being thrown away.
+    per_seat_board: dict[int, list[int]] = collections.defaultdict(list)
     for t in tables:
+        shown = len(t.board)
+        if shown in (1, 2):
+            shown = 0          # no street deals one or two; this is a misread
         for s in t.seats:
             per_seat[s.seat].append(s)
+            per_seat_board[s.seat].append(shown)
 
     hero = _hero_seat(per_seat)
 
@@ -715,6 +779,8 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
         else:
             dealt_in = False
         still_in = bool(lit[-1]) if lit else (dealt_in is not False)
+        presence = _presence(reads, per_seat_board[idx], len(board),
+                             truncated_start or truncated_end)
         seen = collections.Counter(
             tuple(r.hole_cards) for r in reads if r.hole_cards)
         # The fullest reading wins, the same rule the board uses: a hole-card
@@ -748,6 +814,10 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
             # dealt_in is whether they were in the hand at all.
             has_cards=still_in,
             is_dealer=idx == button_seat,
+            saw_flop=presence[0],
+            saw_turn=presence[1],
+            saw_river=presence[2],
+            saw_showdown=presence[3],
         ))
 
     hand = Hand(

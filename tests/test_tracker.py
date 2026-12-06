@@ -671,3 +671,55 @@ def test_only_a_fault_that_breaks_the_betting_demotes_a_hand():
     # Every tag a fault can carry is either known to demote or known not to.
     assert set(DEMOTES) <= set(BREAKS)
     assert HERO not in DEMOTES and CARDS not in DEMOTES and IDENTITY not in DEMOTES
+
+
+def test_street_presence_separates_never_came_from_never_seen():
+    """Gate B (docs/stats.md): who still held cards when each street came.
+
+    This is what `Saw Flop %` and `WTSD` are made of, and it needs no action
+    ORDER -- a frame showing three board cards says who was still in on the
+    flop without saying who bet first. tracker already read `has_cards` per
+    seat per frame and already had the board beside it; it collapsed both to
+    one end-of-hand value and threw the rest away.
+
+    The three states have to stay three. Coercing "never observed" to "did
+    not see it" would count a street nobody watched as one the player had
+    folded before, which is a different claim and a false one.
+    """
+    from railbird.tracker import _presence
+
+    class R:
+        def __init__(self, lit): self.has_cards = lit
+
+    # The flop came and the seat was lit through it.
+    reads, boards = [R(True)] * 4, [0, 0, 3, 3]
+    assert _presence(reads, boards, 3, False)[0] is True
+
+    # The flop came and the seat was dark for all of it: they folded.
+    reads = [R(True), R(True), R(False), R(False)]
+    assert _presence(reads, boards, 3, False)[0] is False
+
+    # The hand ended preflop, so nobody saw a flop. That is False, not None --
+    # it is a fact about the hand, not a gap in the record.
+    assert _presence([R(True)] * 4, [0] * 4, 0, False)[0] is False
+
+    # ... but if the record is cut short we do not know whether it came.
+    assert _presence([R(True)] * 4, [0] * 4, 0, True)[0] is None
+
+    # The flop came but this seat was only read once in it: not enough.
+    assert _presence([R(True)] * 4, [0, 0, 0, 3], 3, False)[0] is None
+
+    # Streets are independent: in on the flop, gone by the turn.
+    reads = [R(True), R(True), R(False), R(False)]
+    flop, turn, river, show = _presence(reads, [3, 3, 4, 4], 4, False)
+    assert (flop, turn) == (True, False), (flop, turn)
+    # The hand ended on the turn, so the river never came: False, not None.
+    # A street that did not happen is a fact about the hand; only a street
+    # that happened unwatched is a gap.
+    assert river is False and show is False, (river, show)
+
+    # Showdown is presence carried to the last river frame.
+    seen = _presence([R(True)] * 2, [5, 5], 5, False)
+    assert seen == (True, True, True, True), seen
+    gone = _presence([R(True), R(False)], [5, 5], 5, False)
+    assert gone[2] is True and gone[3] is False, gone
