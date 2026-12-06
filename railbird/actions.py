@@ -777,8 +777,19 @@ def reconstruct(tables, frames, table: TableId | None, *,
             # behind it.
             #
             # The hand's maximum pot is used rather than the caption standing
-            # at this frame, because GG animates chips into the middle and the
-            # caption can lag the chip label it is being checked against.
+            # at this frame. That was a guess about animation lag and it is
+            # now measured, and right for a better reason: the caption
+            # UNDER-REPORTS mid-street. Over 939 recorded commitments across
+            # three videos, the money accounted for up to and including each
+            # one is covered by the caption on its own frame 76.9% of the
+            # time, by any caption within three frames after it 79.4%, and by
+            # the hand's maximum 98.5%. Three frames is well past any
+            # animation, so this is not lag -- GG's Total Pot does not count
+            # the chips still sitting in front of players until the street
+            # ends and they are swept in. Checking against the standing
+            # caption would therefore refuse about a quarter of real
+            # commitments. It is the right witness at a street CLOSE, where
+            # the sweep has happened, and `close` asks it there.
             # Dead money counts: the antes are in the pot and no action will
             # ever account for them.
             if pot is not None:
