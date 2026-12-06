@@ -34,8 +34,52 @@ def connect(db_path: str | Path) -> sqlite3.Connection:
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA.read_text())
+    _drop_drifted_derived(conn)
+    conn.executescript(SCHEMA.read_text())      # recreate whatever was dropped
     _ensure_video_columns(conn)
     return conn
+
+
+def _schema_columns() -> dict[str, set[str]]:
+    """Column names schema.sql declares, per table, read from the schema
+    itself rather than parsed out of it."""
+    probe = sqlite3.connect(":memory:")
+    try:
+        probe.executescript(SCHEMA.read_text())
+        names = [r[0] for r in probe.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")]
+        return {n: {r[1] for r in probe.execute(f"PRAGMA table_info({n})")}
+                for n in names}
+    finally:
+        probe.close()
+
+
+def _drop_drifted_derived(conn: sqlite3.Connection) -> None:
+    """Drop derived tables whose columns no longer match the schema.
+
+    `CREATE TABLE IF NOT EXISTS` is silent about a table that already exists
+    with the wrong columns, so a database built before a column was added
+    keeps the old shape and every INSERT naming the new column fails.
+
+    The videos table is upgraded in place by _ensure_video_columns, because
+    it holds ingest bookkeeping no artifact carries. Everything else here is
+    replayed from JSONL, so it is DROPPED rather than altered -- CLAUDE.md is
+    explicit that a migration to preserve parsed data is the wrong move, and
+    dropping is how "rebuild from JSONL instead" is actually carried out.
+
+    User-authored tables -- notes, identity_decisions -- are never touched,
+    and neither are players or player_aliases, which `rebuild` deliberately
+    keeps. A schema change to any of those is a real migration and has to be
+    written as one.
+    """
+    want = _schema_columns()
+    for table in DERIVED_TABLES:
+        if table == "videos" or table not in want:
+            continue
+        have = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+        if have and have != want[table]:
+            conn.execute(f"DROP TABLE {table}")
+    conn.commit()
 
 
 # Ingest bookkeeping that no artifact carries: which file was parsed, how far

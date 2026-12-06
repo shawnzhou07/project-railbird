@@ -716,3 +716,40 @@ def test_one_unreadable_recording_does_not_sink_the_batch():
     finally:
         appmod.start, appmod.register = real_start, real_register
     print("partial batch failure    ok (good queued, bad reported)")
+
+
+def test_a_derived_table_that_drifted_is_rebuilt_not_migrated():
+    """CREATE TABLE IF NOT EXISTS is silent about a table that already exists
+    with the wrong columns, so an older database keeps the old shape and every
+    INSERT naming a new column fails.
+
+    Derived tables are dropped and recreated rather than altered, which is how
+    CLAUDE.md's "rebuild from JSONL instead" is actually carried out. User data
+    must survive it untouched.
+    """
+    import sqlite3, tempfile
+    from pathlib import Path
+    from railbird.db.load import connect
+
+    with tempfile.TemporaryDirectory() as d:
+        db = Path(d) / "t.db"
+        conn = connect(db)
+        conn.execute("INSERT INTO players (player_id) VALUES ('p')")
+        conn.execute("INSERT INTO notes (player_id, body) VALUES ('p','keep me')")
+        conn.commit()
+        # Drop a column the way an older build would have had it.
+        conn.execute("DROP TABLE occlusions")
+        conn.execute("""CREATE TABLE occlusions (
+            hand_id TEXT, frame_start INTEGER, frame_end INTEGER,
+            region TEXT, cause TEXT, cost TEXT)""")
+        conn.commit()
+        conn.close()
+
+        conn = connect(db)
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(occlusions)")}
+        assert "breaks" in cols, cols
+        kept = conn.execute("SELECT body FROM notes").fetchall()
+        assert [r["body"] for r in kept] == ["keep me"], \
+            "user-authored notes must survive a derived-table rebuild"
+        conn.close()
+    print("schema drift             ok (derived dropped, user data kept)")
