@@ -163,8 +163,36 @@ class Action:
     #   None       no trustworthy button, so no cycle and no order at all
     #
     # A stat that turns on who the aggressor was -- CBet, donk, float, 3bet --
-    # must filter on this rather than reading `seq` and hoping. Collapsing the
-    # four to "ordered" would bury a coin flip inside a denominator.
+    # must filter on this rather than reading `seq` and hoping. Collapsing
+    # these to "ordered" would bury a coin flip inside a denominator.
+    #
+    # MEASURED, and the stamps are not interchangeable. One video decoded once
+    # at 8 fps, with the 2 fps view taken as every fourth state of it, so
+    # nothing but the sampling rate differs: actions that share a frame at
+    # 2 fps mostly fall in separate frames at 8 fps, where each is witnessed.
+    # Agreement on the ordered PAIRS the two parses share, 35 matched hands:
+    #
+    #     witnessed   364/367 = 99.2%   95% CI 98-100%
+    #     inferred     21/24  = 87.5%   95% CI 69-96%
+    #     deduced      10/10  =  100%   95% CI 72-100%
+    #     ambiguous     6/6   =  100%   95% CI 61-100%
+    #     None         56/63  = 88.9%   95% CI 79-95%
+    #
+    # So the clockwise walk is wrong about one ordered pair in eight when it
+    # has to order a shared frame, against one in a hundred when the order was
+    # actually seen. Two honest caveats: the 8 fps parse is a better-sampled
+    # parse of the same pixels and not ground truth -- it disagrees with the
+    # 2 fps one on three pairs BOTH call witnessed, so some of the misses are
+    # its own -- and the inferred bucket is 24 pairs on one video, which is
+    # what the interval is saying.
+    #
+    # Raising the sampling rate removes the doubt rather than reducing it: at
+    # 8 fps every preflop action on that video is witnessed or unordered, with
+    # no inferred and no ambiguous at all (142 and 14 of 156), against 120
+    # witnessed, 14 inferred, 9 ambiguous at 2 fps. It buys no extra hands
+    # though -- hands clearing all of Gate A went 5 at 2 fps to 6 at 8 fps,
+    # inside the noise of 18-21 clean hands -- because what gates them is
+    # completeness and the button, not the rate.
     order: str | None = None
 
 
