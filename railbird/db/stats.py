@@ -1,0 +1,241 @@
+"""One row of stat flags per player per hand -- PT3's flag model.
+
+See docs/stats.md. The shape is PokerTracker 3's: every statistic is a pure
+aggregate over flags computed ONCE per hand per player at load time, never a
+query over raw actions. Two reasons, both load-bearing here:
+
+* **Opportunity flags keep the denominator honest.** Every rate is `did /
+  could have`, and `could have` is the half that is easy to get subtly wrong
+  and impossible to reconstruct from a summary afterwards. Computing both in
+  the same pass over the same hand is what stops them drifting apart.
+* **It survives re-parsing**, which this project does constantly. A re-parse
+  rebuilds these flags with no migration and every number moves with the CV.
+  Stats written as SQL over raw `actions` would change silently with every CV
+  change, with no way to see which change moved which number.
+
+`None` is a THIRD value and stays one
+-------------------------------------
+PT3 has no notion of an unobservable hand, because a text hand history is
+complete by construction. railbird's are not: a street can be occluded, a
+plate unlit for reasons the pixels do not explain. Coercing that to 0 is the
+exact bias CLAUDE.md warns about -- an unobserved 3-bet spot counted as "had
+the chance and declined" is a different claim about the player. So every flag
+is 1, 0 or None, and every aggregate must filter `IS NOT NULL` on BOTH
+numerator and denominator and report what it dropped.
+
+What is filled in, and what is deliberately left None
+-----------------------------------------------------
+Presence (`saw_*`) comes from tracker.py and needs no action order, which is
+why it is available now while most of the battery is not. The action flags are
+filled only where `actions` -- a LOWER BOUND on what happened, not a
+transcript -- can support them:
+
+    vpip, pfr          filled, and vpip is partly INFERRED; see _vpip
+    fold_[f/t/r]       filled from presence, not from a seen fold; see _folds
+    wtsd               filled; presence only
+    cnt_*              filled, and a lower bound by construction
+    3bet, cbet, steal, donk, float, check-raise
+                       NOT filled, and no column exists for them yet. All
+                       need who acted in WHAT ORDER, or who was the previous
+                       street's aggressor. A column of zeros would read as
+                       "never did it" rather than "never watched".
+    amount_won/blind/rake
+                       columns exist, always None: there is no pot
+                       attribution anywhere in this system (Gate C).
+"""
+
+from __future__ import annotations
+
+from .. import model as m
+
+# PT3 pins the blinds so position compares across table sizes: everyone else
+# is counted as seats off the button.
+BB_POSITION = 8
+SB_POSITION = 9
+
+STREETS = {"preflop": "p", "flop": "f", "turn": "t", "river": "r"}
+KINDS = ("bet", "raise", "call", "fold", "check")
+
+# An all-in IS a bet or a raise, but which one it was is not recorded, so it
+# cannot be added to either count without inventing the distinction. It is
+# counted under its own name and left out of both.
+VOLUNTARY = ("call", "bet", "raise", "allin")
+AGGRESSIVE = ("bet", "raise", "allin")
+
+COLUMNS = (
+    "hand_id", "seat", "player_id",
+    "position", "n_dealt", "n_board",
+    "saw_flop", "saw_turn", "saw_river", "saw_showdown",
+    "vpip", "vpip_opp", "vpip_inferred", "pfr", "pfr_opp",
+    "fold_flop", "fold_flop_opp",
+    "fold_turn", "fold_turn_opp",
+    "fold_river", "fold_river_opp",
+    "wtsd", "wtsd_opp",
+    *[f"cnt_{s}_{k}" for s in STREETS.values() for k in KINDS],
+    "amount_won", "amount_blind", "rake",
+)
+
+
+def positions(hand: m.Hand) -> dict[int, int | None]:
+    """Seats off the button per seat, blinds pinned to 8 and 9.
+
+    Seat indices are ring positions clockwise from the hero's bottom-centre
+    chair (frame.assign_seat_indices), and action also proceeds clockwise, so
+    the dealt seats sorted ascending from the button ARE the order of action.
+    No modular arithmetic on max_seats is needed or wanted: an empty chair is
+    not a position, so the ring is the DEALT seats -- at a 9-max table with
+    three sitting out the cutoff is not seat `button - 1` (docs/stats.md 4).
+
+    Returns None for every seat unless the button is known AND is itself one
+    of the dealt seats. A wrong button shifts every position in the hand by
+    one, which moves hands between position buckets rather than blurring
+    them, so a button that cannot be trusted yields no positions at all. Its
+    documented failure is a single-frame excursion to a neighbour
+    (tracker.py), and the rate of that is NOT MEASURED -- nothing split by
+    position should be published before it is.
+    """
+    dealt = sorted(s.seat for s in hand.seats if s.dealt_in is True)
+    out: dict[int, int | None] = {s.seat: None for s in hand.seats}
+    if hand.button_seat is None or hand.button_seat not in dealt:
+        return out
+    # Heads-up collapses the blinds onto the button and PT3's numbering for it
+    # is not something to guess at. The corpus is 9-max; leave it unknown.
+    if len(dealt) < 3:
+        return out
+    b = dealt.index(hand.button_seat)
+    ring = dealt[b:] + dealt[:b]        # button first, then clockwise
+    n = len(ring)
+    for i, seat in enumerate(ring):
+        if i == 0:
+            out[seat] = 0               # button
+        elif i == 1:
+            out[seat] = SB_POSITION
+        elif i == 2:
+            out[seat] = BB_POSITION
+        else:
+            out[seat] = n - i           # ...cutoff is 1, one before the button
+    return out
+
+
+def _counts(hand: m.Hand, seat: int) -> dict[str, int]:
+    """How many of each action kind this seat was SEEN taking, per street.
+
+    A lower bound, always. The chip label a bet is read from is unreadable on
+    roughly 60% of lit seat-frames, and checks leave no label at all, so these
+    counts are "caught doing" and not "did". That is why no aggression ratio
+    is computed from them here: the under-detection is not uniform across
+    kinds -- checks fare worst -- so a ratio over them is biased, not merely
+    noisy.
+    """
+    out = {f"cnt_{p}_{k}": 0 for p in STREETS.values() for k in KINDS}
+    for a in hand.actions:
+        if a.seat != seat:
+            continue
+        p = STREETS.get(a.street)
+        if p is None or a.kind not in KINDS:
+            continue
+        out[f"cnt_{p}_{a.kind}"] += 1
+    return out
+
+
+def _acted(hand: m.Hand, seat: int, street: str, kinds: tuple[str, ...]) -> bool:
+    return any(a.seat == seat and a.street == street and a.kind in kinds
+               for a in hand.actions)
+
+
+def _vpip(hand: m.Hand, s: m.Seat, position: int | None) -> tuple[int, int]:
+    """(vpip, inferred) for a seat known to be dealt in.
+
+    Two sources, and the second is a rule of poker rather than a heuristic:
+
+    1. A voluntary preflop action was recorded. Direct, and a lower bound --
+       measured on this corpus, 43% of seat-hands with a flop action have no
+       voluntary preflop action recorded at all.
+    2. The seat held cards when the flop came down. Nobody sees a flop without
+       matching the bet, with exactly one exception: the big blind, who checks
+       in an unraised pot and has paid nothing voluntarily. So saw_flop with a
+       known position other than the big blind IS money in by choice, whatever
+       the CV caught.
+
+    Rule 2 is reported separately (`vpip_inferred`) rather than folded in
+    silently, because it is a different kind of evidence from a read action
+    and a reader should be able to see how much of the number rests on it.
+    It needs position, so it only fires on hands with a trustworthy button.
+    """
+    if _acted(hand, s.seat, "preflop", VOLUNTARY):
+        return 1, 0
+    if s.saw_flop is True and position is not None and position != BB_POSITION:
+        return 1, 1
+    return 0, 0
+
+
+def _folds(s: m.Seat, n_board: int) -> dict[str, int | None]:
+    """Fold [F/T/R] from PRESENCE, which is not quite the same stat.
+
+    "In on the flop, gone by the turn" is a fold in all but name -- it cannot
+    distinguish a fold from a disconnect or a sit-out, and docs/stats.md
+    requires it be labelled as derived from presence wherever it is shown.
+
+    The opportunity is gated on the board actually REACHING the next street.
+    Without that gate a hand that simply ended on the flop would score every
+    remaining player as having folded it, which is the whole field.
+    """
+    out: dict[str, int | None] = {}
+    for name, here, nxt, reached in (("flop", s.saw_flop, s.saw_turn, 4),
+                                     ("turn", s.saw_turn, s.saw_river, 5),
+                                     ("river", s.saw_river, s.saw_showdown, 5)):
+        # The river's "next street" is the showdown, which the river board
+        # already reached; the other two need one more card than they show.
+        if n_board < reached or here is None or nxt is None:
+            out[name], out[f"{name}_opp"] = None, None
+        else:
+            out[name] = int(bool(here) and not nxt)
+            out[f"{name}_opp"] = int(bool(here))
+    return out
+
+
+def rows(hand: m.Hand) -> list[dict]:
+    """One flag row per seat in one hand. Pure; no database involved."""
+    pos = positions(hand)
+    n_dealt = sum(1 for s in hand.seats if s.dealt_in is True)
+    n_board = len(hand.board)
+    out = []
+    for s in hand.seats:
+        p = pos.get(s.seat)
+        dealt = s.dealt_in is True
+        folds = _folds(s, n_board)
+        vpip, inferred = _vpip(hand, s, p) if dealt else (None, None)
+        r = {
+            "hand_id": hand.hand_id, "seat": s.seat, "player_id": s.player_id,
+            "position": p,
+            "n_dealt": n_dealt or None,
+            "n_board": n_board,
+            "saw_flop": _b(s.saw_flop), "saw_turn": _b(s.saw_turn),
+            "saw_river": _b(s.saw_river), "saw_showdown": _b(s.saw_showdown),
+            # Denominator is every hand DEALT, not every opportunity -- PT3's
+            # VPIP and PFR are per hand. A seat waiting for the blinds was
+            # never asked to act, so it is None rather than 0.
+            "vpip": vpip, "vpip_opp": 1 if dealt else None,
+            "vpip_inferred": inferred,
+            "pfr": (int(_acted(hand, s.seat, "preflop", AGGRESSIVE))
+                    if dealt else None),
+            "pfr_opp": 1 if dealt else None,
+            "fold_flop": folds["flop"], "fold_flop_opp": folds["flop_opp"],
+            "fold_turn": folds["turn"], "fold_turn_opp": folds["turn_opp"],
+            "fold_river": folds["river"], "fold_river_opp": folds["river_opp"],
+            # WTSD is showdowns over FLOPS SEEN, not over hands dealt.
+            "wtsd": _b(s.saw_showdown),
+            "wtsd_opp": _b(s.saw_flop),
+            # Gate C does not exist: there is no per-player amount won
+            # anywhere in this system, and no detector for one. The columns
+            # are here so the absence is visible in the schema rather than
+            # being a thing nobody wrote down.
+            "amount_won": None, "amount_blind": None, "rake": None,
+        }
+        r.update(_counts(hand, s.seat))
+        out.append(r)
+    return out
+
+
+def _b(v: bool | None) -> int | None:
+    return None if v is None else int(v)

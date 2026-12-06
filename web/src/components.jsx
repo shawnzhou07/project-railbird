@@ -90,3 +90,37 @@ export function Stat({ value, label, bad }) {
 export function Bar({ value }) {
   return <span className="bar"><i style={{ width: `${Math.round(100 * (value || 0))}%` }} /></span>
 }
+
+// One stat, in PT4's own shape: `24 (26/123)` -- the rate with no percent
+// sign, then the counts it came from.
+//
+// The counts are not decoration. Every number in the battery is a sample
+// proportion over a corpus of hundreds of hands, where VPIP needs ~800
+// opportunities to be worth +/-3 points, so a value shown alone is precision
+// the data does not have. docs/stats.md 6 forbids a bare percentage outright:
+// `n` is beside it so the reader can judge it, and the value greys out below
+// the sample it would need for even a +/-10 point interval.
+export function StatCell({ stat }) {
+  if (stat.kind === 'count') return <span className="strong">{stat.k}</span>
+  if (!stat.n) {
+    return (
+      <>
+        <span className="dim">—</span>
+        <div className="sub-line dim">no opportunities observed</div>
+      </>
+    )
+  }
+  return (
+    <>
+      <span className={stat.readable ? 'strong' : 'dim'}>{Math.round(stat.value)}</span>
+      {' '}
+      <span className="dim">({stat.k}/{stat.n})</span>
+      {!stat.readable && (
+        <div className="sub-line dim">too few — {stat.min_n} needed</div>
+      )}
+      {!!stat.unobserved && (
+        <div className="sub-line dim">{stat.unobserved} dropped as unobserved</div>
+      )}
+    </>
+  )
+}

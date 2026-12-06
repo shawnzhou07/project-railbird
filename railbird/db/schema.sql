@@ -184,3 +184,75 @@ CREATE TABLE IF NOT EXISTS notes (
     body            TEXT NOT NULL,
     created_at      TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+-- One row per player per hand: PT3's flag model (docs/stats.md 2, railbird/db/stats.py).
+-- Derived and disposable like everything else here; rebuilt from the JSONL.
+--
+-- Every statistic on the opponent page is a pure aggregate over this table and
+-- nothing else. Flags are computed ONCE, at load, from the same hand in the
+-- same pass, which is what keeps each rate's numerator and denominator from
+-- drifting apart -- `could have` is the half that is impossible to reconstruct
+-- afterwards from a summary.
+--
+-- NULL is a THIRD value here and must stay one: it means the street or the
+-- action could not be observed, which is not "did not happen". Coercing it to
+-- 0 would count a street nobody watched as one the player folded. Every
+-- aggregate filters IS NOT NULL on both halves of the ratio and reports what
+-- it dropped.
+--
+-- Columns exist only for flags that are actually filled. 3bet, cbet, steal,
+-- donk, float and check-raise have no columns yet by intent: all of them need
+-- action ORDER or the previous street's aggressor, neither of which this
+-- parser witnesses, and a column of zeros reads as "never did it" rather than
+-- "never watched".
+CREATE TABLE IF NOT EXISTS hand_player_stats (
+    hand_id         TEXT NOT NULL REFERENCES hands(hand_id) ON DELETE CASCADE,
+    seat            INTEGER NOT NULL,
+    player_id       TEXT REFERENCES players(player_id),
+
+    -- Dimensions, not statistics: these split a report into rows.
+    position        INTEGER,   -- seats off the button; blinds pinned 8=BB, 9=SB
+    n_dealt         INTEGER,   -- players dealt into THIS hand, not max_seats
+    n_board         INTEGER,   -- board cards at the end; gates the fold flags
+
+    -- Gate B: presence. Needs no action order, which is why it is filled.
+    saw_flop        INTEGER,
+    saw_turn        INTEGER,
+    saw_river       INTEGER,
+    saw_showdown    INTEGER,
+
+    -- Gate A, as far as a LOWER-BOUND action list honestly supports.
+    -- vpip_inferred marks a vpip that came from the rule "nobody but the big
+    -- blind sees a flop for free" rather than from a read action.
+    vpip            INTEGER,  vpip_opp        INTEGER,
+    vpip_inferred   INTEGER,
+    pfr             INTEGER,  pfr_opp         INTEGER,
+
+    -- Gate B derived: "in on this street, gone by the next". Labelled as
+    -- presence-derived wherever shown -- it cannot tell a fold from a
+    -- disconnect or a sit-out.
+    fold_flop       INTEGER,  fold_flop_opp   INTEGER,
+    fold_turn       INTEGER,  fold_turn_opp   INTEGER,
+    fold_river      INTEGER,  fold_river_opp  INTEGER,
+
+    wtsd            INTEGER,  wtsd_opp        INTEGER,
+
+    -- Seen taking each kind of action, per street. A lower bound by
+    -- construction: the bet label is unreadable on ~60% of lit seat-frames
+    -- and a check leaves no label at all. No aggression ratio is computed
+    -- from these -- the under-detection is not uniform across kinds, so a
+    -- ratio over them is biased rather than merely noisy.
+    cnt_p_bet INTEGER, cnt_p_raise INTEGER, cnt_p_call INTEGER, cnt_p_fold INTEGER, cnt_p_check INTEGER,
+    cnt_f_bet INTEGER, cnt_f_raise INTEGER, cnt_f_call INTEGER, cnt_f_fold INTEGER, cnt_f_check INTEGER,
+    cnt_t_bet INTEGER, cnt_t_raise INTEGER, cnt_t_call INTEGER, cnt_t_fold INTEGER, cnt_t_check INTEGER,
+    cnt_r_bet INTEGER, cnt_r_raise INTEGER, cnt_r_call INTEGER, cnt_r_fold INTEGER, cnt_r_check INTEGER,
+
+    -- Gate C. Always NULL: there is no pot attribution anywhere in this
+    -- system and no detector for one. Here so the absence is visible.
+    amount_won      REAL,
+    amount_blind    REAL,
+    rake            REAL,
+
+    PRIMARY KEY (hand_id, seat)
+);
+CREATE INDEX IF NOT EXISTS ix_hps_player ON hand_player_stats(player_id);

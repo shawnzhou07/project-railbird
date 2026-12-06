@@ -4,21 +4,19 @@
 `players` / `player_aliases`, so it goes dark with identity resolution off
 rather than returning anything wrong: no players, no rows, empty pages.
 
-What is NOT in here, and why
----------------------------
-The battery CLAUDE.md lists for v2 -- WTSD%, 3bet%, per-street aggregates --
-is not computed, and not because it was forgotten. Every one of those is a
-function of WHO ACTED AND IN WHAT ORDER, and at the sampling rates this parses
-at, turn order is not recoverable: 13-27% of turns last under a second, so a
-sampled frame lands between them. `actions` is a lower bound on what happened,
-never a transcript, and it is usually empty. A 3bet% computed from it would be
-a number with no defensible denominator, which is worse than no number.
+Where the statistics live
+-------------------------
+Not here. The PT4-shaped battery is in battery.py, as pure aggregates over
+`hand_player_stats` -- the flag table built at load time -- and `player_stats`
+below is a thin wrapper that adds the exclusions those rates rest on. What
+remains in this module is search, identity and the shape of the evidence:
+how often an opponent was seen, where, at what stakes, how deep.
 
-So this reports only what the records actually witness: how often an opponent
-was seen, where, at what stakes, how deep, and how often they were still
-holding cards when the hand ended. Those are observations, not inferences.
-When v1.5 lands burst sampling and `actions` becomes a transcript, the rest
-of the battery belongs here beside them.
+Most of PT3's battery is still not computed, and battery.py lists each
+missing stat with the reason: nearly all of them need WHO ACTED IN WHAT
+ORDER, and `actions` is a lower bound on what happened rather than a
+transcript. A 3bet% computed from it would have no defensible denominator,
+which is worse than no number.
 
 Every count comes with the denominator it used and how many hands were
 excluded, which CLAUDE.md requires of any stat: occlusion is not random -- it
@@ -29,6 +27,8 @@ quietly biased exactly where it matters most.
 from __future__ import annotations
 
 import sqlite3
+
+from . import battery
 
 # Flagged hands are excluded from rates by default and COUNTED while excluded.
 # `WHERE validity = 'ok'` is reversible; dropping them was never the plan.
@@ -145,36 +145,11 @@ def player(conn: sqlite3.Connection, player_id: str) -> dict | None:
 # Opponent statistics  [REGISTRY SEAM]
 # ---------------------------------------------------------------------
 #
-# Only two rates are computed, and both carry an interval. The battery in
-# docs/stats.md is NOT built here, because `actions` is a lower bound on what
-# happened rather than a transcript, and most of PT3's stats are ratios whose
-# denominators that silently biases. What IS here was checked against the
-# corpus first; what is not, was left out for a measured reason:
+# The battery itself is in battery.py; `player_stats` adds the denominators
+# and exclusions. Each stat that is NOT computed is listed there with its
+# reason rather than shown as a zero, because a page of zeros reads as "this
+# player never 3-bets" instead of "nobody watched".
 #
-#   VPIP, PFR      computed, with a stated systematic floor (below)
-#   WTSD, W$SD     need per-street presence; `has_cards` is end-of-hand only
-#   3bet, CBet,    need action ORDER within a street, which 1 fps does not
-#   steal, donk    witness for every hand
-#   anything in $  there is no per-player amount-won anywhere in the schema
-#
-# The systematic floor is real and measured, so it is reported rather than
-# hidden: 43% of seat-hands with a flop action have no voluntary preflop
-# action recorded. Most are the big blind, who checks for free and correctly
-# scores VPIP 0 -- but the ones in middle and late position could not have
-# seen a flop without acting, so each is an action the CV missed. On the
-# corpus that is at least 9 seat-hands, which understates VPIP by >= 2.1
-# points. It is a FLOOR, not an estimate: a player who called preflop and
-# then folded to a flop bet without a detected flop action never enters the
-# check at all.
-
-# Below this, a rate is noise rendered as precision. At p~0.25, +/-10 points
-# still needs ~72 hands, so this is a floor on absurdity, not on usefulness;
-# the interval is what the reader should actually look at.
-MIN_HANDS_FOR_A_RATE = 25
-
-VOLUNTARY = ("call", "bet", "raise", "allin")
-AGGRESSIVE = ("bet", "raise", "allin")
-
 # Rates are computed for ONE table size at a time, and 9-max is the default
 # because it is the only size this corpus holds and the only ring geometry
 # that is calibrated (seats.KNOWN_LAYOUTS is {9: NINE_MAX}).
@@ -191,25 +166,6 @@ AGGRESSIVE = ("bet", "raise", "allin")
 # 9-max table with two empty chairs can count 7. Those hands are excluded and
 # counted as excluded, never folded into another size.
 DEFAULT_TABLE_SIZE = 9
-
-
-def _rate(k: int, n: int, name: str, label: str, note: str) -> dict:
-    """A rate as the value and the counts it came from, and nothing else.
-
-    This used to carry a 95% Wilson interval, and the page led with it. It was
-    removed at the user's direction: weighing a number against the sample size
-    beside it is the player's judgement to make, and k/n is what that
-    judgement needs. `readable` stays because it is about the denominator, not
-    the estimate.
-    """
-    return {
-        "key": name, "label": label, "note": note,
-        "n": n, "k": k,
-        "value": None if not n else round(100 * k / n, 1),
-        # Readable is about the denominator, not the value: a rate over 8
-        # hands is not wrong, it just says nothing.
-        "readable": n >= MIN_HANDS_FOR_A_RATE,
-    }
 
 
 def table_sizes(conn: sqlite3.Connection, player_id: str) -> list[dict]:
@@ -232,38 +188,19 @@ def table_sizes(conn: sqlite3.Connection, player_id: str) -> list[dict]:
 
 def player_stats(conn: sqlite3.Connection, player_id: str,
                  max_seats: int = DEFAULT_TABLE_SIZE) -> dict:
-    """What the records WITNESS about how an opponent played, at ONE table size.
+    """The PT4-shaped battery for one opponent, at ONE table size, plus the
+    denominators and exclusions it rests on.
 
-    Every rate is over hands that are `ok` AND where the player was dealt in
-    AND at a table of `max_seats` seats, because a flagged hand's action list
-    is exactly the thing not to trust, a seat waiting for the blinds was never
-    asked to act, and a seat at a different table size is a different spot --
-    see DEFAULT_TABLE_SIZE.
+    The stats themselves are pure aggregates over `hand_player_stats` and live
+    in battery.py; what is added here is what was SET ASIDE and why. Every
+    rate is over hands that are `ok` AND where the player was dealt in AND at
+    a table of `max_seats` seats: a flagged hand's action list is exactly the
+    thing not to trust, a seat waiting for the blinds was never asked to act,
+    and a seat at a different table size is a different spot -- see
+    DEFAULT_TABLE_SIZE.
     """
-    size = """ AND h.table_session_id IN (
-                 SELECT table_session_id FROM table_sessions
-                  WHERE max_seats = ?)"""
-    row = conn.execute(f"""
-        SELECT
-          COUNT(*)                                              AS dealt,
-          SUM(CASE WHEN EXISTS(SELECT 1 FROM actions a
-                WHERE a.hand_id = hp.hand_id AND a.seat = hp.seat
-                  AND a.street = 'preflop' AND a.kind IN {VOLUNTARY})
-              THEN 1 ELSE 0 END)                                AS vpip,
-          SUM(CASE WHEN EXISTS(SELECT 1 FROM actions a
-                WHERE a.hand_id = hp.hand_id AND a.seat = hp.seat
-                  AND a.street = 'preflop' AND a.kind IN {AGGRESSIVE})
-              THEN 1 ELSE 0 END)                                AS pfr,
-          SUM(CASE WHEN EXISTS(SELECT 1 FROM actions a
-                WHERE a.hand_id = hp.hand_id AND a.seat = hp.seat
-                  AND a.street = 'flop')
-              THEN 1 ELSE 0 END)                                AS flop_acted
-          FROM hand_players hp
-          JOIN hands h ON h.hand_id = hp.hand_id
-         WHERE hp.player_id = ? AND {OK} AND hp.dealt_in = 1{size}""",
-        (player_id, max_seats)).fetchone()
+    out = battery.player_battery(conn, player_id, max_seats)
 
-    dealt = row["dealt"] or 0
     # How many hands were set aside, and why -- a rate with no denominator
     # beside it is the thing docs/stats.md exists to prevent.
     excluded = conn.execute("""
@@ -279,32 +216,13 @@ def player_stats(conn: sqlite3.Connection, player_id: str,
             ON ts.table_session_id = h.table_session_id
          WHERE hp.player_id = ?""", (max_seats, player_id)).fetchone()
 
-    sizes = table_sizes(conn, player_id)
-
-    return {
-        "dealt": dealt,
+    out.update({
         "excluded": {"flagged": excluded["flagged"] or 0,
                      "not_dealt": excluded["not_dealt"] or 0,
                      "other_table_size": excluded["other_size"] or 0},
-        # What these rates cover. Named on the page, because a VPIP with no
-        # table size attached to it is not a comparable number.
-        "table_size": max_seats,
-        "table_size_label": f"{max_seats}-max",
         # Every size this opponent was dealt at, so the page can say what is
         # being left out rather than quietly dropping it.
-        "table_sizes": sizes,
-        "min_hands": MIN_HANDS_FOR_A_RATE,
-        "rates": [
-            _rate(row["vpip"] or 0, dealt, "vpip", "VPIP",
-                  "Put money in preflop by choice. Blinds and antes do not "
-                  "count, so a big blind who checks is correctly 0."),
-            _rate(row["pfr"] or 0, dealt, "pfr", "PFR",
-                  "Raised preflop, in any spot."),
-            _rate(row["flop_acted"] or 0, dealt, "flop", "Acted on the flop",
-                  "Seen taking an action on the flop. A LOWER BOUND on "
-                  "seeing the flop, not the same stat: a player who saw it "
-                  "and was never caught acting is not counted."),
-        ],
+        "table_sizes": table_sizes(conn, player_id),
         # Stated on the page, not buried here. See the comment above.
         "size_note": (
             f"Rates cover {max_seats}-max tables only. Position is relative "
@@ -314,13 +232,16 @@ def player_stats(conn: sqlite3.Connection, player_id: str,
             "only ring this parser has calibrated, so hands at any other "
             "counted size are set aside rather than folded in."),
         "caveat": (
-            "VPIP and PFR are understated. Of the seat-hands with a flop "
-            "action in this corpus, 43% have no voluntary preflop action "
-            "recorded; most are the big blind checking for free, but those "
-            "in middle and late position could not have seen a flop without "
-            "acting. That is at least 9 missed actions, or 2.1 points of "
-            "VPIP, and it is a floor rather than an estimate."),
-    }
+            "PFR is a lower bound and nothing recovers it: it rests entirely "
+            "on reading a raise off the felt, and the bet label is unreadable "
+            "on roughly 60% of lit seat-frames. VPIP is a lower bound too, "
+            "but a shallower one -- holding cards on the flop proves money "
+            "went in voluntarily for everyone but the big blind, so most of "
+            "the hands a missed action would have lost are recovered by that "
+            "rule instead. What it still misses is a player who called "
+            "preflop and was gone before any flop frame was sampled."),
+    })
+    return out
 
 
 def player_sessions(conn: sqlite3.Connection, player_id: str,

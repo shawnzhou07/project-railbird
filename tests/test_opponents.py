@@ -256,6 +256,25 @@ if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q", "-s"]))
 
 
+def _flat(st):
+    """Every stat in the battery, by key, across all the street tabs."""
+    return {s["key"]: s for tab in st["tabs"] for s in tab["stats"]}
+
+
+def _raised_preflop(conn, hid, seat):
+    """Mark one seat-hand as having raised preflop, in the FLAG table.
+
+    The flags are computed once at load time from the hand record, which is
+    the whole point of the flag model -- so a row inserted into `actions`
+    afterwards is correctly invisible here. The mapping from an action to a
+    flag is tested in tests/test_stats_flags.py, where it lives; these tests
+    are about the aggregation and its denominators.
+    """
+    conn.execute("""UPDATE hand_player_stats SET vpip = 1, pfr = 1
+                     WHERE hand_id = ? AND seat = ?""", (hid, seat))
+    conn.commit()
+
+
 def test_stats_cover_one_table_size_and_say_which(tmp_path):
     """A VPIP with no table size attached is not a comparable number.
 
@@ -274,14 +293,12 @@ def test_stats_cover_one_table_size_and_say_which(tmp_path):
               AND h.validity = 'ok' AND hp.dealt_in = 1 LIMIT 1""").fetchone()
     session = conn.execute("SELECT table_session_id FROM hands WHERE hand_id = ?",
                            (hid,)).fetchone()[0]
-    conn.execute("""INSERT INTO actions (hand_id, street, seq, seat, kind, amount)
-                    VALUES (?, 'preflop', 0, ?, 'raise', 3.0)""", (hid, seat))
-    conn.commit()
+    _raised_preflop(conn, hid, seat)
 
     nine = player_stats(conn, pid, max_seats=9)
     assert nine["table_size"] == 9 and nine["table_size_label"] == "9-max"
     assert nine["dealt"] >= 1
-    assert {r["key"]: r for r in nine["rates"]}["vpip"]["k"] >= 1
+    assert _flat(nine)["vpip"]["k"] >= 1
 
     # Move that table to 6 seats. The 9-max rates must lose the hand entirely
     # rather than keep counting it, and it must show up as excluded.
@@ -296,7 +313,7 @@ def test_stats_cover_one_table_size_and_say_which(tmp_path):
     six = player_stats(conn, pid, max_seats=6)
     assert six["table_size_label"] == "6-max"
     assert six["dealt"] >= 1, "the hand went missing from its own table size"
-    assert {r["key"]: r for r in six["rates"]}["vpip"]["k"] >= 1
+    assert _flat(six)["vpip"]["k"] >= 1
 
     sizes = {t["max_seats"]: t["dealt"] for t in table_sizes(conn, pid)}
     assert 6 in sizes, sizes
@@ -321,14 +338,18 @@ def test_a_table_whose_size_was_never_established_is_not_counted_as_9max(tmp_pat
     assert st["excluded"]["other_table_size"] >= 1
 
 
-def test_player_stats_carry_an_interval_and_their_denominator(tmp_path):
+def test_every_rate_is_a_value_with_the_counts_behind_it(tmp_path):
     """A rate is the value and the counts behind it -- no interval.
 
     The 95% Wilson interval this page used to lead with was removed at the
     user's direction: judging a number against its sample size is the player's
     call, and k/n is what that needs. The page must not quietly grow one back.
+
+    Also pins the tabbed shape the page reads: one tab per street, each with
+    the stats that ARE computed and a list of the ones that are not, each with
+    its reason. A blocked stat must never arrive as a zero.
     """
-    from railbird.db.queries import MIN_HANDS_FOR_A_RATE, player_stats
+    from railbird.db.queries import player_stats
 
     conn, _ = _db(tmp_path)
     pid, hid, seat = conn.execute(
@@ -336,34 +357,48 @@ def test_player_stats_carry_an_interval_and_their_denominator(tmp_path):
              FROM hand_players hp JOIN hands h ON h.hand_id = hp.hand_id
             WHERE hp.player_id IS NOT NULL AND hp.is_hero = 0
               AND h.validity = 'ok' AND hp.dealt_in = 1 LIMIT 1""").fetchone()
-    # A raise is also a voluntary commitment, which is what makes PFR a
-    # subset of VPIP rather than a separate count.
-    conn.execute("""INSERT INTO actions (hand_id, street, seq, seat, kind, amount)
-                    VALUES (?, 'preflop', 0, ?, 'raise', 3.0)""", (hid, seat))
-    conn.commit()
-    st = player_stats(conn, pid)
-    rates0 = {r["key"]: r for r in st["rates"]}
-    assert rates0["vpip"]["k"] >= 1, "a recorded raise did not count as VPIP"
-    assert rates0["pfr"]["k"] >= 1
+    _raised_preflop(conn, hid, seat)
 
-    keys = {r["key"] for r in st["rates"]}
-    assert {"vpip", "pfr", "flop"} <= keys
-    for r in st["rates"]:
-        assert r["k"] <= r["n"], f"{r['key']} numerator exceeds denominator"
-        assert r["readable"] is (r["n"] >= MIN_HANDS_FOR_A_RATE)
+    st = player_stats(conn, pid)
+    assert [t["key"] for t in st["tabs"]] == \
+        ["preflop", "flop", "turn", "river", "showdown"]
+
+    flat = _flat(st)
+    assert flat["vpip"]["k"] >= 1, "a recorded raise did not count as VPIP"
+    assert flat["pfr"]["k"] >= 1
+    # The two presence stats are the ones Gate B bought, and WTSD is the stat
+    # the whole flag table was built for.
+    assert {"vpip", "pfr", "saw_flop", "fold_flop", "wtsd"} <= set(flat)
+
+    for key, r in flat.items():
         assert "lo" not in r and "hi" not in r, \
             "the confidence interval was removed on purpose"
+        if r["kind"] == "count":
+            assert r["n"] is None and r["value"] is None
+            continue
+        assert r["k"] <= r["n"], f"{key} numerator exceeds denominator"
+        assert r["readable"] is (r["n"] >= r["min_n"])
         if r["n"]:
             assert r["value"] == round(100 * r["k"] / r["n"], 1)
 
     # PFR is a subset of VPIP: raising is one way of putting money in.
-    rates = {r["key"]: r for r in st["rates"]}
-    assert rates["pfr"]["k"] <= rates["vpip"]["k"], \
+    assert flat["pfr"]["k"] <= flat["vpip"]["k"], \
         "someone raised preflop without voluntarily putting money in"
 
-    # The exclusions travel with the numbers, and the understatement is stated
+    # Blocked stats carry a reason and NO number. A zero would read as "never
+    # does it" rather than "never watched".
+    for tab in st["tabs"]:
+        assert tab["blocked"], f"{tab['key']} claims the whole battery works"
+        for b in tab["blocked"]:
+            assert b["reason"] and "label" in b
+            assert set(b) == {"label", "reason"}, "a blocked stat grew a value"
+    labels = {b["label"] for tab in st["tabs"] for b in tab["blocked"]}
+    assert "3Bet Preflop" in labels and "CBet Flop" in labels
+    assert any("Win %" == x for x in labels), "money stats must stay blocked"
+
+    # The exclusions travel with the numbers, and the lower bound is stated
     # rather than left for the reader to discover.
     assert "flagged" in st["excluded"] and "not_dealt" in st["excluded"]
-    assert "understated" in st["caveat"]
+    assert "lower bound" in st["caveat"]
     conn.close()
-    print("opponent stats           ok (value, counts, denominators)")
+    print("opponent stats           ok (tabs, value, counts, denominators)")

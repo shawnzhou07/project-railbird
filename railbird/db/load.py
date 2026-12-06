@@ -12,12 +12,13 @@ from pathlib import Path
 
 from ..export import read_hands
 from ..model import Hand
+from . import stats as stats_mod
 
 SCHEMA = Path(__file__).with_name("schema.sql")
 
 # Rebuilt from JSONL. Anything not listed here is user data and is kept.
 DERIVED_TABLES = [
-    "evidence", "occlusions", "actions", "hand_players",
+    "evidence", "occlusions", "actions", "hand_player_stats", "hand_players",
     "player_observations", "hands", "table_sessions", "videos",
 ]
 
@@ -317,6 +318,17 @@ def _load_hand(conn, hand: Hand, seen_videos: set[str], seen_sessions: set[str])
                    (hand_id, seat, name_raw, name_confidence) VALUES (?,?,?,?)""",
                 (hand.hand_id, s.seat, s.name_raw, s.name_confidence),
             )
+
+    # The stat flags, computed once per hand per player (docs/stats.md 2).
+    # Derived from the record that was just written, in the same pass, so the
+    # numerator and denominator of every rate come from the same hand.
+    cols = ",".join(stats_mod.COLUMNS)
+    marks = ",".join("?" * len(stats_mod.COLUMNS))
+    for r in stats_mod.rows(hand):
+        conn.execute(
+            f"INSERT OR REPLACE INTO hand_player_stats ({cols}) VALUES ({marks})",
+            tuple(r[c] for c in stats_mod.COLUMNS),
+        )
 
     for a in hand.actions:
         conn.execute(

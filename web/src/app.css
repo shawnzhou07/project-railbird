@@ -205,3 +205,9 @@ figure.ev figcaption { margin-top:.5rem; font-size:.74rem; line-height:1.5 }
   .stats { gap:1.25rem }
   .grid.kv th { width:auto }
 }
+
+/* The "not computed" list under each stat tab. Deliberately styled DOWN
+   rather than hidden: it is most of PT3's battery, and the shape of what is
+   missing is the most useful thing this page can say about itself. */
+.blocked-h { font-size:.85rem; font-weight:600; color:var(--dim);
+  text-transform:uppercase; letter-spacing:.04em; margin:1.4rem 0 .5rem }

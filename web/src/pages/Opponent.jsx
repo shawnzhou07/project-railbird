@@ -1,11 +1,13 @@
+import { useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { api } from '../lib/api.js'
 import { useAsync } from '../lib/useAsync.js'
 import { hms, pct, stake } from '../lib/format.js'
-import { Failed, Loading, Pill, Stat } from '../components.jsx'
+import { Failed, Loading, Pill, Stat, StatCell } from '../components.jsx'
 
 export default function Opponent() {
   const { id } = useParams()
+  const [tab, setTab] = useState('preflop')
   const { data, loading, error, reload } = useAsync(() => api.opponent(id), [id])
   if (loading && !data) return <Loading what="Loading opponent" />
   if (error) return <Failed error={error} onRetry={reload} />
@@ -86,29 +88,61 @@ export default function Opponent() {
             ? `, though ${stats.excluded.other_table_size} were dealt at other table sizes`
             : ''}.</p>
         ) : (
-          <table className="grid"><thead><tr>
-            <th>stat</th><th className="num">value</th><th className="num">n</th>
-          </tr></thead><tbody>
-            {stats.rates.map((r) => (
-              <tr key={r.key}>
-                <td><strong>{r.label}</strong>
-                  <div className="sub-line dim">{r.note}</div></td>
-                <td className="num">
-                  <span className={r.readable ? 'strong' : 'dim'}>
-                    {r.value == null ? '—' : `${r.value}%`}</span>
-                  {!r.readable && <div className="sub-line dim">too few hands</div>}
-                </td>
-                {/* Value and n, nothing between them. The confidence interval
-                    that used to sit here was removed deliberately: judging a
-                    number against its sample size is the player's call, not
-                    the page's. n is right there to judge it with. */}
-                <td className="num dim">{r.k} / {r.n}</td>
-              </tr>
+          <>
+            <div className="filters">
+              {stats.tabs.map((t) => (
+                <button key={t.key} type="button"
+                  className={`chip ${t.key === tab ? 'on' : ''}`}
+                  onClick={() => setTab(t.key)}>{t.label}</button>
+              ))}
+            </div>
+
+            {stats.tabs.filter((t) => t.key === tab).map((t) => (
+              <div key={t.key}>
+                <table className="grid"><thead><tr>
+                  <th>stat</th>
+                  {/* PT4's format: the rate without a percent sign, then the
+                      counts behind it. See StatCell. */}
+                  <th className="num">value (k/n)</th>
+                </tr></thead><tbody>
+                  {t.stats.map((s) => (
+                    <tr key={s.key}>
+                      <td><strong>{s.label}</strong>
+                        <div className="sub-line dim">{s.note}</div></td>
+                      <td className="num"><StatCell stat={s} /></td>
+                    </tr>
+                  ))}
+                </tbody></table>
+
+                {/* Listed, not hidden, and never as a zero. A zero would read
+                    as "this player never 3-bets" rather than "nobody
+                    watched", and the shape of what is missing is the most
+                    useful thing this page can say about itself. */}
+                <h3 className="blocked-h">Not computed{' '}
+                  <span className="dim">({t.blocked.length})</span></h3>
+                <table className="grid"><tbody>
+                  {t.blocked.map((b) => (
+                    <tr key={b.label}>
+                      <td className="dim">{b.label}</td>
+                      <td className="dim">{b.reason}</td>
+                    </tr>
+                  ))}
+                </tbody></table>
+              </div>
             ))}
-          </tbody></table>
+          </>
         )}
 
-        <p className="note"><strong>VPIP and PFR are understated.</strong> {stats.caveat}</p>
+        <p className="note"><strong>Never a bare percentage.</strong> The
+        counts beside each value are the sample it came from — left is the
+        rate, right is <code>made / opportunities</code>. A value greys out
+        below the hands it would need for even a ±{Math.round(100 * stats.half_width)} point
+        95% interval at that stat&apos;s typical rate, which is a floor on
+        absurdity rather than on usefulness.</p>
+
+        <p className="note"><strong>PFR is a lower bound.</strong> {stats.caveat}</p>
+
+        <p className="note">{stats.position_note}</p>
 
         <p className="note">{stats.size_note}</p>
 
@@ -123,13 +157,6 @@ export default function Opponent() {
             by table and seat, so unstated exclusions bias exactly the figures
             these are for.</p>
         )}
-
-        <p className="note"><strong>Deliberately absent:</strong> WTSD%, 3bet%,
-        CBet%, aggression factor and every $-denominated stat. The first three
-        need the ORDER of actions within a street, which 1 fps does not witness
-        for every hand. The money stats need to know who won the pot, and no
-        per-player amount-won exists anywhere in the schema. They are not a
-        query away; see <code>docs/stats.md</code>.</p>
       </section>
 
       <section className="card">
