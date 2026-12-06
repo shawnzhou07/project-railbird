@@ -873,3 +873,62 @@ def test_a_plate_that_was_never_judged_is_not_a_player_still_in_the_hand():
     assert by[2].has_cards is None, \
         "a plate nobody could read must not be reported as still in the hand"
     print("unjudged plate           ok (unknown, not a survivor)")
+
+
+def test_consecutive_hands_audit_each_others_buttons():
+    """The one audit this project gets for free.
+
+    The button advances exactly one OCCUPIED seat per hand, clockwise, and the
+    occupied seats are known -- so consecutive hands at one table check each
+    other with no ground truth anywhere. Measured across two videos, 92
+    adjacent pairs: 66 step by exactly one, 15 do not move at all, which no
+    two real consecutive hands do, and 11 jump further. Position is `seats off
+    the button`, so one seat out swaps the buckets rather than blurring them.
+
+    Blame is localised. A hand both its neighbours contradict is the wrong
+    one; a hand that agrees with one side is merely next to the error, and
+    flagging both ends of every disagreement would double the fault.
+    """
+    from railbird.tracker import POSITION, _audit_buttons
+    from railbird.model import Hand, Seat, TableId
+
+    def h(button, seats=(1, 2, 3, 4)):
+        return Hand(hand_id=f"h{button}", video_id="v", table_session_id="ts",
+                    table=TableId(game="NLHA", pool="Purple", table_no="1",
+                                  sb=0.25, bb=0.5, ante=0.1, bracket_n=9),
+                    frame_start=0, frame_end=9, button_seat=button,
+                    seats=[Seat(seat=n, dealt_in=True) for n in seats],
+                    board=[])
+
+    def flagged(hands):
+        _audit_buttons(hands)
+        return [n for n, x in enumerate(hands)
+                if any(o.breaks == POSITION for o in x.occlusions)]
+
+    # A clean orbit: 1 -> 2 -> 3 -> 4, every hand confirmed by a neighbour.
+    assert flagged([h(1), h(2), h(3), h(4)]) == []
+
+    # Confirmation from one side is enough: the first and last hand of a
+    # session have one neighbour and no more is available. Here the last hand
+    # skips a chair -- possible, since a player can leave -- so nothing
+    # confirms it and only it is flagged.
+    assert flagged([h(1), h(2), h(4)]) == [2]
+
+    # A button outside the ring either hand witnessed cannot be compared at
+    # all, so it confirms nothing and is not refuted by anything.
+    assert flagged([h(1), h(2), h(9)]) == []
+
+    # Nothing here corroborates anything: the steps are 3 and 3, both of which
+    # are possible on their own, so no hand can be trusted and all three say
+    # so. Pinning it on the middle hand would be a guess about which read was
+    # bad.
+    assert flagged([h(1), h(4), h(3)]) == [0, 1, 2]
+
+    # A button that does not move at all. Both hands lose their positions:
+    # either one button is misread or the two records are one hand, and
+    # neither can be told from inside the pair.
+    assert flagged([h(1), h(2), h(2), h(3)]) == [1, 2]
+
+    # With no neighbour to ask, there is nothing to say.
+    assert flagged([h(7)]) == []
+    print("button audit             ok (blame localised to the odd hand)")

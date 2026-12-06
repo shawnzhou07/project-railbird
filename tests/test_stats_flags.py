@@ -215,3 +215,53 @@ def test_every_declared_column_is_filled_for_every_seat():
     at load time on a corpus, not here. Pin it here instead."""
     for r in stats.rows(_hand([_seat(0), _seat(3, dealt_in=False)], button=0)):
         assert set(r) == set(stats.COLUMNS), set(r) ^ set(stats.COLUMNS)
+
+
+def test_a_full_ring_gets_positions_like_any_other():
+    """Nine dealt at a nine-max table is the commonest hand there is.
+
+    The guard against an impossible ring read `> BB_POSITION` and so refused
+    every full ring -- 62 of 108 hands on two videos, all of them nine dealt
+    at nine-max, which took position coverage down to 24% of dealt seat-hands
+    from the 84% it should be. A ring of n produces non-blind positions from
+    n - 3 down to 1, so nothing can collide with the big blind's pinned 8
+    until eleven are dealt.
+    """
+    seats = [_seat(n) for n in range(1, 10)]
+    pos = stats.positions(_hand(seats, button=1))
+    assert pos[1] == 0, pos                      # button
+    assert pos[2] == stats.SB_POSITION, pos
+    assert pos[3] == stats.BB_POSITION, pos
+    # then under the gun round to the cutoff, which at nine-handed is 6 down
+    # to 1 -- never 8 or 9, so no blind number is reachable
+    assert [pos[n] for n in range(4, 10)] == [6, 5, 4, 3, 2, 1], pos
+    assert sorted(v for v in pos.values()) == [0, 1, 2, 3, 4, 5, 6, 8, 9]
+
+    # Eleven dealt is where a non-blind position WOULD collide with the big
+    # blind, and that is where it must refuse.
+    big = [_seat(n) for n in range(1, 12)]
+    assert set(stats.positions(
+        _hand(big, button=1)).values()) == {None}, "eleven must refuse"
+
+
+def test_a_button_its_neighbours_contradict_positions_nobody():
+    """The button advances exactly one occupied seat per hand, so consecutive
+    hands audit each other with no ground truth. 66 of 92 adjacent pairs step
+    by one; 15 do not move at all, which no two real hands do. The hand
+    tracker._audit_buttons flags for it keeps its actions and loses its
+    positions -- a suspect button swaps position buckets rather than blurring
+    them."""
+    from railbird.model import Occlusion
+
+    seats = [_seat(n) for n in range(1, 10)]
+    h = _hand(seats, button=1)
+    assert stats.positions(h)[1] == 0
+
+    h.occlusions.append(Occlusion(
+        frame_start=0, frame_end=9, region="button",
+        cause="contradictory record", cost="button read as seat 1, which is "
+        "not one seat on from the hand before", breaks="position"))
+    assert set(stats.positions(h).values()) == {None}, stats.positions(h)
+    # ...but the hand still reports its own betting.
+    rows = _by_seat(h)
+    assert rows[1]["vpip_opp"] == 1, rows[1]

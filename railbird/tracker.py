@@ -604,13 +604,78 @@ def build_hands(session: TableSession, *,
             session_seats[st.seat].append(st)
     hero_seated = _hero_seat(session_seats) is not None
 
-    return [
+    hands = [
         _hand(session, g, fps=fps,
               truncated_start=(i == 0),
               truncated_end=(i == len(groups) - 1),
               hero_seated=hero_seated)
         for i, g in enumerate(groups)
     ]
+    _audit_buttons(hands)
+    return hands
+
+
+def _audit_buttons(hands: list[Hand]) -> None:
+    """Flag a button its neighbours contradict.
+
+    The rules give an audit that needs no ground truth: within one table
+    session the button advances exactly one OCCUPIED seat per hand, clockwise,
+    and the occupied seats are known. So consecutive hands check each other.
+
+    Measured across two videos, 92 adjacent pairs: 66 step by exactly one
+    (71.7%), 15 do not move at all -- which no two real consecutive hands do
+    -- and 11 jump further. Position is `seats off the button`, so a button
+    one seat out does not blur the buckets, it SWAPS them, and that rate is
+    too high to publish anything positional against.
+
+    Blame is localised rather than spread. A hand sitting between two
+    neighbours it both contradicts is the wrong one; a hand that agrees with
+    one side and not the other is simply adjacent to the error, and flagging
+    both ends would double every fault. So a hand is flagged only when it
+    satisfies NONE of the adjacency constraints available to it.
+
+    A step of more than one is not necessarily wrong -- a player between the
+    two seats may have left -- so it is counted as satisfying nothing rather
+    than as a contradiction in itself, and a hand with such a step on one side
+    and a clean step on the other is left alone.
+    """
+    def step(a: Hand, b: Hand) -> str | None:
+        """What the pair (a, b) says about both their buttons, or None if the
+        two cannot be compared at all."""
+        if a.button_seat is None or b.button_seat is None:
+            return None
+        ring = sorted({s.seat for s in a.seats if s.dealt_in is not False}
+                      | {s.seat for s in b.seats if s.dealt_in is not False})
+        if a.button_seat not in ring or b.button_seat not in ring:
+            return None
+        moved = (ring.index(b.button_seat) - ring.index(a.button_seat)) % len(ring)
+        if moved == 1:
+            return "confirm"
+        if moved == 0:
+            return "contradict"
+        return "neutral"
+
+    for n, h in enumerate(hands):
+        checks = [c for c in (step(hands[n - 1], h) if n else None,
+                              step(h, hands[n + 1]) if n + 1 < len(hands)
+                              else None)
+                  if c is not None]
+        # A step of zero outranks any confirmation from the other side: the
+        # button cannot stay put between two real hands, so one of the pair is
+        # wrong whatever its far neighbour says. This is the commonest fault
+        # of the three -- 15 of 92 pairs -- and a rule that merely declined to
+        # confirm would let every one of them through, since each hand of such
+        # a pair is still confirmed on its outer side.
+        if "contradict" not in checks and (not checks or "confirm" in checks):
+            continue
+        h.occlusions.append(Occlusion(
+            frame_start=h.frame_start, frame_end=h.frame_end,
+            region="button",
+            cause=CONTRADICTION,
+            cost=f"button read as seat {h.button_seat}, which is not one seat "
+                 f"on from the hand before or one seat before the hand after; "
+                 f"positions in this hand cannot be trusted",
+            breaks=POSITION))
 
 
 def _hero_seat(per_seat: dict[int, list]) -> int | None:
@@ -954,7 +1019,16 @@ HERO = "hero"           # which seat was the hero's
 # Gate B -- WTSD, Fold River, Saw Showdown -- which must read such a hand as
 # unknown rather than as "nobody got there".
 OUTCOME = "outcome"
-BREAKS = (RECORD, ACTIONS, IDENTITY, CARDS, HERO, OUTCOME)
+# WHERE a seat sat relative to the button, and so the order of the betting.
+# The actions themselves can be perfectly well observed -- who put in what,
+# and when -- while the button that turns them into positions and into a
+# clockwise cycle is a seat out. Does NOT demote for that reason: a hand with
+# a suspect button still witnesses its own betting, and VPIP and PFR do not
+# ask where anyone sat. What it blocks is everything that does -- stats.
+# positions refuses outright, which takes down steal, blind defence and the
+# positional splits with it.
+POSITION = "position"
+BREAKS = (RECORD, ACTIONS, IDENTITY, CARDS, HERO, OUTCOME, POSITION)
 DEMOTES = (RECORD, ACTIONS)
 
 

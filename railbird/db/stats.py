@@ -89,14 +89,23 @@ def positions(hand: m.Hand) -> dict[int, int | None]:
     Returns None for every seat unless the button is known AND is itself one
     of the dealt seats. A wrong button shifts every position in the hand by
     one, which moves hands between position buckets rather than blurring
-    them, so a button that cannot be trusted yields no positions at all. Its
-    documented failure is a single-frame excursion to a neighbour
-    (tracker.py), and the rate of that is NOT MEASURED -- nothing split by
-    position should be published before it is.
+    them, so a button that cannot be trusted yields no positions at all.
+
+    That rate is now measured, and it is high. The button advances exactly one
+    occupied seat per hand, so consecutive hands at one table audit each other
+    with no ground truth needed: across two videos, 66 of 92 adjacent pairs
+    step by exactly one, 15 do not move at all -- which no two real
+    consecutive hands do -- and 11 jump further. tracker._audit_buttons flags
+    the hand its neighbours contradict and this refuses to position it.
     """
     dealt = sorted(s.seat for s in hand.seats if s.dealt_in is True)
     out: dict[int, int | None] = {s.seat: None for s in hand.seats}
     if hand.button_seat is None or hand.button_seat not in dealt:
+        return out
+    # The neighbouring hands say this button is in the wrong chair; see
+    # tracker._audit_buttons. It cannot say WHICH of the two is wrong, so
+    # neither is positioned.
+    if any(o.breaks == "position" for o in hand.occlusions):
         return out
     # Heads-up collapses the blinds onto the button and PT3's numbering for it
     # is not something to guess at. The corpus is 9-max; leave it unknown.
@@ -110,7 +119,13 @@ def positions(hand: m.Hand) -> dict[int, int | None]:
     # that is indistinguishable from the big blind.
     if hand.max_seats and len(dealt) > hand.max_seats:
         return out
-    if len(dealt) > BB_POSITION:
+    # Backstop for a table whose chair count never read. The largest non-blind
+    # position a ring of n produces is n - 3, so it collides with the big
+    # blind's pinned 8 only from eleven dealt up. This said `> BB_POSITION`
+    # and refused every FULL RING -- 62 of 108 hands on two videos, all of
+    # them nine dealt at nine-max tables, which is the single commonest hand
+    # there is. Nine dealt tops out at the cutoff+3 = 6.
+    if len(dealt) > BB_POSITION + 2:
         return out
     b = dealt.index(hand.button_seat)
     ring = dealt[b:] + dealt[:b]        # button first, then clockwise
