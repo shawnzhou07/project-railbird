@@ -285,9 +285,11 @@ def _load_hand(conn, hand: Hand, seen_videos: set[str], seen_sessions: set[str])
 
     for o in hand.occlusions:
         conn.execute(
-            """INSERT INTO occlusions (hand_id, frame_start, frame_end, region, cause, cost)
-               VALUES (?,?,?,?,?,?)""",
-            (hand.hand_id, o.frame_start, o.frame_end, o.region, o.cause, o.cost),
+            """INSERT INTO occlusions
+               (hand_id, frame_start, frame_end, region, breaks, cause, cost)
+               VALUES (?,?,?,?,?,?,?)""",
+            (hand.hand_id, o.frame_start, o.frame_end, o.region, o.breaks,
+             o.cause, o.cost),
         )
 
     for e in hand.evidence:

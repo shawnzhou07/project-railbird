@@ -795,10 +795,10 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
     hand.validity, faults = _validity(hand, truncated_start, truncated_end,
                                       buttons=len(settled) or 1,
                                       hero_seated=hero_seated)
-    for cause, cost in faults:
+    for cause, cost, breaks in faults:
         hand.occlusions.append(Occlusion(
             frame_start=start, frame_end=end, region="hand",
-            cause=cause, cost=cost))
+            cause=cause, cost=cost, breaks=breaks))
     return hand
 
 
@@ -824,6 +824,29 @@ def _occlusions(g: list[Observation]) -> list[Occlusion]:
 INCOMPLETE = "incomplete record"
 CONTRADICTION = "contradictory record"
 
+# What a fault BREAKS, as opposed to what it cost. `cost` says what was lost;
+# this says who should care, from a closed set, so that a query can ask for
+# the records it can actually use instead of only the perfect ones.
+#
+# Only RECORD and ACTIONS demote a hand below `ok`. The reasoning is the
+# occlusion rule in CLAUDE.md turned on itself: occlusion is not random, it
+# follows particular tables and seats, so excluding hands on grounds that do
+# not affect the question being asked biases exactly the per-position
+# denominators the rule exists to protect. A hand whose hero hole card went
+# unread tells you everything about how the opponents bet; dropping it from
+# an opponent's VPIP buys nothing and costs a biased sample.
+#
+# Nothing is discarded either way -- every fault is still written to
+# `occlusions`, with this tag beside it, so any of these can be filtered on
+# directly and the decision is reversible.
+RECORD = "record"       # not one hand, or self-contradictory: trust none of it
+ACTIONS = "actions"     # who acted, in what order, for how much
+IDENTITY = "identity"   # which player sat at a seat
+CARDS = "cards"         # hole cards or board: review and showdown
+HERO = "hero"           # which seat was the hero's
+BREAKS = (RECORD, ACTIONS, IDENTITY, CARDS, HERO)
+DEMOTES = (RECORD, ACTIONS)
+
 
 def _validity(hand: Hand, truncated_start: bool, truncated_end: bool,
               buttons: int = 1,
@@ -843,13 +866,15 @@ def _validity(hand: Hand, truncated_start: bool, truncated_end: bool,
     and is never dropped -- but they want different repairs, so they are
     labelled differently rather than pooled.
     """
-    faults: list[tuple[str, str]] = []
+    faults: list[tuple[str, str, str]] = []
     if truncated_start:
-        faults.append((INCOMPLETE, "hand begins before the observed span"))
+        faults.append((INCOMPLETE, "hand begins before the observed span",
+                       ACTIONS))
     if truncated_end:
-        faults.append((INCOMPLETE, "hand ends after the observed span"))
+        faults.append((INCOMPLETE, "hand ends after the observed span",
+                       ACTIONS))
     if hand.button_seat is None:
-        faults.append((INCOMPLETE, "button seat never read"))
+        faults.append((INCOMPLETE, "button seat never read", ACTIONS))
     # The button advances exactly once per hand, so a record whose frames show
     # it settled in two places holds two hands. This is a rule, not a
     # threshold, and it is the only direct test for a merge there is.
@@ -864,7 +889,7 @@ def _validity(hand: Hand, truncated_start: bool, truncated_end: bool,
     if buttons > 1:
         faults.append((CONTRADICTION,
                        f"the button settles in {buttons} places, so this is "
-                       f"more than one hand in one record"))
+                       f"more than one hand in one record", RECORD))
     # Only a missing hero the table actually HAD is a fault. A session spent
     # watching a table -- waiting for a seat, or filming it -- has no hero in
     # any of its hands, and flagging all of them says the parse failed when it
@@ -878,17 +903,17 @@ def _validity(hand: Hand, truncated_start: bool, truncated_end: bool,
     # rather than hiding a real miss -- and it is the honest limit of a signal
     # that cannot tell "absent" from "unread" within a single hand.
     if hand.hero_seat is None and hero_seated:
-        faults.append((INCOMPLETE, "hero seat never read"))
+        faults.append((INCOMPLETE, "hero seat never read", HERO))
     unread = [s.seat for s in hand.seats if s.name_raw is None]
     if unread:
         faults.append((INCOMPLETE, "seats present but unreadable: "
-                       + ", ".join(str(i) for i in unread)))
+                       + ", ".join(str(i) for i in unread), IDENTITY))
     # One card of a two-card hand is not a hand. It is kept -- it is real
     # evidence of what was exposed -- but it must not read as complete.
     half = [s.seat for s in hand.seats if s.hole_cards and len(s.hole_cards) < 2]
     if half:
         faults.append((INCOMPLETE, "only one of two hole cards read at seats: "
-                       + ", ".join(str(i) for i in half)))
+                       + ", ".join(str(i) for i in half), CARDS))
     # A board is dealt 3 then 1 then 1, so it is 0, 3, 4 or 5 cards and never
     # anything else. The board kept is the FULLEST seen across the hand, so a
     # count of 1 or 2 does not mean a street was caught mid-deal -- it means
@@ -896,8 +921,13 @@ def _validity(hand: Hand, truncated_start: bool, truncated_end: bool,
     # catches are the one a tournament overlay sat across, and one of them was
     # being reported `ok` with a third of its flop missing.
     if len(hand.board) in (1, 2):
+        # ACTIONS, not CARDS: the board is what says which street an action
+        # belongs to, so a board that cannot be read leaves every action after
+        # it attributed to a street that may be wrong. Missing hole cards cost
+        # only the review; a missing board costs the betting record.
         faults.append((INCOMPLETE,
-                       f"board shows {len(hand.board)} cards, which no street deals"))
+                       f"board shows {len(hand.board)} cards, which no street "
+                       f"deals", ACTIONS))
     # The same card cannot be in two places at once. This does not say WHICH
     # read is wrong, only that one of them is, so the hand must stop reading
     # as complete.
@@ -907,11 +937,13 @@ def _validity(hand: Hand, truncated_start: bool, truncated_end: bool,
     twice = sorted(c for c, n in seen.items() if n > 1 and "?" not in c)
     if twice:
         faults.append((CONTRADICTION,
-                       "card read in two places at once: " + ", ".join(twice)))
+                       "card read in two places at once: " + ", ".join(twice),
+                       RECORD))
 
     if not hand.seats or hand.table is None:
-        return "invalid", faults or [(INCOMPLETE, "no seats read")]
-    return ("partial" if faults else "ok"), faults
+        return "invalid", faults or [(INCOMPLETE, "no seats read", RECORD)]
+    demoting = [f for f in faults if f[2] in DEMOTES]
+    return ("partial" if demoting else "ok"), faults
 
 
 def track(states: list[FrameState], video_id: str, *,

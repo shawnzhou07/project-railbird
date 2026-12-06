@@ -113,6 +113,7 @@ CREATE TABLE IF NOT EXISTS occlusions (
     frame_start     INTEGER,
     frame_end       INTEGER,
     region          TEXT,
+    breaks          TEXT,   -- which use of the record this breaks; tracker.BREAKS
     cause           TEXT,
     cost            TEXT
 );

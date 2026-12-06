@@ -11,7 +11,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from railbird.frame import FrameState, SeatState, TableState
 from railbird.model import TableId
-from railbird.tracker import (_runs, _stable_buttons, build_hands, hand_boundaries,
+from railbird.tracker import (BREAKS, _runs, _stable_buttons, build_hands,
+                              hand_boundaries,
                               table_sessions)
 
 T1 = TableId("NLHA", "Purple", "08", 0.25, 0.50, 0.10, bracket_n=9)
@@ -429,16 +430,24 @@ def test_a_table_the_hero_never_sat_at_does_not_flag_for_a_missing_hero():
                     button_seat=3, seats=[Seat(seat=1, name_raw="x")],
                     board=[])
 
+    from railbird.tracker import HERO
+
     seated, faults = _validity(a_hand(), False, False, hero_seated=True)
-    assert any("hero" in cost for _, cost in faults), \
+    hero_faults = [f for f in faults if "hero" in f[1]]
+    assert hero_faults, \
         "a hero who was at the table and went unread is still a fault"
-    assert seated == "partial"
+    assert hero_faults[0][2] == HERO, hero_faults
+    # Recorded, but it does NOT demote the hand: which seat was the hero's
+    # says nothing about how the opponents bet, and excluding the hand from
+    # an opponent's denominator for it biases the sample for no gain. The
+    # fault is in `occlusions` either way, so this is reversible.
+    assert seated == "ok", seated
 
     watching, faults = _validity(a_hand(), False, False, hero_seated=False)
-    assert not any("hero" in cost for _, cost in faults), \
+    assert not any("hero" in cost for _, cost, _breaks in faults), \
         "a table the hero never sat at must not flag for a missing hero"
     assert watching == "ok", "nothing else about the hand was wrong"
-    print("railing a table reads ok; a missed hero still flags")
+    print("railing a table raises nothing; a missed hero flags but does not demote")
 
 
 def test_a_boundary_is_not_believed_while_cards_are_on_the_felt():
@@ -606,3 +615,59 @@ def test_the_button_never_returns_to_a_seat_it_left():
     assert runs([3] * 2 + [4] * 9 + [3] * 2) == [3, 4, 3]
     # A gap does not end a run -- the button is occluded exactly when it moves.
     assert runs([3] * 4 + [None] * 3 + [3] * 4) == [3]
+
+
+def test_only_a_fault_that_breaks_the_betting_demotes_a_hand():
+    """`ok` answers "can I trust this for what I am asking", not "is every
+    field present".
+
+    This is the occlusion rule in CLAUDE.md turned on itself. Occlusion is not
+    random -- it follows particular tables and seats -- so excluding hands on
+    grounds that do not affect the question biases exactly the per-position
+    denominators the rule exists to protect. Measured over the corpus of 1694
+    hands: 165 were `partial` solely because one of the hero's two hole cards
+    went unread, and 147 solely because a seat plate could not be read. Not
+    one of those says anything about how the opponents bet.
+
+    Every fault is still written to `occlusions` with its tag beside it, so
+    none of this is discarded and all of it is filterable.
+    """
+    from railbird.model import Hand, Seat, TableId
+    from railbird.tracker import ACTIONS, CARDS, DEMOTES, HERO, IDENTITY, _validity
+
+    def a_hand(**kw):
+        base = dict(hand_id="h", video_id="v", table_session_id="ts",
+                    table=TableId(game="NLHA", pool="Purple", table_no="23",
+                                  sb=0.25, bb=0.5, ante=0.1, bracket_n=9),
+                    frame_start=0, frame_end=10, hero_seat=4, button_seat=3,
+                    seats=[Seat(seat=1, name_raw="x")], board=[])
+        return Hand(**(base | kw))
+
+    # Peripheral: recorded, tagged, and the hand stays usable.
+    half = a_hand(seats=[Seat(seat=1, name_raw="x", hole_cards=["Ah"])])
+    v, faults = _validity(half, False, False)
+    assert v == "ok", (v, faults)
+    assert [f[2] for f in faults] == [CARDS], faults
+
+    nameless = a_hand(seats=[Seat(seat=1, name_raw=None)])
+    v, faults = _validity(nameless, False, False)
+    assert v == "ok", (v, faults)
+    assert [f[2] for f in faults] == [IDENTITY], faults
+
+    # Betting: demotes, because the action record itself is incomplete.
+    v, faults = _validity(a_hand(), True, False)
+    assert v == "partial", (v, faults)
+    assert [f[2] for f in faults] == [ACTIONS], faults
+
+    v, faults = _validity(a_hand(button_seat=None), False, False)
+    assert v == "partial" and faults[0][2] == ACTIONS, faults
+
+    # A board no street can deal is ACTIONS, not CARDS: the board is what says
+    # which street an action belongs to.
+    v, faults = _validity(a_hand(board=["Ah", "Kd"]), False, False)
+    assert v == "partial", (v, faults)
+    assert [f[2] for f in faults] == [ACTIONS], faults
+
+    # Every tag a fault can carry is either known to demote or known not to.
+    assert set(DEMOTES) <= set(BREAKS)
+    assert HERO not in DEMOTES and CARDS not in DEMOTES and IDENTITY not in DEMOTES

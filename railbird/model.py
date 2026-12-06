@@ -63,7 +63,14 @@ class Occlusion:
     frame_end: int
     region: str              # e.g. "seat:4", "board", "pot"
     cause: str | None = None # e.g. "dialog", "window-overlap", "cursor"
-    cost: str | None = None  # what became unknowable
+    cost: str | None = None  # what became unknowable, in words
+    # Which USE of the record this breaks, from the closed set in tracker.BREAKS.
+    # `cost` says what was lost; this says who should care. A hand is only
+    # demoted below `ok` by a fault that breaks the record itself or its
+    # actions -- a missing hole card does not make the betting untrustworthy,
+    # and excluding the hand for one biases the very denominators the
+    # occlusion rule exists to protect.
+    breaks: str | None = None
 
 
 @dataclass
