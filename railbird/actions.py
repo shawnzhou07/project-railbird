@@ -453,6 +453,16 @@ def _flush(actions: list[Action], pending: list[tuple[int, Action]],
     walk puts first might instead have been responding to the aggression, so
     it is AMBIGUOUS. Nothing downstream has to treat those three alike, and
     anything that needs to know who the aggressor was should not.
+
+    The whole frame is ambiguous, not the part of it before the aggressor.
+    Narrowing it that way looks right and is not: the aggressor's own place
+    is in doubt too. Seat 8 bets 3 and seat 1 calls 3 in one frame, with the
+    walk putting 8 first -- but "8 checks, 1 bets 3, 8 calls 3" fits the same
+    pixels, the check being invisible, and then 8 is the caller and 1 the
+    aggressor. A fold is no safer: a seat that folds cannot act twice, but its
+    fold can fall on either side of the raise, having called or checked
+    earlier unobserved. Once a raise is in the frame the only reading that
+    does not require an unseen action is the walk's, and that is not evidence.
     """
     if not pending:
         return seq
