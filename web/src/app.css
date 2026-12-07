@@ -211,3 +211,10 @@ figure.ev figcaption { margin-top:.5rem; font-size:.74rem; line-height:1.5 }
    missing is the most useful thing this page can say about itself. */
 .blocked-h { font-size:.85rem; font-weight:600; color:var(--dim);
   text-transform:uppercase; letter-spacing:.04em; margin:1.4rem 0 .5rem }
+
+/* The positional matrix is ten columns wide, so it gets tighter padding than
+   the ordinary grid and scrolls sideways on a narrow window rather than
+   wrapping -- a wrapped cell loses the row-wise comparison the table is for. */
+table.grid.pos { font-size:.84rem }
+.grid.pos th, .grid.pos td { padding:.4rem .45rem }
+.grid.pos td:first-child, .grid.pos th:first-child { white-space:nowrap }

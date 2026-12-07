@@ -3,7 +3,7 @@ import { Link, useParams } from 'react-router-dom'
 import { api } from '../lib/api.js'
 import { useAsync } from '../lib/useAsync.js'
 import { hms, pct, stake } from '../lib/format.js'
-import { Failed, Loading, Pill, Stat, StatCell } from '../components.jsx'
+import { Failed, Loading, Pill, PosCell, Stat, StatCell } from '../components.jsx'
 
 // Blocked stats collapse to one row per reason: they are blocked in groups,
 // because each reason is one thing the parser cannot see.
@@ -163,7 +163,39 @@ export default function Opponent() {
 
         <p className="note"><strong>PFR is a lower bound.</strong> {stats.caveat}</p>
 
-        <p className="note">{stats.position_note}</p>
+        {/* Positions are COLUMNS and stats are rows, not the other way
+            round: the comparison a positional table exists for is one stat
+            read across the ring, and the stat labels are far too long to be
+            column headers. Order is the order of action, under the gun
+            first, so the row reads the way the hand is played. */}
+        {!!stats.positions.buckets.length && (
+          <>
+            <h3>By position</h3>
+            <table className="grid pos"><thead><tr>
+              <th>stat</th>
+              {stats.positions.buckets.map((b) => (
+                <th key={b.position} className="num">{b.label}
+                  <div className="sub-line dim">{b.dealt}</div></th>
+              ))}
+            </tr></thead><tbody>
+              {stats.positions.stats.map((s, i) => (
+                <tr key={s.key}>
+                  <td><strong>{s.label}</strong></td>
+                  {stats.positions.buckets.map((b) => (
+                    <td key={b.position} className="num">
+                      <PosCell stat={b.stats[i]} /></td>
+                  ))}
+                </tr>
+              ))}
+            </tbody></table>
+          </>
+        )}
+
+        <p className="note"><strong>Position.</strong> {stats.position_note}
+          {!!stats.positions.unpositioned && (
+            <> {stats.positions.unpositioned} seat-hand(s) carry no position
+            and are absent from the split above.</>
+          )}</p>
 
         <p className="note">{stats.size_note}</p>
 

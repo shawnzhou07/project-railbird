@@ -95,6 +95,14 @@ CHECKS = ("needs checks, which leave no label on the felt and are the worst-"
           "detected action there is -- a ratio over them is biased, not noisy")
 MONEY = ("needs the pot attributed to a player. No such field and no detector "
          "exists anywhere in this system (Gate C)")
+# AF is (bets + raises) / calls and so does not touch a check, which is why it
+# is split out from AFq rather than sharing its reason. What blocks it is
+# different and weaker: every term is a lower bound, and the three are not
+# under-detected at the same rate, so the ratio is skewed by an unknown
+# factor rather than merely noisy. Measurable, and not measured.
+COUNTS_BIAS = ("every term is a count of what was SEEN, and bets, raises and "
+               "calls are not under-detected at the same rate -- the ratio "
+               "is skewed by an unmeasured factor, not just noisy")
 
 # Said once per tab rather than on every count row. It applies to all of
 # them equally and the repetition buried the stats.
@@ -148,6 +156,51 @@ def _street_tab(key, label, letter, saw, fold, fold_opp, saw_typical,
     }
 
 
+# Named only where the name does not depend on how many were dealt. Position
+# is seats off the button over the DEALT ring, so at a nine-max table with
+# five dealt, position 2 is under the gun and not the hijack -- fixed
+# nine-handed names would be wrong on every short-handed hand. The button, the
+# blinds and the cutoff are the same chair whatever the ring size; everything
+# else is quoted as the distance it actually is.
+POSITION_LABELS = {0: "BTN", 1: "CO", 8: "BB", 9: "SB"}
+POSITION_SEQUENCE = [7, 6, 5, 4, 3, 2, 1, 0, 9, 8]
+
+
+def position_label(p: int) -> str:
+    return POSITION_LABELS.get(p) or f"{p} off BTN"
+
+
+# Why this is now offered, when the comment it replaces said it never would
+# be. It said position depends on the button, whose failure mode is a
+# single-frame excursion to a neighbouring seat, and that the error rate had
+# not been measured. Both halves have since changed:
+#
+#   * It is measured. Consecutive hands at one table audit each other -- the
+#     button advances exactly one OCCUPIED seat per hand, which is a rule of
+#     poker and needs no ground truth. 153 of 228 adjacent pairs (67.1%) step
+#     by exactly one.
+#   * The 33% that fail no longer reach here. tracker._audit_buttons flags a
+#     hand whose button either contradicts a neighbour or is corroborated by
+#     none, and stats.positions refuses to assign any position at all on a
+#     flagged hand -- so an unaudited button yields NULL, not a guess. The
+#     buckets below are built from the hands that passed.
+#
+# What is left is the honest cost, and it is a sample-size cost rather than a
+# correctness one: splitting into nine buckets divides the rows by nine, so
+# most cells sit under their `min_n` and are greyed out. That is the same
+# rule every other number on the page obeys.
+POSITION_NOTE = (
+    "Split by position, over the hands whose button was corroborated by the "
+    "hand before or after it at the same table -- the button advances one "
+    "occupied seat per hand, so consecutive hands check each other without "
+    "any ground truth. 67% of adjacent pairs agree; a hand that contradicts "
+    "its neighbour or is corroborated by none gets no position at all rather "
+    "than a guessed one, and is counted below as unpositioned. Each bucket "
+    "holds roughly a ninth of the rows, so expect most cells to sit under "
+    "their minimum sample and be greyed out: that is the split costing "
+    "sample, not accuracy.")
+
+
 def tabs() -> list[dict]:
     """The battery, grouped the way PT4 groups it: one tab per street."""
     return [
@@ -186,8 +239,12 @@ def tabs() -> list[dict]:
                 ("Fold BB to Steal", ORDER),
                 ("Fold BB to SB Steal", ORDER),
                 ("Steal Success", ORDER),
-                ("VP$IP SB", ORDER),
-                ("AF / AFq Preflop", CHECKS),
+                # VP$IP SB is not an order stat at all -- it is VPIP with the
+                # rows restricted to one position, and it was only blocked
+                # because nothing was split by position. It now appears in
+                # the positional breakdown, as does every other rate here.
+                ("AF Preflop", COUNTS_BIAS),
+                ("AFq Preflop", CHECKS),
             ],
             "note": COUNTS_NOTE,
         },
@@ -266,16 +323,48 @@ def player_battery(conn: sqlite3.Connection, player_id: str,
         "table_size_label": f"{max_seats}-max",
         "half_width": HALF_WIDTH,
         "tabs": out_tabs,
-        # Position is computed and stored, and is deliberately NOT offered as
-        # a split. It depends on button_seat, whose failure mode is a
-        # single-frame excursion to a neighbouring seat, and that error rate
-        # has NOT been measured. A wrong button shifts every position in the
-        # hand by one, which moves hands between buckets rather than blurring
-        # them -- an unmeasured systematic shift is worse here than noise.
-        "position_note": (
-            "Not split by position. Position is computed from the button, "
-            "whose error rate has not been measured, and a wrong button "
-            "shifts every position in a hand by one -- that moves hands "
-            "between buckets instead of blurring them, so it would corrupt "
-            "a positional split rather than widen it."),
+        "positions": _positions(conn, player_id, max_seats,
+                                [it for it in items if it.kind == "rate"]),
+        "position_note": POSITION_NOTE,
+    }
+
+
+def _positions(conn: sqlite3.Connection, player_id: str, max_seats: int,
+               rates: list[Rate]) -> dict:
+    """The same rates again, one row per position the player was dealt in.
+
+    Only the rates, not the counts: a count split nine ways is nine small
+    numbers that say nothing a nine-times-larger one did not, while a RATE
+    changes meaning with position, which is the whole reason to split.
+
+    Rows with no position are not dropped silently -- a hand whose button
+    could not be corroborated yields NULL here (see POSITION_NOTE), and how
+    many were set aside that way is reported alongside the buckets. It is the
+    one number that says how much of this split's sample the button cost.
+    """
+    select = ",".join(it.select() for it in rates)
+    rows = conn.execute(f"""
+        SELECT s.position AS position, COUNT(*) AS dealt, {select}
+          FROM hand_player_stats s
+          JOIN hands h ON h.hand_id = s.hand_id
+          JOIN table_sessions ts ON ts.table_session_id = h.table_session_id
+         WHERE s.player_id = ? AND h.validity = 'ok'
+           AND s.vpip_opp = 1 AND ts.max_seats = ?
+         GROUP BY s.position""", (player_id, max_seats)).fetchall()
+
+    by_pos = {r["position"]: r for r in rows}
+    order = [p for p in POSITION_SEQUENCE if p in by_pos]
+    # A position outside the documented ring still gets shown rather than
+    # dropped: it means stats.positions produced something this module does
+    # not know about, and hiding it would hide the bug.
+    order += sorted(p for p in by_pos if p is not None and p not in POSITION_SEQUENCE)
+    return {
+        "note": POSITION_NOTE,
+        "stats": [{"key": it.key, "label": it.label, "min_n": it.min_n}
+                  for it in rates],
+        "buckets": [{"position": p, "label": position_label(p),
+                     "dealt": by_pos[p]["dealt"],
+                     "stats": [it.read(by_pos[p]) for it in rates]}
+                    for p in order],
+        "unpositioned": (by_pos[None]["dealt"] if None in by_pos else 0),
     }

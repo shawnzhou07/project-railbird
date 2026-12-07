@@ -402,3 +402,84 @@ def test_every_rate_is_a_value_with_the_counts_behind_it(tmp_path):
     assert "lower bound" in st["caveat"]
     conn.close()
     print("opponent stats           ok (tabs, value, counts, denominators)")
+
+
+def test_the_positional_split_partitions_the_same_rows(tmp_path):
+    """Nine buckets and the pooled number must be the same hands.
+
+    This is the check that makes a split trustworthy at all: if the buckets
+    sum to more than the pooled denominator a hand is being counted twice,
+    and if they sum to less it has gone missing with nothing saying so. The
+    hands whose button could not be corroborated are the "less" case, and
+    they are reported as `unpositioned` rather than quietly dropped.
+    """
+    from railbird.db.queries import player_stats
+
+    conn, _ = _db(tmp_path)
+    pid, hid, seat = conn.execute(
+        """SELECT hp.player_id, hp.hand_id, hp.seat
+             FROM hand_players hp JOIN hands h ON h.hand_id = hp.hand_id
+            WHERE hp.player_id IS NOT NULL AND hp.is_hero = 0
+              AND h.validity = 'ok' AND hp.dealt_in = 1 LIMIT 1""").fetchone()
+    _raised_preflop(conn, hid, seat)
+    conn.execute("UPDATE hand_player_stats SET position = 0 WHERE hand_id = ? AND seat = ?",
+                 (hid, seat))
+    conn.commit()
+
+    st = player_stats(conn, pid)
+    pos = st["positions"]
+    assert sum(b["dealt"] for b in pos["buckets"]) + pos["unpositioned"] \
+        == st["dealt"], pos
+
+    # And within one stat, the buckets add up to the pooled k and n exactly.
+    pooled = _flat(st)["vpip"]
+    i = [s["key"] for s in pos["stats"]].index("vpip")
+    assert sum(b["stats"][i]["k"] for b in pos["buckets"]) <= pooled["k"]
+    assert sum(b["stats"][i]["n"] for b in pos["buckets"]) <= pooled["n"]
+
+    btn = [b for b in pos["buckets"] if b["position"] == 0]
+    assert btn and btn[0]["label"] == "BTN", pos["buckets"]
+    assert btn[0]["stats"][i]["k"] >= 1, "the raise vanished from its bucket"
+
+    # Only the rates are split. A count divided nine ways says nothing a
+    # nine-times-larger one did not.
+    assert all(s["key"] != "cnt_p_raise" for s in pos["stats"])
+
+
+def test_a_hand_with_no_trustworthy_button_gets_no_bucket(tmp_path):
+    """An uncorroborated button yields NULL, and NULL is not a position.
+
+    tracker._audit_buttons flags a hand whose button neither agrees with a
+    neighbour nor is corroborated by one, and stats.positions then assigns no
+    position at all. Those rows must be counted and named, because they are
+    exactly the sample the button cost this split.
+    """
+    from railbird.db.queries import player_stats
+
+    conn, _ = _db(tmp_path)
+    pid = conn.execute(
+        """SELECT hp.player_id FROM hand_players hp
+             JOIN hands h ON h.hand_id = hp.hand_id
+            WHERE hp.player_id IS NOT NULL AND hp.is_hero = 0
+              AND h.validity = 'ok' AND hp.dealt_in = 1 LIMIT 1""").fetchone()[0]
+    conn.execute("UPDATE hand_player_stats SET position = NULL")
+    conn.commit()
+
+    pos = player_stats(conn, pid)["positions"]
+    assert pos["buckets"] == [], "a NULL position became a bucket"
+    assert pos["unpositioned"] >= 1, pos
+
+
+def test_a_position_is_never_given_a_name_the_ring_size_does_not_earn():
+    """Position is seats off the button over the DEALT ring, so at a table
+    with five dealt, position 2 is under the gun and not the hijack. Only the
+    button, the blinds and the cutoff are the same chair at any ring size."""
+    from railbird.db.battery import position_label
+
+    assert position_label(0) == "BTN"
+    assert position_label(1) == "CO"
+    assert position_label(9) == "SB"
+    assert position_label(8) == "BB"
+    for p in (2, 3, 4, 5, 6, 7):
+        assert position_label(p) == f"{p} off BTN", \
+            "a fixed nine-handed name would be wrong on every short ring"

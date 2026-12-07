@@ -100,6 +100,22 @@ export function Bar({ value }) {
 // the data does not have. docs/stats.md 6 forbids a bare percentage outright:
 // `n` is beside it so the reader can judge it, and the value greys out below
 // the sample it would need for even a +/-10 point interval.
+// One cell of the positional matrix. Same rule as StatCell -- the counts
+// travel with the value -- but stacked rather than inline, because the matrix
+// is nine stats wide and an inline `(k/n)` made every column too wide to
+// compare across. The "too few" line is dropped here and the value is simply
+// dim: splitting into nine buckets puts most cells under their minimum by
+// construction, so printing the reason eighty times says nothing.
+export function PosCell({ stat }) {
+  if (!stat.n) return <span className="dim">—</span>
+  return (
+    <>
+      <span className={stat.readable ? 'strong' : 'dim'}>{Math.round(stat.value)}</span>
+      <div className="sub-line dim">{stat.k}/{stat.n}</div>
+    </>
+  )
+}
+
 export function StatCell({ stat }) {
   if (stat.kind === 'count') return <span className="strong">{stat.k}</span>
   if (!stat.n) {
