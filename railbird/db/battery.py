@@ -123,10 +123,13 @@ COUNTS_BIAS = ("every term is a count of what was SEEN, and bets, raises and "
 # cannot have been calling. That recovers PFR, not 3bet.
 ATTRIBUTION = (
     "the ladder is known on hands whose stacks reconcile with the pot -- how "
-    "many raises there were -- but not WHOSE: everyone left on a rung "
-    "matched the same amount, and ordering them by when their stack moved "
-    "agrees with the badge channel on only 44% of 3bets. A per-player stat "
-    "needs a named player")
+    "many raises there were -- but not WHOSE: everyone left on a rung matched "
+    "the same amount, so they are ordered by when each stack moved. Checked "
+    "against the badge channel on the hands where the two agree how many "
+    "raises there were, that names the OPENER correctly 11 times in 13 and "
+    "the 3bettor 2 times in 4. The opener looks usable and the 3bettor has no "
+    "sample at all; neither is a denominator yet, and more footage is what "
+    "would settle it rather than more code")
 
 # Said once per tab rather than on every count row. It applies to all of
 # them equally and the repetition buried the stats.
