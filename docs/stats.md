@@ -480,3 +480,82 @@ more. Two consequences for implementation:
    check-raise and for the ~3% of order a re-opened orbit makes ambiguous.
 5. **Gate C** only if pot attribution is costed and built. Until then, no
    stat in section 5.8 should appear in the UI, even greyed out.
+
+---
+
+## 9. What is actually blocking preflop, ranked by measurement (2026-12-07)
+
+Items 1–4 of the build order are done. This section replaces guessing about
+what is next with a count of why the pipeline refuses to record what it has.
+
+Both rules that can supply an unwitnessed preflop action have explicit refusal
+branches, and `actions.py` already emits the reason as a gap on every one. Read
+back over 68 clean hands from two recordings at 8 fps, counted per HAND so one
+poisoned amount reporting itself on forty frames counts once:
+
+| Refusal | Hands | of 68 |
+|---|---|---|
+| commitment rejected: puts more on the felt than the pot showed | 51 | 75% |
+| two witnesses disagree on one amount (chips say X, stack says Y) | 46 | 68% |
+| calls refused: pot cannot cover them, so an amount is wrong | 30 | 44% |
+| chips committed after folding | 21 | 31% |
+| commitment rejected: more than the pot ever showed | 15 | 22% |
+| seat read live again after folding | 12 | 18% |
+| blind contradicted by the chips: button or ring wrong | 7 | 10% |
+| commitment rejected: more than the seat had behind | 7 | 10% |
+
+**The top three are one problem wearing three hats, and it is not action
+detection — it is amount accuracy.** A wrong BB figure is rejected by a pot
+ceiling, which leaves `to_match` understated, which makes `_eliminate_calls`
+refuse the calls the rules would otherwise supply. 67 seats across these 68
+hands are still holding cards with no preflop action recorded, and this is the
+chain that keeps them silent.
+
+So the next thing to build is **not** a better badge reader and **not** a higher
+sampling rate. Both have now been measured and neither moves this: raising the
+rate 2 → 8 fps changed preflop action count by 7%, and the colour veto changed
+it by one action (see `seats.match_action`).
+
+### The specific lead worth chasing first
+
+The overshoot is **not** OCR noise. A misread digit turns 7.1 into 67.1 — a 9×
+error. Measured over the 51 vetoed hands the overshoot is small and systematic:
+
+    overshoot:  median 2.30 BB,  ratio to pot 1.15x,  minimum 1.02x
+    dead money: median 1.80 BB
+    overshoot / dead money: median 1.33
+
+and it splits in two: 18 of 51 hands overshoot by **less than the hand's own
+dead money**, where the accounting itself is the likelier culprit, and 19
+overshoot by more than 4 BB, which are real misreads. Two different problems in
+one bucket, and only the second needs better pixels.
+
+A first hypothesis was tested and **rejected**: that the ceiling is too tight on
+hands that end preflop, since the maximum caption only includes a street's bets
+once they are swept and a hand where everyone folds is never swept. It fires on
+64% of preflop-ending hands against 81% of hands that saw a flop — the wrong
+way round, so the sweep is not the hole.
+
+Worth noting while in here: `actions.py` still asserts in two places that the
+Total Pot caption "counts every live bet". That is backwards and is contradicted
+by `frame.py` and `commitments.py`, which record the measurement — the caption
+EXCLUDES chips still in front of players until the street is swept. The code
+mostly does the right thing anyway, because it asks the caption at a street
+close where the sweep has happened; but the final close (`closed=True`) fires at
+the last frame, where no sweep has occurred, so `room` there is understated by
+the live bets. That affects the river far more than preflop.
+
+### Also measured, not yet built
+
+- **Button fitting across a session.** The audit still flags 24 of 68 clean
+  hands, and those are now genuine button misreads rather than the boundary
+  artefacts that dominated at 2 fps. The button advances exactly one occupied
+  seat per hand, which is strong enough to FIT the sequence and correct an
+  outlier rather than merely refuse both of its neighbours. Each hand recovered
+  is a Gate A hand.
+- **Common-horizon survivor count.** `_still_in` uses each seat's own last
+  judgeable frame, which inflates survivors; 21 of 72 hands reclassify under a
+  common horizon.
+- **Opener attribution looks usable, the 3bettor does not.** Where both
+  channels agree how many raises there were, the opener is named correctly 11
+  times in 13 and the 3bettor 2 times in 4. More footage, not more code.

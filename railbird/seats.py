@@ -512,6 +512,34 @@ def match_action(text: str, kind_class: str | None = None) -> str | None:
     wrong action is worse than a missing one everywhere downstream: a
     fabricated call puts money in a pot nobody bet. Colour never picks a
     match, only refuses one, and amber refuses nothing.
+
+    WHAT THE VETO IS AND IS NOT WORTH. Measured over 1750 badge reads in 400
+    frames at 8 fps, it changes 141 verdicts and every one is a rejection:
+    127 `ante`, 9 `call`, 4 `post`, 1 `raise`. It changes ZERO checks.
+
+    That means it cannot improve the action ORDER, and the parse agrees -- 145
+    preflop actions to 146, with every order stamp identical. The reason is
+    structural rather than a matter of tuning. A fold is already witnessed by
+    the plate dimming, which agreed with all 17 fold pills; a bet or raise is
+    already witnessed by the seat's own stack falling, legible on 99.9% of
+    seat-frames against the chip label's 13.3%. The only action a badge alone
+    can ever witness is a CHECK, because a check moves no chips and does not
+    dim the plate -- and a check is AMBER, the one colour contaminated enough
+    (wrong 15 times in 91) to be barred from vetoing. So the clean colours
+    cover exactly the two actions already known from elsewhere, and the action
+    that needs help is the colour that may not give it. No sampling rate
+    changes that.
+
+    Its real job is PRECISION, and there it earns its place. Most of what it
+    kills is `ante`, which has four letters and so tolerates two edits -- half
+    the word -- making it a magnet for damaged text. That looseness is
+    deliberate and is what recovers 'Fos', 'Foe' and 'Foid' as fold, so the
+    answer is not to tighten the threshold and lose those; it is to let the
+    colour throw the false ones out afterwards. Loose match plus clean veto is
+    the trade, and 141 fewer fabricated actions per 400 frames is what it buys.
+
+    Headroom, for whoever comes next: 1431 of those 1750 reads are still
+    unreadable. That is the badge channel's limit, and it is an OCR problem.
     """
     exact = parse_action(text)
     if exact is not None:
