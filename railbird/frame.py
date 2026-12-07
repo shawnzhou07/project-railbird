@@ -134,10 +134,22 @@ class TableState:
     board_confidence: float | None = None
     pot: float | None = None
     pot_text: str = ""
-    # Chips already collected into the middle, read off the felt. Distinct from
-    # `pot`, which is GG's own "Total Pot" caption: the caption includes the
-    # live bets, the pile does not, and having both is what makes it possible
-    # to tell a misread from a genuine disagreement.
+    # Chips already collected into the middle, read off the felt. Distinct
+    # from `pot`, which is GG's own "Total Pot" caption.
+    #
+    # This said the caption includes the live bets and the pile does not. The
+    # first half is WRONG, and measurably so: over 939 recorded commitments
+    # across three videos, the money committed up to and including each one is
+    # covered by the caption standing on its own frame only 76.9% of the time,
+    # by any caption within three frames after it 79.4%, and by the hand
+    # maximum 98.5%. Three frames is well past any animation, so this is not
+    # lag -- GG Total Pot leaves out chips still sitting in front of players
+    # until the street ends and they are swept in, same as the pile.
+    #
+    # The practical consequence, and the reason this matters beyond tidiness:
+    # the caption is an exact statement of the money in only just AFTER a
+    # street closes. actions.py asks it there and nowhere else, and anything
+    # reconciling money against it must do the same.
     centre_pile: float | None = None
     dealer_seat: int | None = None
     notes: list[str] = field(default_factory=list)
