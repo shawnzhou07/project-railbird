@@ -48,9 +48,10 @@ import numpy as np
 #       8              82%   3.9
 #      16              86%   11.1
 #
-# 2 fps is the knee by a wide margin, and it removes an entire failure class
+# 2 fps is the knee FOR ACTION COUNT, and it removes an entire failure class
 # outright: hands spanning <=2 sampled frames are 7-12% of hands at 1 fps and
-# 0% at every rate above it.
+# 0% at every rate above it. Action count is not what the rate is set on any
+# more -- see the second table below.
 #
 # Two findings that stop this being a "higher is better" dial:
 #
@@ -66,14 +67,52 @@ import numpy as np
 #    against a true 2.00 at every rate. Those are detector limits, not
 #    sampling limits, and raising the rate buys nothing against them.
 #
-# What 2 fps does NOT fix, and what the rate was NOT chosen to fix: order
-# ambiguity -- actions sharing a sampled frame with another on the same street
-# -- is 28% at 1 fps, 20% at 2, 8% at 4, 6% at 8. Resolving the order within a
-# street is 4 fps work. It is deliberately not bought here, because ordering
-# only becomes the binding constraint once actor recall is well above its
-# current 56%, and footage is retained so the rate can be revisited for the
-# cost of one re-parse.
-INGEST_FPS = 2.0
+# The rate was 2.0 on the strength of the table above, which measures how many
+# ACTIONS a rate finds. That was the wrong thing to measure for the constraint
+# that turned out to bind, and the note here used to say so explicitly: order
+# ambiguity was left unbought because "ordering only becomes the binding
+# constraint once actor recall is well above its current 56%". It now is the
+# binding constraint -- commitments.py supplies the money side independently of
+# the badges -- so the rate was revisited, which is what retaining the footage
+# was for.
+#
+# Re-measured on two recordings decoded ONCE at 8 fps, with 4 and 2 fps taken
+# by subsampling that decode, so identical pixels and an identical reader run
+# at all three rates and only the interval differs:
+#
+#                       2 fps    4 fps    8 fps
+#     hands               178      175      112
+#     clean                72       76       68
+#     flagged by audit     68       73       24
+#     complete             46       46       46
+#     ordered              30       36       45
+#     GATE A                1        1       33
+#     preflop actions     563      592      601
+#     ambiguous            32       20        0
+#
+# Two things to read off it. Actions barely move (563 -> 601, +7%), which is
+# the old table agreeing with itself: raising the rate does not fix the
+# detectors. But ambiguity goes to ZERO and Gate A goes 1 -> 33, because at 8
+# fps each action lands in a frame of its own.
+#
+# The Gate A jump is NOT better button detection -- the button is found on 100%
+# of clean hands at every rate. It is the button AUDIT. positions() refuses any
+# hand whose neighbours say the button failed to advance one occupied seat, and
+# at 2 fps that audit flags 68 of 72 clean hands. The reason is the hand count:
+# 2 fps invents 66 hands that 8 fps does not, and those spurious hands sit
+# between the real ones and break the advance-by-one chain. The audit was
+# correct and the boundaries were wrong.
+#
+# There is no cheap middle. 4 fps is indistinguishable from 2 on everything
+# that matters (Gate A still 1, 73 of 76 hands still flagged); the whole gain
+# arrives between 4 and 8. So the choice is 2 or 8, and 8 costs 0.78x realtime
+# -- 46 minutes per hour of footage, against 12. That is a deliberate trade the
+# user made (2026-12-06): much longer parses are acceptable for accuracy.
+#
+# Still true, and not fixed by this: preflop actor recall is a detector limit,
+# not a sampling limit. 70 dealt seats across these two videos are never
+# witnessed acting at 8 fps either.
+INGEST_FPS = 8.0
 
 HASH_CHUNK = 1 << 20
 

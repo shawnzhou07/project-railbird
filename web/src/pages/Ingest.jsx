@@ -11,6 +11,10 @@ export default function Ingest() {
   const navigate = useNavigate()
 
   const { data, reload } = useAsync(() => api.sessions(), [])
+  // The rate is served, not written in below, because it has moved once
+  // already and left stale numbers behind in this very paragraph.
+  const { data: settings } = useAsync(() => api.settings(), [])
+  const fps = settings?.ingest_fps
   const running = (data?.sessions || []).filter(
     (s) => s.status === 'pending' || s.status === 'running')
 
@@ -67,18 +71,21 @@ export default function Ingest() {
         usually several files. They upload together and parse one after
         another; a file that cannot be read reports itself and the rest still
         go.</p>
-        <p className="note">Sampling is fixed at 2 fps and there is nothing to
-        choose. It costs about 12 minutes per hour of footage, and it was
-        measured against 1, 4, 8 and 16 fps over the same span of three
-        recordings: 2 fps sees 73% of every action the five rates found between
-        them, against 62% at 1 fps and 76% at 4, and it is the rate at which
-        hands spanning one or two frames stop appearing.</p>
-        <p className="note">No rate sees everything — the best of the five saw
-        86% of their combined total, and 16 fps missed a tenth of what 8 fps
-        caught. Preflop is worse and does not improve with the rate at all:
-        roughly half the players dealt into a hand are never witnessed acting,
-        and about nine in ten blind posts are never read, equally at 1 fps and
-        at 8. Treat the action list as a lower bound.</p>
+        <p className="note">Sampling is fixed at {fps ? `${fps} fps` : 'one rate'} and
+        there is nothing to choose. It costs roughly 45 minutes per hour of
+        footage — deliberately slow. The rate was 2 fps, which costs 12, and it
+        was raised after measuring two recordings at 2, 4 and 8: finding more
+        actions was never the reason, and 8 fps finds only 7% more of them. It
+        is that at 8 fps each action lands in a frame of its own, so the order
+        of play within a street stops being ambiguous — 32 ambiguous actions at
+        2 fps, none at 8 — and hands stop being cut in the wrong places, which
+        is what let positions be assigned at all.</p>
+        <p className="note">No rate sees everything, and preflop does not
+        improve with the rate: roughly half the players dealt into a hand are
+        still never witnessed acting at 8 fps, and most blind posts are never
+        read. Those are limits of the detectors, not of the sampling. Treat the
+        action list as a lower bound — where money can be read off the stacks
+        instead, hands say so.</p>
         <p className="note">Opponents are always linked across tables and
         across recordings, so the same player is one identity wherever they
         turn up.</p>

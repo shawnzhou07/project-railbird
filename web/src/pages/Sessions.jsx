@@ -114,7 +114,7 @@ export default function Sessions() {
                           <div className="sub-line">
                             <button className="btn-small" disabled={busyId === s.video_id}
                               onClick={() => reingest(s)}
-                              title="Parse this recording again, at 2 fps as every parse does">
+                              title="Parse this recording again, at the one sampling rate every parse uses">
                               {busyId === s.video_id ? 'starting…' : 're-ingest'}
                             </button>
                           </div>

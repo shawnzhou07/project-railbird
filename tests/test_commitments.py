@@ -234,3 +234,48 @@ def test_an_untrusted_hand_attributes_nothing_to_anybody():
     assert row["committed_pf"] is None
     assert row["pfr_from_money"] == 0
     assert row["pfr"] == 0, "an untrusted rung must not manufacture a raise"
+
+
+# ------------------------------------------------------- sampling rate
+
+def test_the_stack_series_is_decimated_to_its_own_rate():
+    """This channel must read at STACK_FPS whatever the parse samples at.
+
+    Both filters are specified in SAMPLES and were measured at 2 fps, so
+    handing them 8 fps silently changes what they do: reconciliation fell from
+    34 of 72 clean hands to 20 of 68 when INGEST_FPS went up, because
+    `monotone` keeps a running floor and four times the samples is four times
+    the chances for one bad read to set it too low.
+
+    The same hand sampled four times denser must therefore give the same
+    answer, not a different one.
+    """
+    rows = [{1: 100, 2: 100}, {1: 97, 2: 100}, {1: 97, 2: 94}]
+    slow = _run(rows, dealt_in=[1, 2], flop_pot=10.5)
+    dense = [r for r in rows for _ in range(4)]
+    fast = C.reconstruct(
+        [_table(r) for r in dense] + [_table(dense[-1], FLOP, 10.5)],
+        list(range(1, len(dense) + 2)),
+        dealt_in=[1, 2], sb=T.sb, bb=T.bb, ante=T.ante, fps=8.0)
+    assert fast.trusted == slow.trusted, (fast.note, slow.note)
+    assert fast.amount(1) == pytest.approx(slow.amount(1))
+    assert fast.amount(2) == pytest.approx(slow.amount(2))
+
+
+def test_decimation_keeps_the_last_preflop_frame():
+    """The final read carries the completed commitment, so a stride that steps
+    over it would discard the very fall being measured. Nine frames at stride
+    4 keeps 0, 4 and 8 -- and 8 is the one that matters."""
+    rows = [{1: 100}] * 8 + [{1: 90}]
+    r = C.reconstruct([_table(x) for x in rows], list(range(1, 10)),
+                      dealt_in=[1], sb=T.sb, bb=T.bb, ante=T.ante, fps=8.0)
+    assert r.amount(1) == pytest.approx(10.0), r.note
+
+
+def test_a_sparse_hand_survives_decimation():
+    """Two preflop frames at 8 fps must not be decimated down to one and
+    reported as unreadable; the stride guard exists for exactly this."""
+    r = C.reconstruct([_table({1: 100}), _table({1: 96})], [1, 2],
+                      dealt_in=[1], sb=T.sb, bb=T.bb, ante=T.ante, fps=8.0)
+    assert "fewer than two preflop frames" not in r.note
+    assert r.amount(1) == pytest.approx(4.0), r.note

@@ -10,12 +10,20 @@ frame_start is in the session key.
 
 Hands hang off the session, never off the video.
 
-What this module deliberately does NOT produce is the action sequence. At 1 fps
-the turn order cannot be reconstructed -- measured on this corpus, 13-27% of
-turns last under one second, so actions are missed outright rather than merely
-mistimed. Hands therefore carry seats, stacks, board, pot, button and any
-exposed cards, and `actions` stays empty until video.py samples adaptively.
-Emitting a plausible-looking action list from 1 fps data would be a guess.
+Hands carry seats, stacks, board, pot, button, any exposed cards, and an action
+sequence from two independent channels: `actions` from actions.py, which reads
+badges and eliminates, and `commitments` from commitments.py, which reads money
+off the stacks. They are kept apart on purpose so they can disagree visibly.
+
+This docstring used to say `actions` stays empty, because at 1 fps the turn
+order could not be reconstructed -- 13-27% of turns last under one second, so
+actions were missed outright rather than merely mistimed. That is no longer
+where this stands: INGEST_FPS is 8.0 and order ambiguity within a street is
+gone (32 ambiguous preflop actions at 2 fps, none at 8). What survives of the
+old warning is that `actions` is a LOWER BOUND, not a transcript -- roughly
+half the seats dealt into a hand are still never witnessed acting, which is a
+limit of reading the bet label and not of the sampling rate. Anything built on
+it must say which channel it rests on; see `order` on an Action.
 """
 
 from __future__ import annotations
@@ -728,6 +736,16 @@ def _hero_seat(per_seat: dict[int, list]) -> int | None:
 # How many frames must agree before a street counts as witnessed for a seat.
 # The same two-reads discipline the button and the hole cards already use: one
 # frame is a misread, two in a row is the table.
+#
+# This one is in FRAMES, not seconds, so it got looser in wall-clock terms when
+# INGEST_FPS went 2 -> 8: two consecutive reads is 0.25s now, not 1.0s, and a
+# flicker that used to need a full second to fool it needs a quarter. It is
+# deliberately NOT retuned to hold the old duration, because the 8 fps funnel
+# was measured with it exactly as it stands and came out better on both sides
+# of the trade -- silent dealt seats 96 -> 70, with complete hands unchanged at
+# 46. Converting it to seconds would be tuning a documented parameter to chase
+# a number nobody has shown is wrong. If presence ever starts over-reporting,
+# this is the first place to look.
 PRESENCE_MIN_FRAMES = 2
 
 
@@ -983,14 +1001,24 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
     # The second channel, run over the same frames. It needs no button and no
     # badge, which is why it reaches hands Gate A never will: a stack is
     # painted continuously while a badge lasts a second. Measured on three
-    # videos it reconciles with the pot on 83 of 171 testable clean hands
-    # against the badge channel's 26, and names the last preflop aggressor in
-    # agreement with the badges on 81.8% of the hands where both speak.
-    # See commitments.py for the whole measurement.
+    # videos at 2 fps it reconciles with the pot on 83 of 171 testable clean
+    # hands against the badge channel's 26, and names the last preflop
+    # aggressor in agreement with the badges on 81.8% of the hands where both
+    # speak. See commitments.py for the whole measurement.
+    #
+    # At 8 fps, decimated back to STACK_FPS, two of those videos give 38 of 68
+    # clean hands reconciled against 34 of 72 at 2 fps -- better, because the
+    # hand boundaries are better, so more hands have a usable preflop span and
+    # a true first-flop caption to check against. Agreement with the badges is
+    # unchanged at 67% on this pair. Handing it the full 8 fps instead gives
+    # 20; that is what STACK_FPS is for.
     hand.commitments = commitments_mod.reconstruct(
         tables, [o.frame for o in g],
         dealt_in=[st.seat for st in seats if st.dealt_in],
-        sb=session.table.sb, bb=session.table.bb, ante=session.table.ante)
+        sb=session.table.sb, bb=session.table.bb, ante=session.table.ante,
+        # It decimates to its own rate; it needs to know what it is starting
+        # from. See commitments.STACK_FPS.
+        fps=fps)
 
     for gap in gaps:
         hand.occlusions.append(Occlusion(

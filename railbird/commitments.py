@@ -101,6 +101,27 @@ POT_SLACK = 0.6
 # window spans a genuine step and smooths away the fall being measured.
 SMOOTH_WIDTH = 3
 
+# The rate this channel reads stacks at, independent of INGEST_FPS.
+#
+# Both filters above are specified in SAMPLES and were measured at 2 fps, so
+# they are really specified in time and only looked rate-free while there was
+# one rate. When INGEST_FPS went 2 -> 8 for the order channel, feeding this one
+# the same 8 fps dropped reconciliation from 34 of 72 clean hands to 20 of 68
+# -- a regression caused purely by sample count. `monotone` keeps a running
+# floor and discards everything above it, so four times the samples is four
+# times the chances for one spuriously-low read to set the floor too low and
+# throw away every genuine value after it; and a 3-wide median spans 0.375s at
+# 8 fps where it was sized at 1.5s.
+#
+# The fix is to decimate rather than to re-tune, because the two channels want
+# different rates for a real reason. The order channel reads TRANSIENT events
+# -- a badge that is painted and then gone -- and needs every frame it can get.
+# This channel reads PERSISTENT state: committed chips sit on the felt for the
+# whole street, so sampling them faster adds no information, only noise. So it
+# is held at the rate it was measured and validated at, and raising INGEST_FPS
+# further will not quietly degrade it again.
+STACK_FPS = 2.0
+
 TARGET_FLOP = "caption on the first frame showing a flop"
 TARGET_FINAL = "the hand's largest caption (it ended preflop)"
 
@@ -192,7 +213,7 @@ def preflop_span(tables, frames):
 
 
 def reconstruct(tables, frames, *, dealt_in, sb: float, bb: float,
-                ante: float | None) -> Commitments:
+                ante: float | None, fps: float = STACK_FPS) -> Commitments:
     """Per-seat preflop commitments from stack deltas, checked against the pot.
 
     `sb`, `bb` and `ante` are in the table's own currency; stacks and the pot
@@ -202,6 +223,10 @@ def reconstruct(tables, frames, *, dealt_in, sb: float, bb: float,
     The ante is charged to EVERY dealt seat. That is not an assumption -- it
     was scored against the alternative over 93 hands and reconciled 25 times
     to 1.
+
+    `fps` is the rate the frames were sampled at, and the stack series is
+    decimated to STACK_FPS before filtering -- see that constant for why this
+    channel wants a lower rate than the rest of the parse.
     """
     out = Commitments()
     if not tables or not dealt_in:
@@ -209,6 +234,16 @@ def reconstruct(tables, frames, *, dealt_in, sb: float, bb: float,
         return out
 
     pre_t, pre_f, target, source = preflop_span(tables, frames)
+    # Decimate AFTER the span is found, so the pot target still comes from the
+    # true first flop frame: that caption is a narrow window, unlike the stacks.
+    stride = max(1, round(fps / STACK_FPS)) if fps > 0 else 1
+    if stride > 1 and len(pre_t) >= 2:
+        # Keep the LAST frame as well as every strided one. The final preflop
+        # read is the one that carries the completed commitment, and dropping
+        # it costs the very step being measured.
+        keep = sorted(set(range(0, len(pre_t), stride)) | {len(pre_t) - 1})
+        pre_t = [pre_t[i] for i in keep]
+        pre_f = [pre_f[i] for i in keep]
     if len(pre_t) < 2:
         out.note = ("fewer than two preflop frames; a stack cannot be seen "
                     "to step")

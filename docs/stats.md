@@ -47,6 +47,31 @@ Caveat on sample size: only 4 of those 13 pill events were adjudicable, so the
 outright-miss rate of persistent state is **not** established by this and
 should be measured on a larger span before anything is built on it.
 
+**Correction (2026-12-07): "not sampling rate" was wrong, by a path this
+section does not consider.** Everything above is about whether a higher rate
+lets you *read more actions*, and on that it holds — going 2 fps to 8 fps found
+7% more preflop actions, which is nothing. But Gate A went from **1 hand to 33**
+on the same two recordings, and the actions were not why.
+
+Two other things moved. Order ambiguity went 32 → 0, because at 8 fps each
+action lands in a frame of its own. And hand *boundaries* changed: 2 fps cut
+that footage into 178 hands where 8 fps found 112, inventing 66 that are not
+there. `positions()` refuses any hand whose neighbours say the button failed to
+advance one occupied seat, and those spurious hands sit between the real ones
+and break the chain — so the audit flagged **68 of 72** clean hands at 2 fps
+against 24 of 68 at 8. The button itself read fine at both rates; it is found
+on 100% of clean hands either way.
+
+So the rate was gating Gate A through segmentation, not through detection.
+There is no cheap middle — 4 fps is indistinguishable from 2 (Gate A still 1,
+73 of 76 hands still flagged) and the whole gain arrives between 4 and 8.
+`INGEST_FPS` is now 8.0; see `video.py` for the table.
+
+The original claim survives in narrowed form: **OCR of the bet label is still
+the binding constraint on how much of a hand gets read**, and raising the rate
+did not help it at all. Roughly half the seats dealt into a hand are still
+never witnessed acting at 8 fps.
+
 **Gate B — per-street presence.** Who still held cards when the flop came
 down, when the turn came, at the end. This is NOT the same as Gate A and is
 much cheaper, because it does not require ordering. A frame where the board

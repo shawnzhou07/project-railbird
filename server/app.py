@@ -345,6 +345,10 @@ def api_settings():
     return _data_inventory() | {
         "sessions": len(rows),
         "hands": sum(r["hands"] or 0 for r in rows),
+        # Served rather than written into the pages, because the rate has
+        # already moved once (2 -> 8) and left stale numbers in three places
+        # of UI prose when it did.
+        "ingest_fps": INGEST_FPS,
     }
 
 
