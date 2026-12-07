@@ -235,6 +235,17 @@ CREATE TABLE IF NOT EXISTS hand_player_stats (
     vpip            INTEGER,  vpip_opp        INTEGER,
     vpip_inferred   INTEGER,
     pfr             INTEGER,  pfr_opp         INTEGER,
+    -- PFR recovered from the stack channel rather than from a read badge: a
+    -- seat alone on a voluntary betting rung cannot have been calling, since
+    -- a caller shares the rung with whoever it called. Reported separately
+    -- like vpip_inferred so the evidence behind the number stays visible.
+    -- Measured: finds 85 raises where badges saw 57. See db/stats._pfr.
+    pfr_from_money  INTEGER,
+    -- Big blinds this seat put in preflop, from stack deltas, and NULL unless
+    -- the hand's commitments reconciled with the pot caption. The only
+    -- per-player quantity in this table checked against an independent
+    -- reading of the same hand. See railbird/commitments.py.
+    committed_pf    REAL,
 
     -- Gate B derived: "in on this street, gone by the next". Labelled as
     -- presence-derived wherever shown -- it cannot tell a fold from a

@@ -196,6 +196,80 @@ class Action:
     order: str | None = None
 
 
+# Preflop money, read from stack sizes instead of action badges. The channel,
+# its measured accuracy and what it cannot see are documented in
+# commitments.py; these are just the record it writes.
+#
+# Kept apart from `actions` on purpose. Both describe the same betting and
+# they are independent witnesses to it -- the badge channel witnesses intent
+# and misses most of it, this one witnesses money and cannot tell a call from
+# a raise. A stat has to say which one it rests on, so neither overwrites the
+# other and `Hand.commitments` sits beside `Hand.actions` rather than inside
+# it.
+@dataclass
+class SeatCommitment:
+    """What one seat put in preflop, and when it finished putting it in."""
+
+    seat: int
+    amount: float                 # BB
+    rung: int = 0                 # 0 = at or below one big blind
+    settled_frame: int | None = None
+    frames_read: int = 0
+    # True when the raw series contained a rise a stack cannot make, so this
+    # seat's amount rests on the filter having picked the right value. Kept
+    # per seat because it is the honest per-field confidence the architecture
+    # asks for, not a hand-level average.
+    repaired: bool = False
+
+
+@dataclass
+class RungRaiser:
+    """Who put one rung of the preflop ladder up.
+
+    rung_index 0 is the open, 1 the 3bet, 2 the 4bet, and so on -- counted
+    over VOLUNTARY rungs only, so a limped pot contributes none. `seat` is
+    None when the rung was shared and the sampled frames cannot say who got
+    there first, which is the one case this inference cannot resolve.
+    """
+
+    rung_index: int
+    amount: float
+    seat: int | None = None
+    basis: str | None = None
+
+
+@dataclass
+class Commitments:
+    """Every seat's preflop commitment, and whether the pot agrees.
+
+    `trusted` is the only thing a caller should gate on. It is not a
+    confidence score: the summed commitments either agree with an
+    independently-read pot caption or they do not, and when they do not, one
+    seat's number is wrong and there is no way to tell which.
+    """
+
+    seats: list[SeatCommitment] = field(default_factory=list)
+    dead: float = 0.0             # BB: blinds plus every seat's ante
+    pot_target: float | None = None
+    pot_source: str | None = None
+    gap: float | None = None      # pot_target - (dead + sum of commitments)
+    trusted: bool = False
+    raises: int = 0               # voluntary rungs above one big blind
+    aggressor_seat: int | None = None
+    aggressor_basis: str | None = None
+    raisers: list[RungRaiser] = field(default_factory=list)
+    note: str = ""
+
+    @property
+    def total(self) -> float:
+        return sum(s.amount for s in self.seats)
+
+    def amount(self, seat: int) -> float | None:
+        for s in self.seats:
+            if s.seat == seat:
+                return s.amount
+        return None
+
 @dataclass
 class Hand:
     hand_id: str
@@ -222,6 +296,11 @@ class Hand:
     actions: list[Action] = field(default_factory=list)
     occlusions: list[Occlusion] = field(default_factory=list)
     evidence: list[Evidence] = field(default_factory=list)
+    # None when the channel could not run at all (too few preflop frames, no
+    # dealt ring). Present but `trusted` False when it ran and the pot
+    # refused the answer, which is a different thing and worth keeping: it
+    # says the hand was looked at and the money did not add up.
+    commitments: Commitments | None = None
     parser_version: str | None = None
     schema_version: int = SCHEMA_VERSION
 
@@ -236,6 +315,13 @@ class Hand:
         d["actions"] = [Action(**a) for a in d.get("actions", [])]
         d["occlusions"] = [Occlusion(**o) for o in d.get("occlusions", [])]
         d["evidence"] = [Evidence(**e) for e in d.get("evidence", [])]
+        if d.get("commitments"):
+            cm = dict(d["commitments"])
+            cm["seats"] = [SeatCommitment(**x) for x in cm.get("seats", [])]
+            cm["raisers"] = [RungRaiser(**x) for x in cm.get("raisers", [])]
+            d["commitments"] = Commitments(**cm)
+        else:
+            d["commitments"] = None
         return cls(**d)
 
 

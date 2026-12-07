@@ -1,0 +1,236 @@
+"""Preflop commitments read off stack sizes.
+
+No pixels. Each case is a stack series the real corpus produced, reduced to
+the shortest one that reproduces the behaviour -- including the three results
+that decided the design: that the spike filter must run BEFORE the monotone
+walk, that a seat alone on a rung cannot be calling, and that a shared rung
+reached in one frame is not attributable at all.
+"""
+
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from railbird import commitments as C
+from railbird.frame import SeatState, TableState
+from railbird.model import TableId
+
+# $0.25/$0.50 with a $0.10 ante, as the corpus has it. One big blind is $0.50,
+# so dead money is 0.5 + 1 + 9*0.2 = 3.3 BB at a full ring.
+T = TableId("NLHA", "Purple", "01", 0.25, 0.50, 0.10, bracket_n=9)
+FLOP = ["Ah", "Kd", "7c"]
+
+
+def _seat(i, stack, *, lit=True):
+    return SeatState(seat=i, anchor=(0.5, 0.9), name=f"p{i}", name_text="",
+                     stack=stack, stack_text="", is_hero=False,
+                     is_dealer=False, action=None, committed=None,
+                     has_cards=lit)
+
+
+def _table(stacks, board=(), pot=None):
+    return TableState(slot=0, bbox=(0, 0, 100, 100), clipped=(),
+                      title_text="", table=T, max_seats=9, layout="",
+                      seats=[_seat(i, v) for i, v in stacks.items()],
+                      board=list(board), pot=pot)
+
+
+def _run(rows, *, dealt_in, flop_pot=None, final_pot=None):
+    """`rows` is a list of {seat: stack} per preflop frame.
+
+    `flop_pot` appends one more frame with a flop on the board and that much
+    in the pot, which is where the caption is exact (it is read just after
+    preflop is swept). `final_pot` instead puts the caption on the last
+    preflop frame, standing in for a hand that ended before any flop.
+    """
+    tables = [_table(r) for r in rows]
+    if final_pot is not None:
+        tables[-1] = _table(rows[-1], (), final_pot)
+    if flop_pot is not None:
+        tables.append(_table(rows[-1], FLOP, flop_pot))
+    return C.reconstruct(tables, list(range(1, len(tables) + 1)),
+                         dealt_in=dealt_in, sb=T.sb, bb=T.bb, ante=T.ante)
+
+
+# --------------------------------------------------------------- filters
+
+def test_a_single_bad_frame_does_not_condemn_the_whole_seat():
+    """100, 100, 8300, 97, 97 is one unreadable frame, not an unreadable seat.
+
+    31% of seat-hands contain a rise a stack cannot make. Treating the seat as
+    suspect threw away four good reads to avoid one bad one, and capped the
+    channel at 37% of hands; filtering the frame instead reached 47%.
+    """
+    assert C.smooth([100, 100, 8300, 97, 97]) == [100, 100, 100, 97, 97]
+
+
+def test_the_spike_filter_must_run_before_the_monotone_walk():
+    """Order of operations, and it is worth a test because it is measured.
+
+    The monotone walk drops every value that rises above the running minimum.
+    Run on raw data a single spike makes it discard everything after the
+    spike, which measured WORSE than no filtering at all (26.9% against
+    36.8%). Killing the spike first leaves the staircase intact: 47.3%.
+    """
+    raw = [100, 100, 97, 9999, 97, 97]
+    assert C.monotone(raw) == [100, 100, 97, 97, 97]      # spike survives as a cut
+    both = C.monotone(C.smooth(raw))
+    assert both[0] == 100 and both[-1] == 97
+    assert both[0] - both[-1] == pytest.approx(3.0), \
+        "the real 3 BB commitment was lost"
+
+
+def test_a_stack_cannot_rise_inside_a_hand():
+    """Not a smoothing choice -- a rule. Chips go out and nothing comes back
+    until the pot is awarded, so a rise is a misread by definition."""
+    assert C.monotone([50, 50, 80, 50]) == [50, 50, 50]
+
+
+def test_rungs_are_the_betting_levels_that_produced_them():
+    """Everyone still in at the end of a round has matched the same amount, so
+    the distinct levels are the ladder: a limp at 1, an open to 3, a 3bet to 9.
+    """
+    assert [r[0] for r in C.rungs([1.0, 3.0, 9.0, 3.0, 9.0])] == [1.0, 3.0, 9.0]
+    # Two reads a hair apart are one rung, not two.
+    assert len(C.rungs([3.0, 3.1])) == 1
+
+
+# ------------------------------------------------------- reconciliation
+
+def test_commitments_that_add_up_to_the_pot_are_trusted():
+    """Dead money 3.3 BB + an open to 3 + a call of 3 = 9.3 BB in the pot."""
+    r = _run([{1: 100, 2: 100, 3: 100},
+              {1: 97, 2: 100, 3: 100},
+              {1: 97, 2: 97, 3: 100}],
+             dealt_in=[1, 2, 3, 4, 5, 6, 7, 8, 9], flop_pot=9.3)
+    assert r.trusted, r.note
+    assert r.pot_source == C.TARGET_FLOP
+    assert r.gap == pytest.approx(0.0, abs=1e-6)
+    assert r.amount(1) == pytest.approx(3.0)
+    assert r.amount(2) == pytest.approx(3.0)
+    assert r.amount(3) is None, "a seat that put nothing in is not listed"
+
+
+def test_a_hand_whose_money_misses_the_pot_is_not_trusted_and_says_why():
+    """A summed check cannot say WHICH seat is wrong, so nothing in the hand
+    is attributable -- the honest answer is to refuse the whole thing."""
+    r = _run([{1: 100, 2: 100}, {1: 50, 2: 100}],
+             dealt_in=[1, 2], flop_pot=9.3)
+    assert not r.trusted
+    assert "miss the pot" in r.note
+    assert r.raises == 0 and r.aggressor_seat is None
+
+
+def test_every_seat_antes_which_was_measured_not_assumed():
+    """Scored against 'nobody antes' over 93 hands: 25 reconciled to 1.
+
+    Nine dealt seats at a $0.10 ante is 1.8 BB of the dead money, so the two
+    models differ by more than any slack and the corpus settled it.
+    """
+    nine = _run([{1: 100}, {1: 97}], dealt_in=list(range(1, 10)),
+                flop_pot=6.3)
+    assert nine.dead == pytest.approx(3.3)
+    assert nine.trusted, nine.note
+    two = _run([{1: 100}, {1: 97}], dealt_in=[1, 2], flop_pot=6.3)
+    assert two.dead == pytest.approx(1.9), "the ante is per dealt seat"
+
+
+def test_a_hand_that_ended_preflop_is_checked_against_its_largest_caption():
+    """It never shows a flop, so there is no post-sweep frame to ask -- but
+    there is no later street to inflate the caption either, so the largest
+    reading IS the preflop pot, caught when the chips were swept to award it.
+    """
+    r = _run([{1: 100, 2: 100}, {1: 97, 2: 100}, {1: 97, 2: 97}],
+             dealt_in=[1, 2, 3, 4, 5, 6, 7, 8, 9], final_pot=9.3)
+    assert r.pot_source == C.TARGET_FINAL
+    assert r.trusted, r.note
+
+
+def test_too_few_preflop_frames_is_not_an_answer():
+    """One frame cannot show a stack stepping, and guessing from it would be
+    inventing a commitment rather than reading one."""
+    r = _run([{1: 100}], dealt_in=[1])
+    assert not r.trusted and "two preflop frames" in r.note
+
+
+# ---------------------------------------------------------- attribution
+
+def test_a_seat_alone_on_a_rung_cannot_have_been_calling():
+    """The one inference here that needs no timing, and the one that is used.
+
+    A caller always has company: the seat it called sits on the same rung. So
+    an unshared rung is a raise. This is what recovers PFR -- measured, the
+    rule finds 85 raises where the badge channel saw 57.
+    """
+    r = _run([{1: 100, 2: 100}, {1: 94, 2: 100}, {1: 94, 2: 97}],
+             dealt_in=[1, 2, 3, 4, 5, 6, 7, 8, 9], flop_pot=12.3)
+    assert r.trusted, r.note
+    by_seat = {s.seat: s for s in r.seats}
+    assert by_seat[1].amount == pytest.approx(6.0)
+    assert by_seat[2].amount == pytest.approx(3.0)
+    # Two distinct voluntary rungs: an open to 3 and a raise to 6.
+    assert r.raises == 2
+    assert by_seat[1].rung != by_seat[2].rung
+
+
+def test_the_top_rung_held_by_one_seat_names_the_aggressor_outright():
+    r = _run([{1: 100, 2: 100}, {1: 94, 2: 100}, {1: 94, 2: 97}],
+             dealt_in=[1, 2, 3, 4, 5, 6, 7, 8, 9], flop_pot=12.3)
+    assert r.aggressor_seat == 1
+    assert r.aggressor_basis == C.AGGRESSOR_SOLE
+
+
+def test_a_shared_rung_goes_to_whoever_reached_it_first():
+    """Everyone on a rung matched it except whoever got there first. Used for
+    the LAST aggressor only, where it agrees with the badge channel on 81.8%
+    of hands -- per-rung it managed 44% on 3bets and is not relied on."""
+    r = _run([{1: 100, 2: 100}, {1: 97, 2: 100}, {1: 97, 2: 97}],
+             dealt_in=[1, 2, 3, 4, 5, 6, 7, 8, 9], flop_pot=9.3)
+    assert r.trusted, r.note
+    assert r.aggressor_seat == 1, "seat 1's stack moved first"
+    assert r.aggressor_basis == C.AGGRESSOR_EARLIEST
+
+
+def test_two_seats_reaching_a_rung_in_one_frame_is_nobody():
+    """The one case the sampling rate cannot resolve. Picking either would be
+    a coin flip recorded as a fact, so it names no one and says so."""
+    r = _run([{1: 100, 2: 100}, {1: 97, 2: 97}],
+             dealt_in=[1, 2, 3, 4, 5, 6, 7, 8, 9], flop_pot=9.3)
+    assert r.trusted, r.note
+    assert r.raises == 1
+    assert r.aggressor_seat is None
+    assert "same" in r.note and "frame" in r.note
+
+
+def test_a_limped_pot_contains_no_raise():
+    """A rung at or below one big blind is a blind or a limp. Counting it as a
+    raise would put every walk in PFR's numerator."""
+    r = _run([{1: 100, 2: 100}, {1: 99, 2: 100}, {1: 99, 2: 99}],
+             dealt_in=[1, 2, 3, 4, 5, 6, 7, 8, 9], flop_pot=5.3)
+    assert r.trusted, r.note
+    assert r.raises == 0
+    assert r.aggressor_seat is None
+
+
+# ------------------------------------------------------------ the record
+
+def test_an_untrusted_hand_attributes_nothing_to_anybody():
+    """`committed_pf` and the rung PFR both have to go dark together: they
+    rest on the same reconciliation, and half of it surviving would be worse
+    than neither."""
+    from railbird.db import stats
+    from railbird.model import Hand, Seat
+
+    h = Hand(hand_id="h", video_id="v", table_session_id="s", table=T,
+             frame_start=0, frame_end=2,
+             seats=[Seat(seat=1, dealt_in=True, has_cards=True)])
+    h.commitments = C.Commitments(
+        seats=[C.SeatCommitment(seat=1, amount=6.0, rung=1)],
+        trusted=False, gap=-40.0)
+    row = stats.rows(h)[0]
+    assert row["committed_pf"] is None
+    assert row["pfr_from_money"] == 0
+    assert row["pfr"] == 0, "an untrusted rung must not manufacture a raise"

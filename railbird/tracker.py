@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 
 from .frame import FrameState, TableState
 from . import actions as actions_mod
+from . import commitments as commitments_mod
 from .frame import MAX_HOLE_CARDS
 from .model import Hand, Occlusion, Seat, TableId, hand_id, table_session_id
 
@@ -978,6 +979,19 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
         # last street deduces from a street still in progress.
         closed=not truncated_end and not unconcluded)
     hand.actions = acts
+
+    # The second channel, run over the same frames. It needs no button and no
+    # badge, which is why it reaches hands Gate A never will: a stack is
+    # painted continuously while a badge lasts a second. Measured on three
+    # videos it reconciles with the pot on 83 of 171 testable clean hands
+    # against the badge channel's 26, and names the last preflop aggressor in
+    # agreement with the badges on 81.8% of the hands where both speak.
+    # See commitments.py for the whole measurement.
+    hand.commitments = commitments_mod.reconstruct(
+        tables, [o.frame for o in g],
+        dealt_in=[st.seat for st in seats if st.dealt_in],
+        sb=session.table.sb, bb=session.table.bb, ante=session.table.ante)
+
     for gap in gaps:
         hand.occlusions.append(Occlusion(
             frame_start=gap.frame_start, frame_end=gap.frame_end,

@@ -103,6 +103,30 @@ MONEY = ("needs the pot attributed to a player. No such field and no detector "
 COUNTS_BIAS = ("every term is a count of what was SEEN, and bets, raises and "
                "calls are not under-detected at the same rate -- the ratio "
                "is skewed by an unmeasured factor, not just noisy")
+# These four were blocked on ORDER, which is no longer the accurate reason and
+# was hiding how close they are. The stack channel (railbird/commitments.py)
+# reads each seat's preflop commitment from its stack and reconciles the total
+# against the pot, so on hands that reconcile the LADDER is known -- how many
+# raises there were, and what each one was to. Whether a 3bet happened in a
+# hand is therefore available; 28 of 84 reconciled hands contain one.
+#
+# What is missing is whose it was. Everyone who ends a betting round on the
+# same rung has matched the same amount, so the rung alone cannot separate the
+# 3bettor from the player who called the 3bet, and the only separator is which
+# of them got there first. Measured against the badge channel that attribution
+# agrees on 65% of opens and 44% of 3bets -- near a coin flip for the one that
+# matters, and the comparison is itself confounded because the badge channel
+# is a lower bound, so the two cannot even be aligned rung by rung.
+#
+# A per-player 3bet% needs a named player, so it stays blocked. The one
+# inference that IS sound needs no timing and is used: a seat ALONE on a rung
+# cannot have been calling. That recovers PFR, not 3bet.
+ATTRIBUTION = (
+    "the ladder is known on hands whose stacks reconcile with the pot -- how "
+    "many raises there were -- but not WHOSE: everyone left on a rung "
+    "matched the same amount, and ordering them by when their stack moved "
+    "agrees with the badge channel on only 44% of 3bets. A per-player stat "
+    "needs a named player")
 
 # Said once per tab rather than on every count row. It applies to all of
 # them equally and the repetition buried the stats.
@@ -212,12 +236,24 @@ def tabs() -> list[dict]:
                      "count, so a big blind who checks is correctly 0. "
                      "Denominator is every hand dealt, not every opportunity."),
                 Rate("pfr", "PFR", "s.pfr", "s.pfr_opp", 0.18,
-                     "Raised preflop, in any spot. A LOWER BOUND -- it rests "
-                     "entirely on a read action, with no rule of poker to "
-                     "recover the ones the CV missed."),
+                     "Raised preflop, in any spot. Still a lower bound, but "
+                     "no longer an unsupported one: a raise counts either "
+                     "because the badge was read or because this seat was "
+                     "ALONE on a betting rung, which a caller cannot be -- a "
+                     "caller shares the rung with whoever it called. The rung "
+                     "rule only ever adds a raise, never denies one."),
                 Count("cnt_p_raise", "Raises seen", "s.cnt_p_raise"),
                 Count("cnt_p_call", "Calls seen", "s.cnt_p_call"),
                 Count("cnt_p_fold", "Folds seen", "s.cnt_p_fold"),
+                Count("pfr_from_money", "PFR from the rung rule",
+                      "s.pfr_from_money",
+                      "Of the PFR hands above, how many were counted from "
+                      "stack arithmetic rather than a read badge -- a seat "
+                      "alone on a voluntary betting rung. Only available on "
+                      "hands whose per-seat commitments reconciled with an "
+                      "independently-read pot caption. Measured over three "
+                      "videos the rule finds 85 raises where badges saw 57, "
+                      "so it lifts PFR by about half where it applies."),
                 Count("vpip_inferred", "VPIP from the flop rule",
                       "s.vpip_inferred",
                       "Of the VPIP hands above, how many were counted because "
@@ -228,10 +264,10 @@ def tabs() -> list[dict]:
                       "shown separately."),
             ],
             "blocked": [
-                ("3Bet Preflop", ORDER),
-                ("Fold to PF 3Bet", ORDER),
-                ("4Bet+ Preflop", ORDER),
-                ("RFI", ORDER),
+                ("3Bet Preflop", ATTRIBUTION),
+                ("Fold to PF 3Bet", ATTRIBUTION),
+                ("4Bet+ Preflop", ATTRIBUTION),
+                ("RFI", ATTRIBUTION),
                 ("Cold Call PF", ORDER),
                 ("Limp PF", ORDER),
                 ("Att To Steal", ORDER),

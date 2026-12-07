@@ -46,6 +46,7 @@ transcript -- can support them:
 
 from __future__ import annotations
 
+from .. import commitments
 from .. import model as m
 
 # PT3 pins the blinds so position compares across table sizes: everyone else
@@ -66,7 +67,8 @@ COLUMNS = (
     "hand_id", "seat", "player_id",
     "position", "n_dealt", "n_board",
     "saw_flop", "saw_turn", "saw_river", "saw_showdown",
-    "vpip", "vpip_opp", "vpip_inferred", "pfr", "pfr_opp",
+    "vpip", "vpip_opp", "vpip_inferred", "pfr", "pfr_opp", "pfr_from_money",
+    "committed_pf",
     "fold_flop", "fold_flop_opp",
     "fold_turn", "fold_turn_opp",
     "fold_river", "fold_river_opp",
@@ -194,6 +196,66 @@ def _vpip(hand: m.Hand, s: m.Seat, position: int | None) -> tuple[int, int]:
     return 0, 0
 
 
+def _pfr(hand: m.Hand, seat: int) -> tuple[int, int]:
+    """(pfr, from_money) for a seat known to be dealt in.
+
+    PFR used to rest entirely on reading a raise off the felt, with no rule of
+    poker behind it the way VPIP has the flop rule -- so every raise the badge
+    detector missed was simply gone, and the bet label is unreadable on
+    roughly 60% of lit seat-frames.
+
+    The commitment channel supplies the missing rule, and it is about company
+    rather than timing:
+
+        a seat ALONE on a voluntary rung above the big blind raised
+
+    because a caller always has company -- the seat it called sits on the same
+    rung. An unshared rung therefore cannot be a call. The converse is NOT
+    available: a seat sharing a rung may be the raiser or a caller, and timing
+    cannot separate them (attribution per rung measured 44-65% against the
+    badge channel, which is not good enough to use). So this only ever ADDS a
+    raise and never denies one, which makes PFR a better lower bound rather
+    than a different number.
+
+    MEASURED, three videos, over hands whose commitments reconcile with the
+    pot: the rule finds 85 raises, of which the badge channel had already seen
+    57 and MISSED 28. So badges were catching 67% of the recoverable raises
+    and PFR rises by 49% where this applies.
+
+    Only consulted on a hand whose commitments reconciled against an
+    independently-read pot caption; `from_money` is reported separately for
+    the same reason `vpip_inferred` is, so a reader can see how much of the
+    number rests on arithmetic rather than on a witnessed action.
+
+    One known exception is left in rather than papered over: an all-in for
+    LESS than the standing bet sits alone on its own rung without being a
+    raise. It is rare at these stakes and it is counted.
+    """
+    if _acted(hand, seat, "preflop", AGGRESSIVE):
+        return 1, 0
+    c = hand.commitments
+    if c is None or not c.trusted:
+        return 0, 0
+    mine = next((x for x in c.seats if x.seat == seat), None)
+    if mine is None or mine.amount <= 1.0 + commitments.RUNG_TOL:
+        return 0, 0
+    alone = sum(1 for x in c.seats if x.rung == mine.rung) == 1
+    return (1, 1) if alone else (0, 0)
+
+
+def _committed(hand: m.Hand, seat: int) -> float | None:
+    """What this seat put in preflop, in big blinds, or None.
+
+    None whenever the hand's commitments did not reconcile with the pot: a
+    summed check cannot say WHICH seat is wrong, so a number from a hand that
+    failed it is not attributable to anyone.
+    """
+    c = hand.commitments
+    if c is None or not c.trusted:
+        return None
+    return c.amount(seat) or 0.0
+
+
 def _folds(s: m.Seat, n_board: int) -> dict[str, int | None]:
     """Fold [F/T/R] from PRESENCE, which is not quite the same stat.
 
@@ -230,6 +292,7 @@ def rows(hand: m.Hand) -> list[dict]:
         dealt = s.dealt_in is True
         folds = _folds(s, n_board)
         vpip, inferred = _vpip(hand, s, p) if dealt else (None, None)
+        pfr, from_money = _pfr(hand, s.seat) if dealt else (None, None)
         r = {
             "hand_id": hand.hand_id, "seat": s.seat, "player_id": s.player_id,
             "position": p,
@@ -242,9 +305,13 @@ def rows(hand: m.Hand) -> list[dict]:
             # never asked to act, so it is None rather than 0.
             "vpip": vpip, "vpip_opp": 1 if dealt else None,
             "vpip_inferred": inferred,
-            "pfr": (int(_acted(hand, s.seat, "preflop", AGGRESSIVE))
-                    if dealt else None),
-            "pfr_opp": 1 if dealt else None,
+            "pfr": pfr, "pfr_opp": 1 if dealt else None,
+            "pfr_from_money": from_money,
+            # What this seat actually put in preflop, in big blinds, from the
+            # stack channel and only where the pot agreed. A quantity rather
+            # than a flag, and the only per-player number here that was
+            # checked against an independent reading.
+            "committed_pf": _committed(hand, s.seat) if dealt else None,
             "fold_flop": folds["flop"], "fold_flop_opp": folds["flop_opp"],
             "fold_turn": folds["turn"], "fold_turn_opp": folds["turn_opp"],
             "fold_river": folds["river"], "fold_river_opp": folds["river_opp"],
