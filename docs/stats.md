@@ -547,15 +547,83 @@ the live bets. That affects the river far more than preflop.
 
 ### Also measured, not yet built
 
-- **Button fitting across a session.** The audit still flags 24 of 68 clean
-  hands, and those are now genuine button misreads rather than the boundary
-  artefacts that dominated at 2 fps. The button advances exactly one occupied
-  seat per hand, which is strong enough to FIT the sequence and correct an
-  outlier rather than merely refuse both of its neighbours. Each hand recovered
-  is a Gate A hand.
+- **Hand boundaries double-fire and shear the front off a hand.** This
+  replaces the "button fitting" item that stood here, which was wrong; the
+  diagnosis is below.
 - **Common-horizon survivor count.** `_still_in` uses each seat's own last
   judgeable frame, which inflates survivors; 21 of 72 hands reclassify under a
   common horizon.
 - **Opener attribution looks usable, the 3bettor does not.** Where both
   channels agree how many raises there were, the opener is named correctly 11
   times in 13 and the 3bettor 2 times in 4. More footage, not more code.
+
+
+---
+
+## 10. The 24 audit-flagged hands are a boundary bug, not a button bug
+
+Written up because three plausible explanations were tested and refuted before
+the right one, and because a repair that scored well turned out to be wrong.
+
+The audit refuses to position 24 of 68 clean hands at 8 fps. **19 of those 24
+are a pair of records sharing one button**, which the rules forbid: the button
+advances one occupied seat per hand and never stands still. Reading the actual
+sequences, every such pair looks like this:
+
+    FLAG btn=1 vote=0.77 n= 13 partial dur= 2.1s board=0   <- a sliver
+    FLAG btn=1 vote=1.00 n=488 ok      dur=60.9s board=5   <- the real hand
+
+A 2-5 second record with no board immediately before a full hand with the same
+button. The deal detector fires twice and shears the front off a hand, and the
+audit then flags **both** members, which is why the flags arrive in pairs and
+why the count is roughly double the number of faults.
+
+### What was refuted on the way
+
+1. **"They are fragments"** — tested by duration and rejected, wrongly. The
+   flagged hands came out at a median 40.1s against 44.4s for unflagged ones.
+   That measurement was the mistake: both members of each pair are flagged, so
+   averaging a 2s sliver with a 60s hand hid the bimodality it was looking for.
+   Separate the pair and the shape is obvious.
+2. **"Two tables share one session identity"** — plausible here, since cropped
+   title bars leave some tables unidentifiable. Refuted: all 68 hands are at
+   identified tables and the flags spread across all eight in proportion to
+   hand count.
+3. **"The button reads behind them are weak"** — refuted decisively. The
+   flagged hands' disc votes are *stronger* than average: median share 0.99
+   over a median 466 voting frames.
+
+### The repair that scored well and was wrong
+
+A shortest-path fit of one advancing button over each whole session, with
+disagreeing reads paying a cost, moved every number the right way: audit flags
+24 → 6, positioned hands 44 → 62, Gate A 33 → 41.
+
+It was still wrong. Checked against the per-frame disc votes it was overruling,
+**10 of its 15 changes contradicted a unanimous read** — median 466 frames, all
+agreeing on the seat it discarded. It was not repairing misread buttons; it was
+moving real hands' buttons to make room for the slivers. The lesson is cheap to
+state and was expensive to learn: every visible metric improving is not
+evidence, and here the independent witness was one query away.
+
+### Why no fix is shipped yet
+
+The obvious rule — two adjacent records with the same steady button are one
+hand, so rejoin them — is sound in principle and was implemented and measured.
+Two reasons it is not in the tree:
+
+- It needs a guard for the occluded move. The button is dark exactly when it
+  moves, so a real new hand's opening frames can still read the old button.
+  Requiring that neither record watched a move of its own handles that, and
+  `test_a_suppressed_boundary_is_moved_to_the_sweep_not_discarded` is the case
+  that proves the guard is needed.
+- It can CHAIN, and that is the blocker. If the disc detector ever locks onto a
+  static false positive, every hand in that stretch has a steady identical
+  button and the merge eats the whole session. No bound on that was found that
+  did not come down to an arbitrary duration threshold, and the rejoin alters
+  hand boundaries, which every downstream number rests on.
+
+So the fix belongs in `hand_boundaries` — stopping the second fire — rather
+than in stitching its output back together afterwards. The signature to hunt is
+a deal detected within a few seconds of a previous one with no intervening
+board change.
