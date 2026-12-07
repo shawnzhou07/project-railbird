@@ -154,6 +154,82 @@ BADGE_CYAN = (((88, 110, 110), (104, 255, 255)),)
 # fraction test passes on 87% of seat-reads because a country flag and a round
 # avatar ring share the band and the colours; requiring a wide, short blob is
 # what actually distinguishes a badge, and it saves an OCR call per seat.
+# --- Colour as a VALIDATOR, not as the reading ------------------------------
+# The hues above decide whether to spend an OCR call. The obvious next step is
+# to let them decide the ACTION too, since GG colour-codes it. That was tried
+# and MEASURED, and it does not hold up.
+#
+# On 71 badges it looked perfect. On 1847 it splits in two. Counting every
+# badge against what OCR read on it:
+#
+#     colour   bet  call  check  fold  raise   unreadable  verdict
+#     RED        0     0      0   113      0          711  clean
+#     CYAN      14     0      0     0     44          443  clean
+#     AMBER      1     9     67     8      6          274  15 of 91 wrong
+#
+# Red and cyan never once contradicted the text. Amber is contaminated about
+# one time in six, and the reason is visible once the pills are looked at
+# rather than counted: the badge sits between an orange SEAT-NUMBER disc and
+# a country flag, and the connected component that finds the pill sometimes
+# swallows one, dragging the median hue into the amber band. Canadian flags
+# alone produced 37 false badges at hue 105-106, and fold badges wrapped in
+# GG's flame glow land at hue 9-15, outside BADGE_RED entirely.
+#
+# So colour is not a reading of WHICH action -- amber cannot be trusted to
+# say "passive". But red and cyan can be trusted to say "not passive", and
+# that is a weaker question the contamination does not reach. Hence VETO_
+# CLASSES: only the two clean colours may refuse a text match, and amber
+# abstains. Asking less of a signal than it can bear is the whole point.
+#
+# The text, meanwhile, is nearly right far more often than it is accepted.
+# Real failures look like 'OY foe', '3] Fob', '(Gel Foe', '(_Foa F', '(Foe',
+# '| Fo', '( Foid )P', '(Fos', '(Sq cat |' -- every one a Fold or a Call with
+# a letter or two wrong, thrown away because parse_action demanded an exact
+# token. Two things do that damage: the pill's rounded border reads as a
+# bracket, and the glyphs are small enough to confuse l/o, l/i, t/r and
+# ll/rn.
+#
+# Hence match_action: fuzzy against the vocabulary, with the pill's colour
+# vetoing a match it contradicts. MEASURED on 178 badge reads from one video,
+# exact matching read 37.6%:
+#
+#     edit distance   token min   read rate   colour agrees / clashes
+#     <= 1            3           42.7%       9 / 0
+#     <= 1            4           41.0%       6 / 0
+#     <= 2            3           60.7%       40 / 1
+#     <= 2            4           44.4%       11 / 1
+#
+# Distance 2 with a 3-character floor is kept: it is the setting that recovers
+# the most, and an independent signal corroborates 40 of its 41 new matches.
+# The vocabulary makes this safe in a way a general dictionary would not --
+# fold, check, call, bet, raise and allin share almost no letters, so a loose
+# threshold cannot turn one into another. The floor exists because short
+# garbage can reach here: 'be' is one edit from 'bet', and the Canadian flags
+# prove non-badges do arrive.
+CLASS_FOLD = "fold"              # red
+CLASS_AGGRESSIVE = "aggressive"  # cyan: bet or raise
+CLASS_PASSIVE = "passive"        # amber: check, call or a post
+# How far a token may sit from a vocabulary word, and how short it may be.
+# Both measured above; neither is a free parameter.
+FUZZY_MAX_EDITS = 2
+FUZZY_MIN_TOKEN = 3
+# Which colours may overrule a fuzzy text match. Amber is excluded on the
+# measurement above: at 16% contamination it would reject a correct reading
+# about as often as it caught a wrong one.
+VETO_CLASSES = (CLASS_FOLD, CLASS_AGGRESSIVE)
+# Which family each exact action belongs to, so a read word can be checked
+# against its colour. `allin` is deliberately absent: GG paints it in the
+# aggressive colour, but an all-in CALL exists too, so the word does not
+# determine the family and neither contradicts the other.
+ACTION_CLASS_OF = {
+    "fold": CLASS_FOLD,
+    "check": CLASS_PASSIVE, "call": CLASS_PASSIVE,
+    "post": CLASS_PASSIVE, "ante": CLASS_PASSIVE,
+    "bet": CLASS_AGGRESSIVE, "raise": CLASS_AGGRESSIVE,
+}
+BADGE_SAT_MIN = 110            # a pixel must be this saturated to vote on hue
+BADGE_SAT_MIN_PX = 8           # and this many must vote before hue is trusted
+
 BADGE_MIN_W = 0.040      # fraction of window width
 BADGE_MIN_H = 0.013      # fraction of window height
 BADGE_MIN_ASPECT = 1.5
@@ -240,6 +316,12 @@ class SeatRead:
     is_hero: bool
     action: str | None                     # 'fold', 'check', 'allin', ... or None
     action_text: str
+    # What the badge's COLOUR says, from seats.CLASS_*. Present far more often
+    # than `action`, because colour survives the pill border that ruins the
+    # text. `action` is the exact word when it could be read; this is the
+    # family it belongs to, and actions.py turns a family into an action using
+    # context the pixels do not carry.
+    action_class: str | None
     stack_box: tuple[int, int, int, int]   # absolute, in frame coordinates
     name_box: tuple[int, int, int, int]
     # Whether the plate is lit, i.e. the seat is still in the hand. None means
@@ -406,6 +488,56 @@ def parse_action(text: str) -> str | None:
     return None
 
 
+def _edits(a: str, b: str) -> int:
+    """Levenshtein distance. Two short words, so the simple table is fine."""
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1]
+
+
+def match_action(text: str, kind_class: str | None = None) -> str | None:
+    """Map badge text onto an action, allowing for OCR damage.
+
+    parse_action first, so an exact read is never second-guessed. Failing
+    that, the nearest vocabulary word within FUZZY_MAX_EDITS of some token --
+    which is what recovers 'Fos', 'Foe', 'Foid' and 'cat' as Fold and Call.
+
+    `kind_class` is the pill's colour, and it VETOES rather than decides, and
+    only when it is one of the two colours measured clean (VETO_CLASSES). A
+    fuzzy match that a red or cyan pill contradicts is dropped, because a
+    wrong action is worse than a missing one everywhere downstream: a
+    fabricated call puts money in a pot nobody bet. Colour never picks a
+    match, only refuses one, and amber refuses nothing.
+    """
+    exact = parse_action(text)
+    if exact is not None:
+        return exact
+    cleaned = "".join(c if c.isalnum() or c in " -" else " " for c in text.lower())
+    best, best_d = None, 99
+    for token in cleaned.split():
+        if len(token) < FUZZY_MIN_TOKEN:
+            continue
+        for word, action in ACTIONS.items():
+            if " " in word or "-" in word:
+                continue              # two-word actions need the exact form
+            # Scaled so a short word cannot absorb its own length in edits:
+            # 'bet' tolerates one, 'check' and 'raise' two.
+            allowed = min(FUZZY_MAX_EDITS, len(word) // 2)
+            d = _edits(token, word)
+            if d <= allowed and d < best_d:
+                best, best_d = action, d
+    if best is None:
+        return None
+    if (kind_class in VETO_CLASSES
+            and ACTION_CLASS_OF.get(best) not in (None, kind_class)):
+        return None
+    return best
+
+
 def _badge_crops(win: np.ndarray, cx: float, by: int, bh: int) -> list[np.ndarray]:
     """Every pill-shaped candidate in the action-badge band above a seat.
 
@@ -446,23 +578,32 @@ def _badge_crops(win: np.ndarray, cx: float, by: int, bh: int) -> list[np.ndarra
         pill = crop[max(0, py - BADGE_PAD):py + h + BADGE_PAD,
                     max(0, px - BADGE_PAD):px + w + BADGE_PAD]
         if pill.size:
-            out.append((w * h, _prep(pill)))
+            # Both readings come off the same pill: the prepped grayscale for
+            # OCR, and the colour class, which does not need preparing.
+            out.append((w * h, _prep(pill), badge_class(pill)))
     out.sort(key=lambda t: -t[0])        # biggest first; it is the likeliest
-    return [c for _, c in out]
+    return [(c, k) for _, c, k in out]
 
 
-def _read_badge(win: np.ndarray, cx: float, by: int, bh: int) -> tuple[str | None, str]:
-    """Read the action badge above a seat's stack line, if one is painted."""
-    crops = _badge_crops(win, cx, by, bh)
-    if not crops:
-        return None, ""
-    # psm 8 (one word), not 7: psm 7 wants a line and returns nothing on a
-    # single short word in a box.
-    texts = ocr_batch(crops, psm="8")
-    for text in texts:
-        if parse_action(text):
-            return parse_action(text), text
-    return None, texts[0] if texts else ""
+def badge_class(pill: np.ndarray) -> str | None:
+    """Which family of action this pill's colour says it is.
+
+    The median hue of its saturated pixels, which ignores the dark text and
+    the antialiased rim. None when too little of the pill is saturated to
+    vote, rather than a guess at the likeliest colour.
+    """
+    hsv = cv2.cvtColor(pill, cv2.COLOR_BGR2HSV)
+    vote = (hsv[:, :, 1] > BADGE_SAT_MIN) & (hsv[:, :, 2] > BADGE_SAT_MIN)
+    if int(vote.sum()) < BADGE_SAT_MIN_PX:
+        return None
+    hue = int(np.median(hsv[:, :, 0][vote]))
+    for ranges, kind in ((BADGE_RED, CLASS_FOLD),
+                         (BADGE_AMBER, CLASS_PASSIVE),
+                         (BADGE_CYAN, CLASS_AGGRESSIVE)):
+        for (lo, _, _), (hi, _, _) in ranges:
+            if lo <= hue <= hi:
+                return kind
+    return None
 
 
 @lru_cache(maxsize=1)
@@ -618,13 +759,17 @@ def plan_seats(frame: np.ndarray, window: TableWindow):
     # Phase 3 -- action badges, only for seats where one is actually painted.
     # A seat can contribute several candidate pills; they all go into the one
     # OCR call and the first that reads as an action word wins.
-    badge_crops, badge_at = [], {}
+    badge_crops, badge_at, badge_kind = [], {}, {}
     for i, (box, _, _, _, _) in enumerate(pending):
         bx, by, bw, bh = box
         cands = _badge_crops(win, bx + bw / 2, by, bh)
         if cands:
             badge_at[i] = range(len(badge_crops), len(badge_crops) + len(cands))
-            badge_crops.extend(cands)
+            badge_crops.extend(c for c, _ in cands)
+            # The biggest pill's colour is the seat's class. Taken from the
+            # first candidate because _badge_crops sorts biggest first, and
+            # the biggest pill is the badge rather than a flag or avatar ring.
+            badge_kind[i] = cands[0][1]
     badges = yield badge_crops, "8"
 
     seats: list[SeatRead] = []
@@ -632,6 +777,9 @@ def plan_seats(frame: np.ndarray, window: TableWindow):
         bx, by, bw, bh = box
         name_text = names[name_i] if name_i is not None else ""
         action, action_text = None, ""
+        action_class = badge_kind.get(i)
+        # Exact reads across every candidate pill first, so a damaged reading
+        # of one cannot beat a clean reading of another.
         for j in badge_at.get(i, ()):
             text = badges[j]
             if not action_text:
@@ -639,6 +787,16 @@ def plan_seats(frame: np.ndarray, window: TableWindow):
             if parse_action(text):
                 action, action_text = parse_action(text), text
                 break
+        if action is None:
+            # Then fuzzy, with the pill's colour allowed to VETO a match it
+            # contradicts. See the note on match_action: distance 2 with a
+            # 3-character floor took badge reads from 37.6% to 60.7% on 178
+            # reads, with the colour corroborating 40 of 41 new matches.
+            for j in badge_at.get(i, ()):
+                hit = match_action(badges[j], action_class)
+                if hit:
+                    action, action_text = hit, badges[j]
+                    break
         seats.append(
             SeatRead(
                 anchor=(round((bx + bw / 2) / ww, 4), round((by + bh / 2) / wh, 4)),
@@ -649,6 +807,7 @@ def plan_seats(frame: np.ndarray, window: TableWindow):
                 is_hero=is_hero,
                 action=action,
                 action_text=action_text,
+                action_class=action_class,
                 has_cards=plate_lit(win, (bx, by, bw, bh)),
                 stack_box=(wx + bx, wy + by, bw, bh),
                 name_box=(wx + nbox[0], wy + nbox[1], nbox[2], nbox[3]),

@@ -110,6 +110,11 @@ class SeatState:
     is_hero: bool = False
     is_dealer: bool = False
     action: str | None = None
+    # What the badge's COLOUR said, from seats.CLASS_*. Carried separately from
+    # `action` because it is available far more often -- GG's pill colour
+    # survives the rounded border that ruins the text -- and because it is a
+    # FAMILY rather than an action. actions.py narrows it using context.
+    action_class: str | None = None
     # Chips this seat has pushed out on the current street. Unlike the action
     # label this persists until the street is collected, so it is readable from
     # any frame in the street rather than only the one the label flashed on.
@@ -542,7 +547,8 @@ def plan_table(frame: np.ndarray, window: windows_mod.TableWindow, slot: int,
         tmp.append(SeatState(
             seat=i, anchor=sr.anchor, name=sr.name, name_text=sr.name_text,
             stack=sr.stack, stack_text=sr.stack_text, is_hero=sr.is_hero,
-            is_dealer=False, action=sr.action, has_cards=sr.has_cards,
+            is_dealer=False, action=sr.action,
+            action_class=sr.action_class, has_cards=sr.has_cards,
             stack_box=sr.stack_box, name_box=sr.name_box,
         ))
     state.seats = sorted(tmp, key=lambda s: s.seat)
