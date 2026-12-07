@@ -530,11 +530,29 @@ dead money**, where the accounting itself is the likelier culprit, and 19
 overshoot by more than 4 BB, which are real misreads. Two different problems in
 one bucket, and only the second needs better pixels.
 
-A first hypothesis was tested and **rejected**: that the ceiling is too tight on
-hands that end preflop, since the maximum caption only includes a street's bets
-once they are swept and a hand where everyone folds is never swept. It fires on
-64% of preflop-ending hands against 81% of hands that saw a flop — the wrong
-way round, so the sweep is not the hole.
+**Four hypotheses were tested and all four are refuted.** Written down so they
+are not re-run:
+
+| Hypothesis | Verdict |
+|---|---|
+| the antes are counted twice | **no** — overshoot/dead is 1.33, not 1.00 |
+| hands ending preflop, bets never swept | **no** — 64% there vs 81% on flop hands |
+| a hand's last street, same sweep reason | **no** — 704 last-street vs 722 earlier |
+| a few gross misreads carrying it | **no** — 18 of 51 under the dead money, 19 over 4 BB |
+
+The first of those needed the caption's actual contents, which are now
+measured. Taking each hand's earliest caption: **46 of 61 land on
+`dealt × ante + sb + bb`** within one ante, 2 on the antes alone, 1 on the
+blinds alone. So posted blinds are in the caption from the deal, while
+voluntary bets stay in front of the player until the street is swept. `dead` is
+the antes only and the blinds live in `committed`, so the two sides of the check
+measure the same money and nothing is doubled.
+
+**So the accounting is sound and the amounts are genuinely wrong.** The veto is
+working; the fault is upstream, in reading the bet label and the stack. That is
+the same conclusion the top of this section reaches from the other direction,
+and it means the way to recover these hands is better amounts — not a looser
+`POT_SLACK`.
 
 Worth noting while in here: `actions.py` still asserts in two places that the
 Total Pot caption "counts every live bet". That is backwards and is contradicted

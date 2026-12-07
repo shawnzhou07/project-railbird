@@ -379,11 +379,26 @@ def _eliminate_calls(street: Street, live: dict[int, bool],
     It rests on one more thing than the check does, and that is why it is
     gated. The check needs only the liveness read; this needs `to_match` to be
     the right number, and a single misread raise poisons it for every seat
-    behind. So the pot is asked. GG's Total Pot caption counts every live bet
-    and was measured to account for the dead money exactly -- 15 of 32 hands
-    land on sb + bb + dealt * ante to the cent, and only one lands BELOW it --
-    so the money the pot holds that no recorded action explains is an
-    independent witness, and the one a misread bet cannot influence.
+    behind. So the pot is asked. GG's Total Pot caption was measured to account
+    for the dead money exactly -- 15 of 32 hands land on sb + bb + dealt * ante
+    to the cent, and only one lands BELOW it -- so the money the pot holds that
+    no recorded action explains is an independent witness, and the one a
+    misread bet cannot influence.
+
+    This said the caption "counts every live bet". It does not, and the
+    distinction is now measured: taking each hand's earliest caption, 46 of 61
+    land on `dealt * ante + sb + bb` within one ante, 2 on the antes alone and
+    1 on the blinds alone. So POSTED BLINDS are in the caption from the deal,
+    while VOLUNTARY bets stay in front of the player and are not counted until
+    the street is swept. That is exactly why this function is called from
+    `close` and nowhere else -- at a street close the sweep has happened and
+    the caption is whole.
+
+    It also means the accounting here is right as it stands: `dead` is the
+    antes only, the blinds live in `committed`, and the caption contains both,
+    so nothing is counted twice. That was checked because the pot ceiling below
+    overshoots on 51 of 68 hands and an ante double-count was the obvious
+    suspect; it is not the cause. See the note down there.
 
       room  <  need - POT_SLACK   the pot cannot cover these calls, so one of
                                   the recorded amounts is wrong. Nothing is
@@ -748,11 +763,18 @@ def reconstruct(tables, frames, table: TableId | None, *,
                                     f"{kind} not recorded"))
                     continue
             # The pot is a second, independent ceiling, and the one witness a
-            # misread bet cannot influence: GG's "Total Pot" caption counts
-            # the live bets, so no single seat can be in for more than the
-            # largest pot the hand ever showed. Table stakes alone does not
-            # catch these -- a 260 BB raise from a 200 BB stack is legal and
-            # was recorded in a hand whose pot never read above 5.8 BB.
+            # misread bet cannot influence: no single seat can be in for more
+            # than the largest pot the hand ever showed. Table stakes alone
+            # does not catch these -- a 260 BB raise from a 200 BB stack is
+            # legal and was recorded in a hand whose pot never read above
+            # 5.8 BB.
+            #
+            # This used to justify itself by saying the caption "counts the
+            # live bets". It does not: posted blinds are counted from the deal
+            # but voluntary bets are not counted until the street is swept
+            # (46 of 61 hands' first caption lands on dealt*ante + sb + bb).
+            # The hand's MAXIMUM is used below partly for that reason -- by the
+            # end of a hand most streets have been swept into it.
             #
             # Measured over recording A, 300s: seven actions break it, and
             # they carry the WHOLE of the money error. Total recorded
@@ -765,6 +787,33 @@ def reconstruct(tables, frames, table: TableId | None, *,
             # The hand's MAXIMUM pot reading is used, which is the most
             # generous bound available and so the least likely to reject a
             # real bet.
+            #
+            # HOW OFTEN THIS FIRES, AND WHAT IT IS NOT. The sum version below
+            # objects on 51 of 68 clean hands at 8 fps, which is far too many
+            # to be rare OCR damage, so four explanations were tested. All four
+            # are refuted, and they are written down so nobody re-runs them:
+            #
+            #  * the antes counted twice. The caption contains antes AND
+            #    posted blinds, `dead` is the antes only and the blinds live in
+            #    `committed`, so nothing is doubled. The overshoot is also the
+            #    wrong size: median 2.30 BB against 1.80 BB of dead money, a
+            #    ratio of 1.33 rather than the 1.00 a double-count gives.
+            #  * hands that end preflop, whose bets are never swept into any
+            #    caption. It fires on 64% of those against 81% of hands that
+            #    saw a flop -- the wrong way round.
+            #  * a hand's LAST street, for the same sweep reason. Firings split
+            #    704 on the last street to 722 on earlier ones.
+            #  * one or two gross misreads carrying it. The distribution is not
+            #    like that: 18 of 51 hands overshoot by LESS than their own
+            #    dead money and 19 by more than 4 BB.
+            #
+            # What is left is that the recorded amounts really do exceed the
+            # pot, i.e. this veto is working and the fault is upstream in
+            # reading the bet label and the stack. That agrees with what the
+            # rest of the file measures -- the chip label is legible on 13.3%
+            # of preflop seat-frames -- and it means the way to recover these
+            # hands is better amounts, not a looser ceiling. Do not widen
+            # POT_SLACK to make the number go down.
             if pot is not None and total > pot + EPS:
                 gaps.append(Gap(frame, frame,
                                 f"seat {s.seat} cannot be in for {total:g} BB "
