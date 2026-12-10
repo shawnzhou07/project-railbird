@@ -82,6 +82,7 @@ travels with the claim. This module reports; actions.py still witnesses.
 
 from __future__ import annotations
 
+import itertools
 import statistics
 
 from .model import Commitments, RungRaiser, SeatCommitment, Step
@@ -96,6 +97,13 @@ RUNG_TOL = 0.25
 # the same reason, and this is looser because it bounds a SUM over up to nine
 # seats rather than one amount.
 POT_SLACK = 0.6
+
+# How many seats may be put back in one hand before the hand itself is the
+# thing in doubt. Two is already a lot -- 162 impossible seats fall across 149
+# overshooting hands, so most of those hands hold one -- and a hand where
+# three stacks are each reading more than the whole pot is not a hand with
+# three bad reads, it is a record this channel has misunderstood.
+MAX_CAPPED = 2
 
 # Width of the spike filter. Measured against 5, which is worse: a 5-wide
 # window spans a genuine step and smooths away the fall being measured.
@@ -572,44 +580,52 @@ def _cap(out: Commitments, target: float, base: float
     because dropping removes the seat's WHOLE amount while its true
     commitment is usually a few big blinds, not zero.
 
-    So the seat is put back to a level it was actually SEEN at. The
-    trajectory holds the levels it passed through, and one of them is where
-    the reading went wrong; the candidates are those levels, bounded by what
-    the pot can hold. A candidate is accepted only when it makes the hand
-    reconcile and no other candidate would -- two explanations are no
-    explanation -- which is the same standard `_decimal_slip` and `_repair`
-    are held to.
+    So each impossible seat is put back to a level it was actually SEEN at.
+    The trajectory holds the levels it passed through, and one of them is
+    where the reading went wrong; the candidates are those levels and nothing
+    at all, bounded by what the pot can hold. Measured, the right answer is
+    often nothing: of the hands where one seat is over by exactly the gap,
+    half leave a commitment of 0 behind, which is a seat that folded or never
+    acted being charged a stack.
+
+    EVERY impossible seat is capped, not just the first. 162 of them fall
+    across 149 overshooting hands, so a one-seat veto has a ceiling built in.
+    A combination is accepted only when it makes the hand reconcile and no
+    other combination would -- two explanations are no explanation -- which
+    is the standard `_decimal_slip` and `_repair` are held to, and which gets
+    stricter rather than looser as the candidate space grows.
     """
     room = target - base
     impossible = [s for s in out.seats if s.amount > room + POT_SLACK]
     if not impossible:
         return False, ""
-    fits = []
-    for s in impossible:
-        rest = out.total - s.amount
-        # The levels this seat was seen at, plus nothing at all. Each is a
-        # reading the frames support; the pot chooses between them.
-        for level in [0.0] + [st.amount for st in s.steps]:
-            if level > room + POT_SLACK:
-                continue
-            if abs(target - (base + rest + level)) <= POT_SLACK:
-                fits.append((s, level))
+    say = (f"seat {impossible[0].seat} is in for {impossible[0].amount:.2f} BB "
+           f"and the pot only ever held {room:.2f}, so that stack is misread; "
+           f"no level it was seen at reconciles the hand")
+    if len(impossible) > MAX_CAPPED:
+        return False, (f"{len(impossible)} seats are each in for more than the "
+                       f"pot ever held, which is a hand this channel misread "
+                       f"rather than a stack it did")
+    rest = out.total - sum(s.amount for s in impossible)
+    choices = [[lv for lv in [0.0] + [st.amount for st in s.steps]
+                if lv <= room + POT_SLACK]
+               for s in impossible]
+    fits = [combo for combo in itertools.product(*choices)
+            if abs(target - (base + rest + sum(combo))) <= POT_SLACK]
     if len(fits) != 1:
-        return False, (
-            f"seat {impossible[0].seat} is in for {impossible[0].amount:.2f} BB "
-            f"and the pot only ever held {room:.2f}, so that stack is misread; "
-            f"no level it was seen at reconciles the hand")
-    s, level = fits[0]
-    kept = [st for st in s.steps if st.amount <= level + 1e-9]
-    out.seats = [
-        SeatCommitment(seat=s.seat, amount=level, rung=s.rung,
-                       settled_frame=(kept[-1].frame if kept
-                                      else s.settled_frame),
-                       frames_read=s.frames_read, repaired=True,
-                       steps=kept)
-        if x.seat == s.seat else x
-        for x in out.seats if x.seat != s.seat or level > RUNG_TOL]
-    out.capped_seat = s.seat
+        return False, say
+    out.seats = [x for x in out.seats if x not in impossible]
+    for s, level in zip(impossible, fits[0]):
+        if level <= RUNG_TOL:
+            continue
+        kept = [st for st in s.steps if st.amount <= level + 1e-9]
+        out.seats.append(SeatCommitment(
+            seat=s.seat, amount=level, rung=s.rung,
+            settled_frame=(kept[-1].frame if kept else s.settled_frame),
+            frames_read=s.frames_read, repaired=True, steps=kept))
+    out.seats.sort(key=lambda x: x.seat)
+    out.capped_seat = impossible[0].seat
+    out.capped_seats = [s.seat for s in impossible]
     return True, ""
 
 

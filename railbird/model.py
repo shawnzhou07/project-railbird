@@ -292,9 +292,11 @@ class Commitments:
     # The seat whose uncorroborated first stack read was dropped because the
     # pot agreed with the reading without it. See commitments._repair.
     opening_repaired: int | None = None
-    # The seat that was in for more than the pot ever held and was put back to
-    # a level it was seen at. See commitments._cap.
+    # The seats that were in for more than the pot ever held and were put
+    # back to a level they were seen at. See commitments._cap. `capped_seat`
+    # is the first of them, kept because one is the common case.
     capped_seat: int | None = None
+    capped_seats: list[int] = field(default_factory=list)
     gap: float | None = None      # pot_target - (pot_base or dead) - total
     trusted: bool = False
     raises: int = 0               # voluntary rungs above one big blind

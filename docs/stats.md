@@ -1630,6 +1630,50 @@ Capped hands carry `capped_seat`.
 Unverified: how many of the 135 this recovers. `eval_commitments.py` and
 `residual_census.py` both answer it.
 
+### 17.9 MEASURED: what the overshoot is, asked properly
+
+`residual_census.py` over the same four pre-cap artifacts. Its checkable
+population is slightly wider than the slip census's (149 over, 89 under
+against 135 and 78), so the two are not in disagreement.
+
+    RATIO  money/target deciles 1.08 1.30 2.52 7.35 15.06 20.77 27.85 39.19 62.87
+           1 of 149 within 0.05 of 2x, 2 of 10x
+    OFFSET overshoot deciles   0.70 1.90 47.00 107.00 179.30 197.50 219.30 269.20 414.70
+    ONE TOO BIG  83 of 149 (56%), and what that seat should have committed:
+                 0 0 0 0.1 1.0 2.1 3.4 5.8 12.2
+    DROPS  one seat fixes 46, two 21, three 9, of 149
+    SEATS  in for more than the whole pot ever held: 162 across 149 hands
+    SPAN   247 frames over vs 261 reconciling; contributing seats 3 vs 2
+    BOARD  82 of 149 have no board at all
+    per recording: 70/141 and 49/113 over (medians 183.6, 191.8 BB) against
+                   12/47 and 18/50 (57.2, 47.3)
+
+Reading it:
+
+- **Not a scale error and not a constant.** The ratio runs 1.08 to 62.87 with
+  nothing at 2x or 10x, so no unit confusion and no doubled pot. The offset is
+  bimodal — a bottom fifth under 2 BB that is rounding, then a broad hump
+  centred near 200 — so not a fixed offset either.
+- **Not two hands in one record.** Overshooting records are if anything
+  SHORTER than reconciling ones (247 frames against 261), and 82 of 149 have
+  no board, so it is not postflop bleed. That kills the merged-boundary idea
+  before it cost anything.
+- **It is one seat, charged about a buy-in, that mostly should have committed
+  nothing.** 56% of hands have exactly one seat over by the gap, and the
+  median of what that seat should have put in is 1.0 BB with the bottom half
+  at zero. Against 57 of 135 whole-stack seats having folded, that is seat
+  turnover: the plate reads fine and the fall belongs to the player who left.
+- **Two of the four recordings carry most of it** (70/141 and 49/113 against
+  12/47 and 18/50) at the same per-hand magnitude, which is the same
+  mechanism happening more often rather than a different fault.
+
+So `_cap` caps EVERY impossible seat rather than the first: 162 of them fall
+across 149 hands, which is a ceiling built into any one-seat veto. Above
+`MAX_CAPPED` = 2 the hand is refused instead, because three stacks each
+reading more than the whole pot is a record this channel has misunderstood
+rather than three bad reads. Nothing is a level like any other, so a seat put
+back to zero leaves the hand entirely.
+
 `scripts/overshoot_census.py` tests the whole-stack hypothesis from the artifacts alone: how many
 overshooting hands hold a seat in for its whole opening stack, whether
 dropping exactly one seat's commitment reconciles the hand, whether that is

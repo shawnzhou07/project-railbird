@@ -484,3 +484,35 @@ def test_a_real_all_in_the_pot_accounts_for_is_left_alone():
     assert out.capped_seat is None
     assert out.amount(2) == pytest.approx(48.0)
     assert out.trusted, out.note
+
+
+def test_two_impossible_stacks_in_one_hand_are_both_put_back():
+    """162 seats in for more than the pot ever held fall across 149
+    overshooting hands, so some hands hold two and a one-seat veto has a
+    ceiling built into it. Both are capped, or neither is."""
+    out = _frames([(DEAD3, (), {1: 99, 2: 200, 3: 300}),
+                   (DEAD3, (), {1: 99, 2: 200, 3: 300}),
+                   (DEAD3, (), {1: 99, 2: 197, 3: 297}),
+                   (DEAD3, (), {1: 99, 2: 197, 3: 297}),
+                   (DEAD3, (), {1: 99, 2: 4, 3: 7}),      # both lines go wrong
+                   (DEAD3, (), {1: 99, 2: 4, 3: 7}),
+                   (8.1, FLOP, {1: 99, 2: 4, 3: 7})])
+    assert out.capped_seats == [2, 3]
+    assert out.amount(2) == pytest.approx(3.0)
+    assert out.amount(3) == pytest.approx(3.0)
+    assert out.trusted, out.note
+
+
+def test_a_seat_put_back_to_nothing_leaves_the_hand_entirely():
+    """Half the seats over by the gap should have committed NOTHING -- a seat
+    that folded or never acted, charged a whole stack. Nothing is a level
+    like any other, and a seat in for nothing is not listed."""
+    out = _frames([(DEAD3, (), {1: 99, 2: 200, 3: 79}),
+                   (DEAD3, (), {1: 99, 2: 200, 3: 76}),
+                   (DEAD3, (), {1: 99, 2: 4, 3: 76}),
+                   (DEAD3, (), {1: 99, 2: 4, 3: 76}),
+                   (5.1, FLOP, {1: 99, 2: 4, 3: 76})])
+    assert out.capped_seats == [2]
+    assert out.amount(2) is None
+    assert out.amount(3) == pytest.approx(3.0)
+    assert out.trusted, out.note
