@@ -123,6 +123,44 @@ def cmd_parse(args) -> int:
     return 0
 
 
+def cmd_rebuild(args) -> int:
+    """Re-run the tracker over a parse's notes, with no video.
+
+    CLAUDE.md has described `railbird rebuild out/` since before there was
+    one. This is it, and what makes it possible is that `parse` now streams
+    its FrameStates to `out/<video_id>.notes.jsonl.gz` as it reads them: every
+    stage after the frame is a pure function of those, so a CV change
+    downstream of the pixels can be applied to an already-parsed recording
+    for the cost of a gunzip.
+    """
+    from .pipeline import rebuild
+
+    targets = sorted(Path(args.notes).glob("*.notes.jsonl.gz")) \
+        if Path(args.notes).is_dir() else [Path(args.notes)]
+    if not targets:
+        print(f"no notes files in {args.notes}", file=sys.stderr)
+        return 1
+    total = 0
+    for notes in targets:
+        out = replay_artifact(notes) if args.out is None else Path(args.out)
+        result, report = rebuild(notes, out=out, link_players=not args.no_link)
+        # The drift report is printed before the counts, never after: a notes
+        # file predates today's dataclasses by definition, and what it was
+        # missing is part of reading everything below it.
+        print(report.summary())
+        print(f"  {len(result.hands)} hands from {result.frames_read} frames "
+              f"-> {out}")
+        total += len(result.hands)
+    if len(targets) > 1:
+        print(f"{total} hands from {len(targets)} recordings")
+    return 0
+
+
+def replay_artifact(notes: Path) -> Path:
+    """out/x.notes.jsonl.gz -> out/x.jsonl, the artifact it rebuilds."""
+    return notes.parent / (notes.name[:-len(".notes.jsonl.gz")] + ".jsonl")
+
+
 def cmd_render(args) -> int:
     hands = list(read_hands(args.jsonl))
     if args.hand:
@@ -213,6 +251,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-link", action="store_true",
                    help="skip opponent identity resolution (registry.py seam)")
     p.set_defaults(func=cmd_parse)
+
+    p = sub.add_parser("rebuild", help="notes -> hand records, without the video")
+    p.add_argument("notes", help="a .notes.jsonl.gz, or a directory of them")
+    p.add_argument("--out", help="artifact to write (default: beside the notes)")
+    p.add_argument("--no-link", action="store_true",
+                   help="skip opponent identity resolution (registry.py seam)")
+    p.set_defaults(func=cmd_rebuild)
 
     p = sub.add_parser("render", help="print a hand as text")
     p.add_argument("jsonl")

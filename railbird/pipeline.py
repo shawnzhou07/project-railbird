@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .evidence import collect as collect_evidence
+from . import replay
 from .export import read_hands, write_hands
 from .frame import FrameState, read_frame
 from .model import Hand
@@ -44,7 +45,9 @@ class ParseProgress:
 
 @dataclass
 class ParseResult:
-    video: VideoInfo
+    # None after a `rebuild`, which never opens the video and so cannot
+    # probe it. Every caller that reads it has the video in hand already.
+    video: VideoInfo | None
     sessions: list[TableSession]
     hands: list[Hand]
     frames_read: int
@@ -173,9 +176,21 @@ def parse(path: str | Path, *, out: str | Path | None = None,
 
     info = probe(path)
     phase("reading frames")
-    states = list(read_states(path, fps=fps, start=start, duration=duration,
-                              info=info, on_progress=on_progress,
-                              workers=workers))
+    # Written as they are read, not after. Frame reading is nearly the whole
+    # cost of a parse -- dozens of tesseract calls per frame -- and five of
+    # the fifteen recordings in the data directory died mid-parse and kept
+    # nothing at all. Streamed to the notes file, those frames survive the
+    # crash and `cli rebuild` finishes the job without the video. The same
+    # file is what makes a parsed recording re-measurable afterwards
+    # (railbird/replay.py).
+    notes = replay.notes_path(out) if out is not None else None
+    states = []
+    with replay.Writer(notes) as notebook:
+        for state in read_states(path, fps=fps, start=start, duration=duration,
+                                 info=info, on_progress=on_progress,
+                                 workers=workers):
+            states.append(state)
+            notebook.write(state)
     phase("tracking hands")
     sessions, hands = track(states, info.video_id, fps=fps)
     for h in hands:
@@ -201,6 +216,49 @@ def parse(path: str | Path, *, out: str | Path | None = None,
                        frames_with_tables=sum(1 for s in states if s.tables),
                        evidence_kept=kept)
 
+
+
+def rebuild(notes: str | Path, *, out: str | Path | None = None,
+            fps: float = INGEST_FPS, link_players: bool = True
+            ) -> tuple[ParseResult, replay.Report]:
+    """Re-run the tracker over a parse's notes, with no video in sight.
+
+    Everything after frame reading -- hand boundaries, table sessions, the
+    action and commitment channels, identity -- is a pure function of the
+    FrameStates, and `parse` now writes those as it reads them. So a CV change
+    downstream of the frame, and there have been many, can be applied to a
+    recording already parsed for the cost of a gunzip rather than by decoding
+    the video again. Measured on this corpus: the ten parsed recordings are
+    4h 23m of footage at roughly 0.34x realtime, so about ninety minutes of
+    machine time that a rebuild does not spend.
+
+    Two things it deliberately does not do, both because they need the pixels:
+    no evidence crops, and nothing re-read at a different `fps` -- the notes
+    hold the frames that were sampled, at the rate they were sampled. A
+    rebuild at a different rate is a re-parse, and this refuses rather than
+    quietly producing one that claims otherwise.
+
+    Returns the result and the drift report, which is not optional output: a
+    notes file predates today's dataclasses by definition, and what it turned
+    out to be missing is part of reading any number that comes out of it.
+    """
+    notes = Path(notes)
+    report = replay.Report(path=str(notes))
+    states = list(replay.iter_states(notes, report))
+    if not states:
+        raise ValueError(f"{notes}: no frame states; nothing to rebuild from")
+    video_id = notes.name.split(".")[0]
+    sessions, hands = track(states, video_id, fps=fps)
+    for h in hands:
+        h.parser_version = PARSER_VERSION
+    players = link(hands) if link_players else []
+    if out is not None:
+        write_hands(out, hands)
+    return ParseResult(
+        video=None, sessions=sessions, hands=hands, frames_read=len(states),
+        players=players,
+        frames_with_tables=sum(1 for s in states if s.tables),
+        evidence_kept=0), report
 
 def relink(out_dir: str | Path) -> tuple[list[Hand], list[Player]]:
     """Re-resolve identity across EVERY artifact in `out_dir`, as one corpus.

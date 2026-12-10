@@ -49,6 +49,12 @@ class Report:
     seats: int = 0
     dropped: dict[str, int] = field(default_factory=dict)
     absent: list[str] = field(default_factory=list)
+    # Set when the file ends mid-stream, which is what a parse killed in
+    # flight leaves behind. The frames before the cut are real and are
+    # yielded; the cut itself is reported rather than passed off as the end
+    # of the recording, because "the parse stopped here" and "the recording
+    # ended here" are different facts about the footage.
+    truncated: str | None = None
 
     def summary(self) -> str:
         out = [f"{self.path}: {self.frames} frames, {self.tables} table-reads, "
@@ -57,6 +63,10 @@ class Report:
             out.append(f"  dropped unknown field {key!r} on {n} records")
         for key in self.absent:
             out.append(f"  field {key!r} never present; defaulted")
+        if self.truncated:
+            out.append(f"  TRUNCATED: {self.truncated} -- the parse that "
+                       f"wrote this did not finish, so these frames are the "
+                       f"start of the recording and not all of it")
         return "\n".join(out)
 
 
@@ -99,13 +109,19 @@ def iter_states(path: str | Path,
     seen_table: set[str] = set()
     seen_seat: set[str] = set()
     with _open(path) as fh:
-        for n, line in enumerate(fh, 1):
+        for n, line in enumerate(_lines(fh, path, rep), 1):
             line = line.strip()
             if not line:
                 continue
             try:
                 raw = json.loads(line)
             except json.JSONDecodeError as exc:
+                # The LAST line of a truncated file is the one the writer was
+                # in the middle of. Anywhere else, a line that is not JSON is
+                # corruption and still raises.
+                if rep.truncated:
+                    rep.truncated = f"{rep.truncated}; last line incomplete"
+                    break
                 raise ValueError(f"{path}:{n}: not JSON: {exc}") from exc
             tables = []
             for t in raw.pop("tables", []):
@@ -143,6 +159,27 @@ def iter_states(path: str | Path,
         + [f"seat.{k}" for k in _fields(SeatState) - seen_seat])
 
 
+def _lines(fh, path: Path, rep: Report) -> Iterator[str]:
+    """The file's lines, surviving a gzip stream that was never closed.
+
+    A parse killed in flight -- five of the fifteen recordings in the data
+    directory went that way -- leaves a notes file with flushed frames and no
+    trailer, and the gzip reader raises EOFError on the tail rather than
+    returning the frames before it. Those frames are the entire reason the
+    file is written as it is read, so they are yielded and the cut is put in
+    the report.
+    """
+    while True:
+        try:
+            line = fh.readline()
+        except (EOFError, OSError) as exc:
+            rep.truncated = f"{type(exc).__name__} at line {rep.frames + 1}"
+            return
+        if not line:
+            return
+        yield line
+
+
 def load(path: str | Path) -> tuple[list[FrameState], Report]:
     """Every state in the file, and what the file turned out to hold."""
     rep = Report(path=str(path))
@@ -157,3 +194,67 @@ def notes_path(artifact: str | Path) -> Path:
     return artifact.with_suffix("").with_suffix(".notes.jsonl.gz") \
         if artifact.name.endswith(".jsonl") \
         else Path(str(artifact) + ".notes.jsonl.gz")
+
+
+# ----------------------------------------------------------------- writing
+#
+# The reader above was written first, against notes files an older parser had
+# left behind, and the sentence at the top of this module -- "every parse
+# writes" -- was not true when it was written: nothing in the tree wrote one.
+# Measured consequence: ten recordings whose frames had already been read
+# could only be re-measured by decoding 60 GB of video again.
+#
+# The write streams, and that is the point rather than an optimisation.
+# `pipeline.parse` reads every frame before the tracker sees any of them, and
+# frame reading is nearly all of the cost -- dozens of tesseract calls each.
+# A parse interrupted at 90% used to leave nothing at all: five of the
+# fifteen recordings in the data directory failed exactly that way, with
+# "the server stopped while this was parsing. Nothing was kept." Written as
+# they are read, the frames survive the crash, and `cli rebuild` turns them
+# into an artifact without the video.
+
+
+class Writer:
+    """Append FrameStates to a notes file as they are read.
+
+    Used as a context manager, and a no-op when the path is None so the
+    caller does not branch: a parse with nowhere to write its artifact has
+    nowhere to write its notes either.
+    """
+
+    def __init__(self, path: str | Path | None):
+        self.path = Path(path) if path is not None else None
+        self._fh = None
+        self.frames = 0
+
+    def __enter__(self) -> "Writer":
+        if self.path is not None:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            # Not "wb": the whole value of this file is being able to open
+            # what a dead parse left behind, and a gzip stream closed by
+            # SIGKILL is still readable up to its last flushed member.
+            self._fh = gzip.open(self.path, "wt", encoding="utf-8")
+        return self
+
+    def write(self, state: FrameState) -> None:
+        if self._fh is None:
+            return
+        self._fh.write(json.dumps(dataclasses.asdict(state),
+                                  sort_keys=True) + "\n")
+        self.frames += 1
+        # Flushed per frame, for the same reason. A frame costs dozens of OCR
+        # calls; a flush costs nothing beside it.
+        self._fh.flush()
+
+    def __exit__(self, *exc) -> None:
+        if self._fh is not None:
+            self._fh.close()
+            self._fh = None
+
+
+def write_states(path: str | Path, states) -> int:
+    """Write a whole sequence at once. Returns the number written."""
+    with Writer(path) as w:
+        for state in states:
+            w.write(state)
+        return w.frames
