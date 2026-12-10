@@ -9,7 +9,13 @@ The two numbers docs/stats.md 16.4 asks for, in one command:
      has never been measured because the channel did not run postflop.
 
 Plus the numerator and denominator each new flag actually collects, which is
-what says whether a rate is quotable or just present.
+what says whether a rate is quotable or just present -- including the two
+that came off the blocked list in docs/stats.md 20, Check Raise and Float.
+
+`refused by presence` is what the presence veto costs: streets whose replay
+closed only because it folded a seat the NEXT street still showed holding
+cards (`db/post._folded_a_survivor`). Those are refusals now, and this says
+how many, so the veto is not paid for blind.
 
     python scripts/path_census.py out/*.jsonl
 
@@ -32,8 +38,9 @@ from railbird.export import read_hands                        # noqa: E402
 PRE_RATES = ("rfi", "p_3bet", "p_4bet", "fold_3bet", "cold_call",
              "steal_att", "steal_success", "fold_bb_steal", "fold_sb_steal",
              "pfr", "vpip", "limp")
-POST_RATES = tuple(f"{n}_{s}" for s in "ftr"
-                   for n in ("cbet", "fold_cbet", "donk"))
+POST_RATES = (tuple(f"{n}_{s}" for s in "ftr"
+                    for n in ("cbet", "fold_cbet", "donk", "checkraise"))
+              + ("float_t", "float_r"))
 
 
 def main(argv: list[str]) -> int:
@@ -83,7 +90,18 @@ def main(argv: list[str]) -> int:
                 sc.pot_target is not None)
             c[f"{street}: reconciled"] += int(sc.trusted)
 
-        pflags = post.flags(h, stats.ring(h), ladder.replay(h, order, lad))
+        ppath = ladder.replay(h, order, lad)
+        pflags = post.flags(h, stats.ring(h), ppath)
+        # What the presence veto costs, measured rather than assumed. A
+        # replay that folds a seat the next street still shows holding cards
+        # is refused (db/post._folded_a_survivor); these are the streets that
+        # would otherwise have been scored on that fold.
+        loose = post._folded_a_survivor
+        post._folded_a_survivor = lambda *a, **k: False
+        try:
+            noveto = post.flags(h, stats.ring(h), ppath)
+        finally:
+            post._folded_a_survivor = loose
         for street, letter in (("flop", "f"), ("turn", "t"), ("river", "r")):
             read = sum(1 for v in pflags.values()
                        if v.get(f"path_{letter}_read") == 1)
@@ -91,6 +109,9 @@ def main(argv: list[str]) -> int:
                        if v.get(f"path_{letter}_void") == 1)
             c[f"{street}: replay closed"] += int(read > 0)
             c[f"{street}: replay REFUSED"] += int(void > 0)
+            without = sum(1 for v in noveto.values()
+                          if v.get(f"path_{letter}_read") == 1)
+            c[f"{street}: refused by presence"] += int(read == 0 and without > 0)
 
         for row in stats.rows(h):
             for key in rates:
@@ -117,7 +138,8 @@ def _report(c: Counter, rates: dict[str, list[int]]) -> None:
         row = "  ".join(
             f"{k}={c[f'{street}: {k}']}"
             for k in ("reached", "bounded by captions", "reconciled",
-                      "replay closed", "replay REFUSED"))
+                      "replay closed", "replay REFUSED",
+                      "refused by presence"))
         print(f"  {street:6} {row}")
     print("\nFLAGS (numerator / denominator over seat-hands)")
     for k, (num, den) in rates.items():
