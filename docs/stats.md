@@ -1056,8 +1056,14 @@ position and is available on strictly fewer hands than the amount won.
 `Rake`/`MGR` are not rendered anywhere on the felt; the rake is inside every
 net here, as it is in a real win rate, and cannot be separated out.
 
-**Nothing below is measured — there is no footage in this container.** The
-numbers to get first, in order:
+**Nothing below is measured — the device holding the corpus was not reachable
+from the session that built this.** `scripts/pot_census.py` prints all four
+over existing artifacts and needs no re-parse, since attribution reads only
+the opening stacks and the pot caption that every artifact already carries:
+
+    python scripts/pot_census.py out/*.jsonl
+
+The numbers to get first, in order:
 
 - **Attribution coverage**: of clean hands with a successor, how many pass all
   three checks. Check 1 is the one to watch, since a seat that stands up
