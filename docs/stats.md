@@ -1314,6 +1314,14 @@ changes, each resting on corroboration rather than on a looser tolerance:
   tenths of the pot and then to land on that one number. Repaired hands carry
   `pot_slip`, so they can be put back.
 
+The same vote now bounds every POSTFLOP street. `_opening_caption` took the
+street's first readable frame, and a street's opening caption bounds two
+streets -- its own money from below and the previous street's from above -- so
+one misread frame cost two streets' worth of the ~25 stats that `db/post.py`
+and `db/paths.py` ship. It is the street's plateau instead, by the same
+argument: the caption does not move until the street is swept. The last
+street's award caption is corroborated like the preflop one.
+
 **Still open, found while in here:** `actions.py` asks the same caption for
 `room`, so a 10x reading there makes room look enormous and lets
 `_eliminate_calls` through at low confidence. It wants the same corroboration,
