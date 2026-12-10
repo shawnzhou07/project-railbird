@@ -814,17 +814,118 @@ def test_an_upload_too_big_to_parse_says_what_to_do_instead():
     error parsing the body" and ingested nothing: the multipart parser gives
     up before the handler runs, so none of its per-file reporting happens.
     The answer is not a smaller batch -- the files are already on the disk
-    the data directory is on -- so the error has to say so."""
-    from starlette.formparsers import MultiPartException
+    the data directory is on -- so the error has to say so.
 
-    from server import app as app_mod
+    Driven through the real request path on purpose. The first attempt at
+    this registered a MultiPartException handler and asserted it existed,
+    which proved nothing: FastAPI catches everything raised while it parses a
+    body and re-raises HTTPException(400, "There was an error parsing the
+    body"), so that handler never ran and the opaque message survived.
+    """
+    client = TestClient(appmod.app)
+    # A body the multipart parser refuses outright. Any failure while the
+    # body is read lands in the same place, whatever the cause -- what
+    # matters is that the person reading the browser is told what to do.
+    r = client.post("/api/upload", content=b"not a multipart body",
+                    headers={"Content-Type": "multipart/form-data"})
+    assert r.status_code != 200, r.text
+    detail = r.json()["detail"]
+    assert "parsing the body" not in detail, \
+        f"the opaque message reached the browser: {detail!r}"
+    assert "railbird ingest" in detail and "Already on this machine" in detail
+    print("upload too large         ok (says what to do, through the stack)")
 
-    handler = app_mod.app.exception_handlers.get(MultiPartException)
-    assert handler is not None, "a body that fails to parse must be handled"
 
-    import asyncio
-    resp = asyncio.run(handler(None, MultiPartException("too big")))
-    assert resp.status_code == 413
-    body = resp.body.decode()
-    assert "railbird ingest" in body
-    assert "do not need" in body
+def test_an_ordinary_error_still_reads_as_itself():
+    """Catching the body-parse 400 means owning every HTTPException, so the
+    rest of the API's messages must come through untouched."""
+    client = TestClient(appmod.app)
+    r = client.post("/api/settings/reset", data={"confirm": "no"})
+    assert r.status_code == 400
+    assert r.json()["detail"] == "type RESET to confirm"
+    assert client.get("/api/sessions/nope").json()["detail"] == "no such session"
+    print("error passthrough        ok (only the body-parse 400 is rewritten)")
+
+
+def test_recordings_already_on_disk_ingest_without_being_copied():
+    """The fix for a sitting: a path, not a browser copy.
+
+    An upload moves tens of gigabytes from one folder to another on the same
+    machine before the first frame is read. Here nothing is copied -- the
+    files are registered where they sit -- so the uploads directory stays
+    empty and the parses queue immediately.
+    """
+    queued = []
+    real_start, real_register = appmod.start, appmod.register
+    appmod.start = lambda paths, vid, path, **kw: queued.append((vid, kw))
+    appmod.register = lambda paths, p: f"vid-{p.name}"
+    before = sorted(x.name for x in appmod.paths.uploads.iterdir())
+    try:
+        client = TestClient(appmod.app)
+        folder = Path(tempfile.mkdtemp(prefix="railbird-footage-"))
+        for name in ("b.mov", "a.mov", "notes.txt"):
+            (folder / name).write_bytes(b"x")
+
+        r = client.post("/api/ingest-path", data={"path": str(folder)})
+        assert r.status_code == 200, r.text
+        # Sorted, and the .txt is not a recording.
+        assert [v["filename"] for v in r.json()["videos"]] == ["a.mov", "b.mov"]
+        assert [v for v, _ in queued] == ["vid-a.mov", "vid-b.mov"], queued
+        # Resumable, as the CLI is: a parse killed partway costs the
+        # remainder rather than the whole recording.
+        assert all(kw.get("resume") for _, kw in queued), queued
+        # The point of the whole endpoint: nothing was copied.
+        assert sorted(x.name for x in appmod.paths.uploads.iterdir()) == before
+        # Registered where it sits, not under the data directory.
+        assert r.json()["videos"][0]["path"] == str(folder / "a.mov")
+
+        queued.clear()
+        r = client.post("/api/ingest-path", data={"path": str(folder / "a.mov")})
+        assert r.status_code == 200 and len(r.json()["videos"]) == 1
+
+        for bad, code in ((str(folder / "nope.mov"), 404),
+                          ("Movies/footage", 400),   # relative to what?
+                          ("   ", 400)):
+            assert client.post("/api/ingest-path",
+                               data={"path": bad}).status_code == code, bad
+        # A folder with no recordings in it is a mistake worth naming.
+        empty = Path(tempfile.mkdtemp(prefix="railbird-empty-"))
+        r = client.post("/api/ingest-path", data={"path": str(empty)})
+        assert r.status_code == 400 and "no recordings" in r.json()["detail"]
+    finally:
+        appmod.start, appmod.register = real_start, real_register
+    print("ingest in place          ok (queued, nothing copied, resumable)")
+
+
+def test_one_unreadable_recording_does_not_sink_an_in_place_batch():
+    """Same contract as the upload route: the readable ones still go."""
+    from railbird.video import VideoError
+
+    queued = []
+    real_start, real_register = appmod.start, appmod.register
+
+    def fake_register(paths, p):
+        if p.name == "bad.mov":
+            raise VideoError("moov atom not found")
+        return f"vid-{p.name}"
+
+    appmod.start = lambda paths, vid, path, **kw: queued.append(vid)
+    appmod.register = fake_register
+    try:
+        client = TestClient(appmod.app)
+        folder = Path(tempfile.mkdtemp(prefix="railbird-mixed-"))
+        for name in ("bad.mov", "good.mov"):
+            (folder / name).write_bytes(b"x")
+        r = client.post("/api/ingest-path", data={"path": str(folder)})
+        assert r.status_code == 200, r.text
+        assert queued == ["vid-good.mov"], queued
+        assert [x["filename"] for x in r.json()["rejected"]] == ["bad.mov"]
+
+        # Nothing readable at all is a failed request, not an empty success.
+        only_bad = Path(tempfile.mkdtemp(prefix="railbird-bad-"))
+        (only_bad / "bad.mov").write_bytes(b"x")
+        r = client.post("/api/ingest-path", data={"path": str(only_bad)})
+        assert r.status_code == 400 and "moov atom" in r.json()["detail"]
+    finally:
+        appmod.start, appmod.register = real_start, real_register
+    print("in-place partial failure ok (good queued, bad reported)")

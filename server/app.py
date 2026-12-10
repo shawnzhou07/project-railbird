@@ -28,6 +28,7 @@ from fastapi import (FastAPI, File, Form, HTTPException, Request,
 from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse,
                                RedirectResponse)
 from fastapi.staticfiles import StaticFiles
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from railbird.db import battery, hero, queries
 from railbird.db.load import connect
@@ -35,7 +36,8 @@ from railbird.export import read_hands
 from railbird.render import render
 from railbird.video import INGEST_FPS, VideoError
 
-from .jobs import Paths, abandon_orphans, register, start
+from .jobs import (Paths, abandon_orphans, register, start,
+                   video_files)
 
 ROOT = Path(__file__).resolve().parents[1]
 # Footage and the derived database live OUTSIDE the repo by default.
@@ -299,37 +301,135 @@ def evidence_crop(name: str):
 # fail in the HTTP layer rather than in ours. Twenty-three recordings chosen
 # at once came back as "There was an error parsing the body" and nothing was
 # ingested: the multipart parser gave up before a single byte reached the
-# handler above, so none of its per-file error reporting ran.
+# handler below, so none of its per-file error reporting ran.
 #
 # The failure cannot be prevented here -- it happens while the request body is
 # being read -- but it can stop being mysterious, and it has an answer that is
 # better than a smaller batch: the recordings are already on this machine, and
-# nothing about ingest needs them copied into the data directory first.
+# nothing about ingest needs them copied into the data directory first. That
+# is what /api/ingest-path below is for.
 try:
     from starlette.formparsers import MultiPartException
 except ImportError:                                  # older starlette
     MultiPartException = None
 
+UPLOAD_TOO_LARGE = (
+    "The upload could not be read. A browser upload copies every file into "
+    "the data directory before anything is parsed, and a whole sitting is "
+    "usually too large for one request.\n\n"
+    "Recordings already on this machine do not need uploading at all. Paste "
+    "the folder they are in under \u201cAlready on this machine\u201d below "
+    "and they are registered where they sit, or run the same thing from the "
+    "repo:\n\n"
+    "    railbird ingest /path/to/folder\n\n"
+    "Either way they parse one after another with the code this page runs, "
+    "and the progress shows up here.")
+
+
+def _upload_too_large(cause: str = "") -> JSONResponse:
+    """The guidance, with whatever the HTTP layer said kept underneath it.
+
+    The cause is worth keeping: "Too many files" and "There was an error
+    parsing the body" are different problems with the same answer, and only
+    one of them is about size.
+    """
+    detail = UPLOAD_TOO_LARGE
+    if cause:
+        detail += f"\n\n(the upload failed with: {cause})"
+    return JSONResponse(status_code=413,
+                        content={"detail": detail, "upload_too_large": True})
+
+
 if MultiPartException is not None:
+    # Kept for a starlette that lets the parser error through raw rather than
+    # converting it; on this one it is _http_error below that catches it.
     @app.exception_handler(MultiPartException)
     async def _upload_body_failed(request, exc):     # noqa: ANN001
-        return JSONResponse(
-            status_code=413,
-            content={"detail":
-                     "The upload could not be read. A browser upload copies "
-                     "every file into the data directory before anything is "
-                     "parsed, and a whole sitting is usually too large for "
-                     "one request.\n\n"
-                     "Recordings already on this machine do not need "
-                     "uploading at all. From the repo:\n\n"
-                     "    railbird ingest /path/to/folder\n\n"
-                     "It registers each file where it already sits, parses "
-                     "them one after another with the same code this page "
-                     "runs, and the progress shows up here.",
-                     "upload_too_large": True})
+        return _upload_too_large(str(getattr(exc, "message", "") or exc))
+
+
+@app.exception_handler(StarletteHTTPException)
+async def _http_error(request: Request, exc: StarletteHTTPException):
+    """The app's own errors, plus the ones raised before the app is reached.
+
+    The MultiPartException handler above never ran, and could not: starlette
+    turns a parser failure into HTTPException(400, ...) as soon as the body
+    is read with an app in scope, and FastAPI wraps every OTHER failure
+    during body reading -- a disconnect, a full disk, a timeout -- into
+    HTTPException(400, "There was an error parsing the body"), which is the
+    opaque message the failed 23-file upload actually showed. Both arrive
+    here as ordinary HTTP errors, so this is the only place they can be
+    answered properly.
+
+    An upload error is told apart from the route's own 400s by whether the
+    route ever ran: the body is parsed BEFORE the endpoint is called, so a
+    failure there leaves `body_read` unset. The route's own messages -- an
+    unsupported file type, a video that cannot be read -- then pass through
+    untouched, as does everything else in the API.
+    """
+    failed_reading_upload = (
+        exc.status_code == 400
+        and request.url.path == "/api/upload"
+        and not getattr(request.state, "body_read", False))
+    if failed_reading_upload:
+        return _upload_too_large(str(exc.detail or ""))
+    return JSONResponse(status_code=exc.status_code,
+                        content={"detail": exc.detail},
+                        headers=getattr(exc, "headers", None))
+
+
+@app.post("/api/ingest-path")
+def ingest_path(path: str = Form(...)):
+    """Parse recordings that are already on this disk, without copying them.
+
+    The same work `railbird ingest` does, reachable from the page the person
+    is already on. An upload of a sitting moves tens of gigabytes from one
+    folder to another on the same machine before the first frame is read,
+    which is both the slow part and the part that failed; a path moves
+    nothing. The `videos` row has carried a path all along, so a recording
+    registered where it sits re-parses from there too.
+
+    Takes a file or a folder, and queues every video in it. Queueing rather
+    than parsing inline is the difference from the CLI: `jobs.start`
+    serialises them, so the browser gets its answer at once and the parses
+    run back to back behind it.
+    """
+    raw = path.strip().strip('"').strip("'")
+    if not raw:
+        raise HTTPException(400, "give a file or a folder to ingest")
+    root = Path(raw).expanduser()
+    if not root.is_absolute():
+        raise HTTPException(400, f"give an absolute path, not {raw!r} -- the "
+                                 f"server has no idea what you are in")
+    if not root.exists():
+        raise HTTPException(404, f"nothing at {root}")
+    videos = video_files([str(root)])
+    if not videos:
+        raise HTTPException(
+            400, f"no recordings in {root} -- looked for "
+                 f"{', '.join(sorted(VIDEO_SUFFIXES))}")
+    accepted: list[dict] = []
+    rejected: list[dict] = []
+    for video in videos:
+        try:
+            video_id = register(paths, video)
+        except VideoError as e:
+            rejected.append({"filename": video.name,
+                             "error": f"could not read that video: {e}"})
+            continue
+        # resume=True, as the CLI does: a parse killed by a reloading web
+        # worker keeps its frames, and re-reading them costs 45 minutes an
+        # hour of footage.
+        start(paths, video_id, video, resume=True)
+        accepted.append({"filename": video.name, "video_id": video_id,
+                         "path": str(video)})
+    if not accepted:
+        raise HTTPException(400, rejected[0]["error"])
+    return {"videos": accepted, "rejected": rejected}
+
 
 @app.post("/api/upload")
-async def upload(files: list[UploadFile] = File(...)):
+async def upload(request: Request, files: list[UploadFile] = File(...)):
     """Ingest one or more recordings. A session is usually several files.
 
     Takes a LIST because the natural unit of work is an evening of footage,
@@ -358,6 +458,9 @@ async def upload(files: list[UploadFile] = File(...)):
     every artifact's frame indices incomparable with every other's for no
     gain, since a frame index counts SAMPLED frames.
     """
+    # The whole body arrived and was parsed: anything that fails from here is
+    # this route's own doing, and _http_error must leave its message alone.
+    request.state.body_read = True
     if not files:
         raise HTTPException(400, "no file uploaded")
     accepted: list[dict] = []

@@ -42,6 +42,14 @@ export const api = {
     const body = new FormData()
     return request(`/api/sessions/${id}/reingest`, { method: 'POST', body })
   },
+  // Recordings that are already on this disk: nothing is copied and nothing
+  // crosses the wire but the path, which is the only way a sitting of
+  // multi-gigabyte files ingests at all.
+  ingestPath: (path) => {
+    const body = new FormData()
+    body.append('path', path)
+    return request('/api/ingest-path', { method: 'POST', body })
+  },
   // Takes a list: a sitting is several QuickTime files, and the server
   // queues them so the parses run back to back instead of one per visit.
   upload: (files) => {

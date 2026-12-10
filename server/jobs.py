@@ -57,6 +57,27 @@ class Paths:
         return self
 
 
+VIDEO_SUFFIXES = {".mov", ".mp4", ".m4v", ".mkv", ".avi"}
+
+
+def video_files(paths: list[str]) -> list[Path]:
+    """Every recording named, plus every recording inside a folder named.
+
+    One place rather than two: the CLI's `railbird ingest` and the web app's
+    /api/ingest-path both take whatever the person points at, and they must
+    agree about what counts as a recording.
+    """
+    out: list[Path] = []
+    for raw in paths:
+        p = Path(raw).expanduser()
+        if p.is_dir():
+            out += sorted(f for f in p.iterdir()
+                          if f.is_file() and f.suffix.lower() in VIDEO_SUFFIXES)
+        elif p.is_file():
+            out.append(p)
+    return out
+
+
 def register(paths: Paths, video_path: Path) -> str:
     """Record a video as pending and return its id."""
     info = probe(video_path)

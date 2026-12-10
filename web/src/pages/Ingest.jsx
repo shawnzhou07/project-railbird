@@ -25,6 +25,30 @@ export default function Ingest() {
   }, [running.length, reload])
 
   const [rejected, setRejected] = useState([])
+  const [path, setPath] = useState('')
+  const [pathBusy, setPathBusy] = useState(false)
+  const [pathError, setPathError] = useState(null)
+  const [queued, setQueued] = useState(null)
+
+  // Ingest where the files already sit. This is the path that works for a
+  // whole sitting: an upload copies every gigabyte into the data directory
+  // before the first frame is read, and 23 recordings chosen at once failed
+  // in the HTTP layer before a byte reached the server's own error handling.
+  async function submitPath(e) {
+    e.preventDefault()
+    if (!path.trim()) return
+    setPathBusy(true); setPathError(null); setQueued(null)
+    try {
+      const res = await api.ingestPath(path.trim())
+      setQueued(res)
+      setPath('')
+      reload()
+    } catch (err) {
+      setPathError(err)
+    } finally {
+      setPathBusy(false)
+    }
+  }
 
   async function submit(e) {
     e.preventDefault()
@@ -57,6 +81,34 @@ export default function Ingest() {
       </section>
 
       <section className="card">
+        <h2>Already on this machine</h2>
+        <form className="upload" onSubmit={submitPath}>
+          <input type="text" value={path} required
+            onChange={(e) => setPath(e.target.value)}
+            placeholder="/Users/you/Movies/2026-12-09" size={44} />
+          <button className="btn" type="submit" disabled={pathBusy}>
+            {pathBusy ? 'Queueing…' : 'Ingest in place'}</button>
+        </form>
+        {pathError && <p className="err">{String(pathError.message || pathError)}</p>}
+        {queued && (
+          <p className="note">Queued {queued.videos.length} recording
+          {queued.videos.length === 1 ? '' : 's'}: {queued.videos
+            .map((v) => v.filename).join(', ')}.</p>)}
+        {queued?.rejected?.map((r) => (
+          <p className="err" key={r.filename}>{r.filename}: {r.error}</p>))}
+        <p className="note">A file, or a folder of them. Nothing is copied:
+        each recording is registered at the path it already occupies and
+        parsed there, so a sitting of multi-gigabyte files costs nothing to
+        ingest beyond the parse itself. In Finder, right-click the folder,
+        hold Option and choose “Copy as Pathname”. The same thing from a
+        terminal is <code>railbird ingest /path/to/folder</code>.</p>
+        <p className="note">A parse that dies picks up from the frames it
+        already read, so an interrupted recording costs the remainder rather
+        than the whole thing.</p>
+      </section>
+
+      <section className="card">
+        <h2>Upload</h2>
         <form className="upload" onSubmit={submit}>
           <input type="file" ref={fileRef} required multiple
             accept=".mov,.mp4,.m4v,.mkv,.avi" />
@@ -71,15 +123,13 @@ export default function Ingest() {
         usually several files. They upload together and parse one after
         another; a file that cannot be read reports itself and the rest still
         go.</p>
-        <p className="note">Recordings already on this machine do not need
-        uploading. An upload copies every file into the data directory before
-        the first frame is read, and a whole sitting is often too large for
-        one request. From the repo, <code>railbird ingest /path/to/folder</code>{' '}
-        registers each file where it already sits and runs the same parse this
-        page runs, with progress showing up here.</p>
+        <p className="note">Uploading copies every file into the data
+        directory before the first frame is read, so a whole sitting is often
+        too large for one request. If the recordings are already on this
+        machine, ingest them where they are instead — the box above.</p>
         <p className="note">Sampling is fixed at {fps ? `${fps} fps` : 'one rate'} and
-        there is nothing to choose. It costs roughly 45 minutes per hour of
-        footage — deliberately slow. The rate was 2 fps, which costs 12, and it
+        there is nothing to choose. It runs at about 0.34x realtime —
+        roughly three hours per hour of footage, deliberately slow. The rate was 2 fps, which costs 12, and it
         was raised after measuring two recordings at 2, 4 and 8: finding more
         actions was never the reason, and 8 fps finds only 7% more of them. It
         is that at 8 fps each action lands in a frame of its own, so the order

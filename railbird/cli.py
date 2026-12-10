@@ -215,16 +215,9 @@ def _data_root() -> Path:
 
 
 def _video_files(paths: list[str]) -> list[Path]:
-    suffixes = {".mov", ".mp4", ".m4v", ".mkv", ".avi"}
-    out: list[Path] = []
-    for raw in paths:
-        p = Path(raw).expanduser()
-        if p.is_dir():
-            out += sorted(f for f in p.iterdir()
-                          if f.is_file() and f.suffix.lower() in suffixes)
-        elif p.is_file():
-            out.append(p)
-    return out
+    """Shared with the web app's /api/ingest-path -- see server.jobs."""
+    from server.jobs import video_files
+    return video_files(paths)
 
 
 def _video_row(db: Path, video_id: str):
