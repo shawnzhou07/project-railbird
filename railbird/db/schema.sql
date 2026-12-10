@@ -247,6 +247,25 @@ CREATE TABLE IF NOT EXISTS hand_player_stats (
     -- reading of the same hand. See railbird/commitments.py.
     committed_pf    REAL,
 
+    -- Preflop ladder, from the same money channel plus the rules of betting
+    -- order. Filled only where the commitments reconciled with the pot, the
+    -- button was corroborated, and the hand is one of the two shapes whose
+    -- ladder the FINAL amounts can still be read from -- one voluntary rung,
+    -- or two with the top one unshared. Anything below the top rung is
+    -- unreadable: its raiser may have moved up and left a lone caller behind
+    -- it. See railbird/db/ladder.py.
+    rfi             INTEGER,  rfi_opp         INTEGER,
+    p_3bet          INTEGER,  p_3bet_opp      INTEGER,
+    -- The open was placed by whose stack moved first rather than by a rule
+    -- (11 right in 13, measured). 1 on every seat-hand whose flags above rest
+    -- on it, so the page can say how much of the rate it is holding up.
+    open_from_timing INTEGER,
+    -- A 3bet is in this hand and no rule could say whose. The 3bet flags are
+    -- NULL here rather than 0 -- zeroes would deny a raise that demonstrably
+    -- happened -- and this counts the hole, which makes 3Bet% a lower bound
+    -- of a knowable size instead of an unqualified number.
+    p_3bet_void     INTEGER,
+
     -- Gate B derived: "in on this street, gone by the next". Labelled as
     -- presence-derived wherever shown -- it cannot tell a fold from a
     -- disconnect or a sit-out.

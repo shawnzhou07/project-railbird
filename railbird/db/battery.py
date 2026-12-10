@@ -131,6 +131,29 @@ ATTRIBUTION = (
     "sample at all; neither is a denominator yet, and more footage is what "
     "would settle it rather than more code")
 
+# Carried by every rate that comes off the preflop ladder (railbird/db/
+# ladder.py). It is the gate those three have in common and it is the first
+# thing to read before believing any of them.
+LADDER_NOTE = (
+    "From the money, not from badges: the stack channel reads each seat's "
+    "preflop commitment and reconciles the total against an independently-"
+    "read pot caption, which gives the LADDER -- how many raises there were "
+    "and what each was to. Whose a raise was is only taken where the rung is "
+    "UNSHARED, since a caller always has company on the rung it called; a "
+    "rung attributed by whose stack moved first is refused, because that "
+    "basis names the 3bettor right 2 times in 4. So these cover the hands "
+    "that reconcile AND have a corroborated button AND no 4bet, which is a "
+    "subset nobody has counted yet.")
+
+# Computable, and an artefact rather than a statistic -- which is a different
+# reason from everything else on the blocked list and worth stating as such.
+FOLD_TO_3BET = (
+    "computable and would be a lie. A 3bet can only be attributed to a seat "
+    "where its rung is unshared, and an unshared rung means nobody matched "
+    "it -- so on every hand this could be computed from, everyone who faced "
+    "the 3bet folded, and the number would read 100% whatever the player "
+    "does. It measures which hands survive attribution, not anybody's folding")
+
 # Said once per tab rather than on every count row. It applies to all of
 # them equally and the repetition buried the stats.
 COUNTS_NOTE = ("The counts are what the player was SEEN doing, which is a "
@@ -245,6 +268,25 @@ def tabs() -> list[dict]:
                      "ALONE on a betting rung, which a caller cannot be -- a "
                      "caller shares the rung with whoever it called. The rung "
                      "rule only ever adds a raise, never denies one."),
+                Rate("rfi", "RFI", "s.rfi", "s.rfi_opp", 0.22, LADDER_NOTE +
+                     " Raised with nobody in the pot ahead of them. The "
+                     "opportunity is readable off the amounts: a seat acting "
+                     "ahead of the opener cannot have called a raise that had "
+                     "not happened, so any chips in front of it are a limp, "
+                     "and a limp closes the first-in window. SELECTION "
+                     "CAUTION, not yet measured: an open that gets called "
+                     "shares its rung and so drops out of this denominator, "
+                     "while an open nobody called stays in -- so these hands "
+                     "lean towards pots that went uncalled."),
+                Rate("p_3bet", "3Bet Preflop", "s.p_3bet", "s.p_3bet_opp",
+                     0.07, LADDER_NOTE +
+                     " The denominator is the open's whole audience, which is "
+                     "the betting ORDER and so is the rules rather than an "
+                     "observation: a seat that folded to the open is in it "
+                     "too, which is the half a tracker reading only witnessed "
+                     "actions loses. A hand with one raise therefore scores a "
+                     "zero for everyone behind the opener -- a fact about the "
+                     "ladder, not a miss."),
                 Count("cnt_p_raise", "Raises seen", "s.cnt_p_raise"),
                 Count("cnt_p_call", "Calls seen", "s.cnt_p_call"),
                 Count("cnt_p_fold", "Folds seen", "s.cnt_p_fold"),
@@ -257,6 +299,21 @@ def tabs() -> list[dict]:
                       "independently-read pot caption. Measured over three "
                       "videos the rule finds 85 raises where badges saw 57, "
                       "so it lifts PFR by about half where it applies."),
+                Count("p_3bet_void", "3Bets nobody could attribute",
+                      "s.p_3bet_void",
+                      "Hands holding a 3bet that no rule could pin on a "
+                      "seat, so the 3bet rate above excludes them entirely "
+                      "rather than scoring zeroes. It is therefore a LOWER "
+                      "BOUND, and this is the size of the gap: a voided hand "
+                      "takes one 3bet out of the numerator and only its own "
+                      "handful of opportunities out of the denominator."),
+                Count("open_from_timing", "Opens placed by timing",
+                      "s.open_from_timing",
+                      "Of the seat-hands feeding RFI and 3Bet above, how "
+                      "many rest on the open being credited to whichever "
+                      "stack moved first rather than to a seat that could "
+                      "not have been calling. Measured at 11 right in 13 "
+                      "against the badge channel."),
                 Count("vpip_inferred", "VPIP from the flop rule",
                       "s.vpip_inferred",
                       "Of the VPIP hands above, how many were counted because "
@@ -267,10 +324,8 @@ def tabs() -> list[dict]:
                       "shown separately."),
             ],
             "blocked": [
-                ("3Bet Preflop", ATTRIBUTION),
-                ("Fold to PF 3Bet", ATTRIBUTION),
+                ("Fold to PF 3Bet", FOLD_TO_3BET),
                 ("4Bet+ Preflop", ATTRIBUTION),
-                ("RFI", ATTRIBUTION),
                 ("Cold Call PF", ORDER),
                 ("Limp PF", ORDER),
                 ("Att To Steal", ORDER),

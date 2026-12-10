@@ -34,7 +34,11 @@ transcript -- can support them:
     fold_[f/t/r]       filled from presence, not from a seen fold; see _folds
     wtsd               filled; presence only
     cnt_*              filled, and a lower bound by construction
-    3bet, cbet, steal, donk, float, check-raise
+    rfi, 3bet, fold to 3bet
+                       filled on the hands where the money reconciles and the
+                       rung that names a raiser is unshared; see db/ladder.py
+                       for what that costs and the bias it leaves behind
+    4bet+, cbet, steal, donk, float, check-raise
                        NOT filled, and no column exists for them yet. All
                        need who acted in WHAT ORDER, or who was the previous
                        street's aggressor. A column of zeros would read as
@@ -48,6 +52,7 @@ from __future__ import annotations
 
 from .. import commitments
 from .. import model as m
+from . import ladder
 
 # PT3 pins the blinds so position compares across table sizes: everyone else
 # is counted as seats off the button.
@@ -69,6 +74,7 @@ COLUMNS = (
     "saw_flop", "saw_turn", "saw_river", "saw_showdown",
     "vpip", "vpip_opp", "vpip_inferred", "pfr", "pfr_opp", "pfr_from_money",
     "committed_pf",
+    *ladder.FLAGS,
     "fold_flop", "fold_flop_opp",
     "fold_turn", "fold_turn_opp",
     "fold_river", "fold_river_opp",
@@ -78,8 +84,10 @@ COLUMNS = (
 )
 
 
-def positions(hand: m.Hand) -> dict[int, int | None]:
-    """Seats off the button per seat, blinds pinned to 8 and 9.
+def ring(hand: m.Hand) -> list[int] | None:
+    """The dealt seats, button first, clockwise -- or None if the button is
+    not trustworthy. Every positional stat and every betting-order walk hangs
+    off this one list.
 
     Seat indices are ring positions clockwise from the hero's bottom-centre
     chair (frame.assign_seat_indices), and action also proceeds clockwise, so
@@ -88,8 +96,8 @@ def positions(hand: m.Hand) -> dict[int, int | None]:
     not a position, so the ring is the DEALT seats -- at a 9-max table with
     three sitting out the cutoff is not seat `button - 1` (docs/stats.md 4).
 
-    Returns None for every seat unless the button is known AND is itself one
-    of the dealt seats. A wrong button shifts every position in the hand by
+    Returns None unless the button is known AND is itself one of the dealt
+    seats. A wrong button shifts every position in the hand by
     one, which moves hands between position buckets rather than blurring
     them, so a button that cannot be trusted yields no positions at all.
 
@@ -101,18 +109,17 @@ def positions(hand: m.Hand) -> dict[int, int | None]:
     the hand its neighbours contradict and this refuses to position it.
     """
     dealt = sorted(s.seat for s in hand.seats if s.dealt_in is True)
-    out: dict[int, int | None] = {s.seat: None for s in hand.seats}
     if hand.button_seat is None or hand.button_seat not in dealt:
-        return out
+        return None
     # The neighbouring hands say this button is in the wrong chair; see
     # tracker._audit_buttons. It cannot say WHICH of the two is wrong, so
     # neither is positioned.
     if any(o.breaks == "position" for o in hand.occlusions):
-        return out
+        return None
     # Heads-up collapses the blinds onto the button and PT3's numbering for it
     # is not something to guess at. The corpus is 9-max; leave it unknown.
     if len(dealt) < 3:
-        return out
+        return None
     # A dealt ring bigger than the table has chairs is a seat-geometry misread,
     # not a big game: 16 hands in this corpus came back with 13 and 14 players
     # dealt at a nine-seat table. Positions off such a ring are meaningless,
@@ -120,7 +127,7 @@ def positions(hand: m.Hand) -> dict[int, int | None]:
     # 8 and 9, so a ring of 11 or more produces a non-blind seat numbered 8
     # that is indistinguishable from the big blind.
     if hand.max_seats and len(dealt) > hand.max_seats:
-        return out
+        return None
     # Backstop for a table whose chair count never read. The largest non-blind
     # position a ring of n produces is n - 3, so it collides with the big
     # blind's pinned 8 only from eleven dealt up. This said `> BB_POSITION`
@@ -128,11 +135,39 @@ def positions(hand: m.Hand) -> dict[int, int | None]:
     # them nine dealt at nine-max tables, which is the single commonest hand
     # there is. Nine dealt tops out at the cutoff+3 = 6.
     if len(dealt) > BB_POSITION + 2:
-        return out
+        return None
     b = dealt.index(hand.button_seat)
-    ring = dealt[b:] + dealt[:b]        # button first, then clockwise
-    n = len(ring)
-    for i, seat in enumerate(ring):
+    return dealt[b:] + dealt[:b]        # button first, then clockwise
+
+
+def action_order(hand: m.Hand) -> list[int] | None:
+    """The seats in the order they act PREFLOP, or None where `ring` refuses.
+
+    The lap starts under the gun -- the seat after the big blind -- and ends
+    with the blinds, who act last on the first lap because their money is
+    already up: UTG ... CO, BTN, SB, BB. Three-handed that degenerates to
+    BTN, SB, BB, which is right: the button is under the gun.
+
+    Only the FIRST lap. A seat's later turns are a rotation of this list
+    starting after whoever raised, which is what db/ladder.py walks.
+    """
+    r = ring(hand)
+    return None if r is None else r[3:] + r[:3]
+
+
+def positions(hand: m.Hand) -> dict[int, int | None]:
+    """Seats off the button per seat, blinds pinned to 8 and 9.
+
+    See `ring` for which hands get a position at all and why a doubtful
+    button yields none rather than a guess.
+    """
+    out: dict[int, int | None] = {s.seat: None for s in hand.seats}
+    r = ring(hand)
+    if r is None:
+        return out
+    ring_ = r
+    n = len(ring_)
+    for i, seat in enumerate(ring_):
         if i == 0:
             out[seat] = 0               # button
         elif i == 1:
@@ -284,6 +319,7 @@ def _folds(s: m.Seat, n_board: int) -> dict[str, int | None]:
 def rows(hand: m.Hand) -> list[dict]:
     """One flag row per seat in one hand. Pure; no database involved."""
     pos = positions(hand)
+    lad = ladder.flags(hand, action_order(hand))
     n_dealt = sum(1 for s in hand.seats if s.dealt_in is True)
     n_board = len(hand.board)
     out = []
@@ -325,6 +361,10 @@ def rows(hand: m.Hand) -> list[dict]:
             "amount_won": None, "amount_blind": None, "rake": None,
         }
         r.update(_counts(hand, s.seat))
+        # Preflop ladder flags: RFI, 3bet and fold to 3bet, read off the money
+        # channel and the rules of betting order. db/ladder.py says what each
+        # one rests on; a seat never dealt in carries none of them.
+        r.update(lad[s.seat] if dealt else {k: None for k in ladder.FLAGS})
         out.append(r)
     return out
 

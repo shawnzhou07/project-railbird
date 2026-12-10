@@ -645,3 +645,100 @@ So the fix belongs in `hand_boundaries` — stopping the second fire — rather
 than in stitching its output back together afterwards. The signature to hunt is
 a deal detected within a few seconds of a previous one with no intervening
 board change.
+
+
+---
+
+## 11. RFI and 3Bet are shipped, and what gates the rest (2026-12-10)
+
+`railbird/db/ladder.py` computes **RFI** and **3Bet Preflop** per player per
+hand, off the money channel and the rules of betting order, with no new CV and
+no higher sampling rate. Two things made that possible and neither was a
+detector:
+
+- **The opportunity halves do not need attribution.** Who faced what preflop
+  is a consequence of the betting ORDER, and the order is the rules once the
+  button is known (`db/stats.action_order`). That is why a hand with one raise
+  can score a 3bet zero for the open's whole audience, the seats that folded
+  to it included — the half of the denominator a tracker built on witnessed
+  actions loses.
+- **The numerator needs attribution, and exactly one rung supplies it.** The
+  commitments are each seat's FINAL preflop total, so a rung whose raiser
+  moved up off it is simply gone. Only the top rung is sound: nobody matched
+  it, so nobody called it, so whoever is on it raised it.
+
+`Fold to PF 3Bet` was built, measured against its own definition, and
+deliberately not shipped: a 3bet is attributable only when its rung is
+unshared, an unshared rung means nobody matched it, so on every hand it could
+be computed from everyone folded and it would read 100%. It is now listed as
+blocked for that reason rather than for want of action order.
+
+### 11.1 The representation, not the pixels, is what blocks the rest
+
+`commitments.reconstruct` reads each seat's commitment **per frame** and then
+keeps one number — the final total — plus the frame it settled on. Everything
+awkward above is a consequence of that collapse, and the per-frame series is
+already in hand when it happens. This is the same shape of waste `tracker.py`
+had with per-street `has_cards`, one line before it could have been recorded
+(section 1, Gate B).
+
+Keeping each seat's **ladder trajectory** — the levels it passed through and
+the frame it reached each — rather than its total would:
+
+- name the raiser of every rung by first arrival at that level, instead of
+  only the top one, which is what `sole` is a weak proxy for;
+- separate a limp that later called from a cold call, which is the one wrong
+  answer `_rfi` can give today (an open that got 3bet and called reads as a
+  limped pot);
+- make a 3bet that was CALLED attributable, which is what voids hands now and
+  makes 3Bet% a lower bound;
+- and at 8 fps most arrivals land in a frame of their own (section 1), so this
+  is mostly witnessed rather than inferred.
+
+That single change is what stands between the current two stats and the whole
+preflop battery: 3Bet proper, Fold to 3Bet, 4Bet+, Cold Call, Limp, and the
+steal family, all from footage already parsed.
+
+### 11.2 Ranked by stats-per-unit-work
+
+1. **Hand- and session-level pot shape.** Limped / single-raised / 3bet pot
+   share, pot size distribution, flop-seen and showdown rates, hands per
+   orbit. `commitments.raises` is a count, not an attribution, so none of this
+   needs a named raiser or even a button. Nothing of the sort exists today and
+   it is the cheapest honest page in the project.
+2. **Commitment trajectory instead of final totals** (11.1). The largest
+   single unlock, and no new CV.
+3. **Stop the boundary double-fire** (section 10). 24 of 68 clean hands get no
+   position, and `ladder.py` refuses those hands too — every positional and
+   ladder stat is running on roughly two thirds of the sample it should have.
+   Already diagnosed down to the signature to hunt.
+4. **Pot attribution from stack deltas across the hand boundary** (Gate C).
+   Stacks are read per seat per frame and consecutive hands at a table are
+   already paired, so the seat whose stack rises at the boundary is the
+   winner. This is the whole money family — Win %, W$SD, W$WSF, bb/100 —
+   which section 5.8 calls uncosted and which does not in fact need a
+   showdown-winner detector.
+5. **Run the commitment channel on the postflop streets.** It is preflop-only
+   (`commitments.preflop_span`) for no reason but scope: board length gives
+   the street boundaries. Per-street money gives the previous street's
+   aggressor, which is what the ~40 stats blocked on AGGRESSOR and ORDER are
+   waiting for, and bets and calls from money rather than from a badge that
+   is unreadable 60% of the time.
+6. **Key the battery on the hero as well as on a player_id.** It is reachable
+   only at `/api/opponents/{player_id}` today, so hero stats exist only when
+   identity resolution has resolved the hero's own name plate, and they move
+   if that read drifts. `hands.hero_seat` needs no registry at all.
+
+### 11.3 Where accuracy work buys the most statistics
+
+`commitments.trusted` is the gate on every money-derived stat, including both
+new ones, and section 9 counts why it refuses: **51 of 68 clean hands put more
+on the felt than the pot showed.** Raising the share of hands that reconcile
+lifts items 2, 4 and 5 above simultaneously, which makes it the accuracy work
+with the best stats return. The two leads already written down:
+
+- the final street close (`closed=True`) asks the pot caption for room at the
+  last frame, where no sweep has happened, so `room` is understated by every
+  live bet (section 9, last note);
+- 18 of those 51 hands overshoot by LESS than the hand's own dead money, which
+  points at the accounting rather than at the pixels.
