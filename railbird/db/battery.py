@@ -209,6 +209,28 @@ RAKE = ("the rake is not rendered anywhere on the felt. It is inside every "
         "net here, as it is in a real win rate, but it cannot be separated "
         "out or reported on its own")
 
+# Carried by every rate that comes off the REPLAY (railbird/db/paths.py). It
+# is a different and stronger basis than LADDER_NOTE describes, and the
+# difference is worth stating on the page rather than in a docstring: the
+# raiser of a rung is named by the TURN ORDER, which is the rules of poker,
+# and not by which stack moved first, which was measured at a coin flip for
+# the 3bettor.
+PATH_NOTE = (
+    "From a REPLAY of the betting round. The money channel keeps each seat's "
+    "commitment trajectory -- the levels it passed through and the frame it "
+    "reached each -- so the round is walked turn by turn: a seat raises when "
+    "its next level is above the standing bet, calls when it matches it, and "
+    "folds when it has no level left. Every rung's raiser is therefore named "
+    "by the betting ORDER rather than by whose stack moved first, because a "
+    "caller cannot reach a level before the raise that set it exists. The "
+    "replay has to CLOSE -- every level consumed, every chip landed, the "
+    "standing bet never going down -- and a hand whose story will not close "
+    "is refused rather than scored (counted as 'Hands the replay refused'). "
+    "It still needs the commitments to reconcile with the pot caption and "
+    "the button to be corroborated, like everything else here. NOT YET "
+    "MEASURED ON FOOTAGE: the replay is pinned by tests over hand shapes, "
+    "not by a corpus.")
+
 # Computable, and an artefact rather than a statistic -- which is a different
 # reason from everything else on the blocked list and worth stating as such.
 FOLD_TO_3BET = (
@@ -386,6 +408,56 @@ def tabs() -> list[dict]:
                      "actions loses. A hand with one raise therefore scores a "
                      "zero for everyone behind the opener -- a fact about the "
                      "ladder, not a miss."),
+                Rate("p_4bet", "4Bet+ Preflop", "s.p_4bet", "s.p_4bet_opp",
+                     0.05, PATH_NOTE +
+                     " The opportunity is a turn taken with two or more "
+                     "raises standing, so a 5bet counts as the same decision "
+                     "one rung up -- PT4 lumps them and splitting them here "
+                     "would cost the sample without asking a new question."),
+                Rate("fold_3bet", "Fold to PF 3Bet", "s.fold_3bet",
+                     "s.fold_3bet_opp", 0.55, PATH_NOTE +
+                     " Asked only of the seat that OPENED: it raised, got "
+                     "raised back, and had to answer. A seat that cold-called "
+                     "the open and then faced the 3bet is answering a squeeze, "
+                     "which is a different stat and is not counted here. This "
+                     "was previously blocked as an artefact -- on the old "
+                     "final-totals reading a 3bet was only attributable when "
+                     "nobody had matched it, so the stat could only ever read "
+                     "100%. The replay attributes a 3bet that was CALLED just "
+                     "as readily, which is what removes the survivorship."),
+                Rate("cold_call", "Cold Call PF", "s.cold_call",
+                     "s.cold_call_opp", 0.06, PATH_NOTE +
+                     " Calling a raise with nothing in yet. A limper that "
+                     "calls the same raise for the same price is NOT a cold "
+                     "caller and is excluded, and so are the two blinds -- "
+                     "posting is not investing, and calling out of a blind is "
+                     "a different decision at a different price (see 'Fold "
+                     "blind to a PF raise')."),
+                Rate("steal_att", "Att To Steal", "s.steal_att",
+                     "s.steal_att_opp", 0.30, PATH_NOTE +
+                     " A raise first in from the cutoff, the button or the "
+                     "small blind. The denominator is those three seats' "
+                     "first-in opportunities, so it is RFI restricted by "
+                     "position rather than a different observation."),
+                Rate("steal_success", "Steal Success", "s.steal_success",
+                     "s.steal_success_opp", 0.45, PATH_NOTE +
+                     " Of the steals attempted, how many took the pot down "
+                     "there and then -- everybody else folding, which the "
+                     "replay knows exactly because it knows who was still in "
+                     "at the end."),
+                Rate("fold_bb_steal", "Fold BB to Steal", "s.fold_bb_steal",
+                     "s.fold_bb_steal_opp", 0.60, PATH_NOTE +
+                     " The big blind answering a steal with nobody else in. "
+                     "A cold caller between the raise and the blind withholds "
+                     "the opportunity rather than counting it: what the blind "
+                     "then faced was a multiway pot at the same price, which "
+                     "is a different decision from the one the stat is named "
+                     "after."),
+                Rate("fold_sb_steal", "Fold SB to Steal", "s.fold_sb_steal",
+                     "s.fold_sb_steal_opp", 0.70, PATH_NOTE +
+                     " The same, for the small blind, and only against a "
+                     "steal from the cutoff or the button -- the small blind "
+                     "cannot be stolen from by itself."),
                 Count("cnt_p_raise", "Raises seen", "s.cnt_p_raise"),
                 Count("cnt_p_call", "Calls seen", "s.cnt_p_call"),
                 Count("cnt_p_fold", "Folds seen", "s.cnt_p_fold"),
@@ -413,6 +485,24 @@ def tabs() -> list[dict]:
                       "stack moved first rather than to a seat that could "
                       "not have been calling. Measured at 11 right in 13 "
                       "against the badge channel."),
+                Count("path_read", "Seat-hands read from the replay",
+                      "s.path_read",
+                      "How many of the seat-hands above rest on a replayed "
+                      "betting round rather than on the older final-totals "
+                      "reading, which could only name the raiser of the top "
+                      "rung and so fills RFI and 3Bet alone. An artifact "
+                      "parsed before the commitment trajectory was kept falls "
+                      "back to that reading; re-parsing it moves these rows "
+                      "across."),
+                Count("path_void", "Hands the replay refused", "s.path_void",
+                      "Hands that had a trajectory and whose replay would not "
+                      "close -- a fall the betting order cannot explain, "
+                      "chips that do not land, or a raise another seat was "
+                      "seen making first. They are refused rather than "
+                      "scored, and counted here so the hole is visible: the "
+                      "commonest causes are two of one seat's falls merging "
+                      "between samples and an all-in for less than the "
+                      "standing bet."),
                 Count("vpip_inferred", "VPIP from the flop rule",
                       "s.vpip_inferred",
                       "Of the VPIP hands above, how many were counted because "
@@ -423,14 +513,21 @@ def tabs() -> list[dict]:
                       "shown separately."),
             ],
             "blocked": [
-                ("Fold to PF 3Bet", FOLD_TO_3BET),
-                ("4Bet+ Preflop", ATTRIBUTION),
-                ("Cold Call PF", ORDER),
-                ("Att To Steal", ORDER),
-                ("Fold SB to Steal", ORDER),
-                ("Fold BB to Steal", ORDER),
-                ("Fold BB to SB Steal", ORDER),
-                ("Steal Success", ORDER),
+                # Fold to PF 3Bet, 4Bet+, Cold Call and the steal family all
+                # moved out of this list and into the stats above when the
+                # replay landed. What they were blocked on was never the
+                # pixels: it was that the money channel kept each seat's
+                # final total and threw its trajectory away, so no rung but
+                # the top one could name a raiser (docs/stats.md 11.1).
+                ("Fold BB to SB Steal", "the steal family is not split by "
+                 "which seat attempted the steal. Readable from the same "
+                 "replay -- the stealing seat is named -- and left out only "
+                 "because splitting a rate that already needs ~60 "
+                 "opportunities three ways puts every cell under its minimum "
+                 "sample"),
+                ("Squeeze PF", "the replay names it (a raise facing one raise "
+                 "and at least one cold caller) and no column exists for it "
+                 "yet. Blocked on wiring, not on evidence"),
                 # VP$IP SB is not an order stat at all -- it is VPIP with the
                 # rows restricted to one position, and it was only blocked
                 # because nothing was split by position. It now appears in
