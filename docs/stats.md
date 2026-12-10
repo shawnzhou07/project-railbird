@@ -1231,22 +1231,64 @@ aggression ratios. Each needs a CHECK **positively observed**, and a seat that
 was never read looks identical to one that checked — the replay's self-check
 catches that when the money disagrees and cannot when it agrees.
 
-### 16.4 None of this is measured on footage
+### 16.4 The gate ladder, measured; the replay, not yet exercised
 
-There is no corpus in the container these were written in. The replay is
-pinned by 32 tests over hand shapes (`tests/test_paths.py`,
+`scripts/path_census.py` over the ten stored artifacts (run 2026-12-10 on the
+Mac's corpus, 1507 hands):
+
+    clean                                        656
+    clean, positioned                            346
+    clean, commitments reconciled                287
+    preflop: gate passed (both)                  164
+    preflop: no trajectory (older artifact)      164
+    preflop: replay closed                         0
+    preflop: replay REFUSED                        0
+    flop / turn / river: reached                   0
+
+**`replay closed = 0` is the replay never running, not refusing.** Every one
+of the 164 hands that cleared the gates was written by a parser from before
+the trajectory was recorded, so `paths.seat_levels` returns None and the
+fallback runs. The same cause reads the streets as never reached. None of this
+is evidence about `db/paths.py`; it is evidence that it has not been exercised,
+and a re-parse is what exercises it.
+
+Two things are measured all the same, and both are worth more than the zeroes.
+
+**The gate ladder end to end: 656 clean, 346 positioned, 287 reconciled, 164
+through both.** That is 25% of clean hands and 11% of everything parsed, and
+it is the **ceiling every flag in this section inherits even after a
+re-parse**. Which settles the question section 11.3 raised: what limits the
+preflop battery is the two money gates, not attribution — the replay can only
+ever read the 164. Reconciliation refuses more than the button does (656 →
+287 against 656 → 346), so it stays the accuracy work with the best stats
+return, exactly as 11.3 said.
+
+**VPIP 25.8% beside PFR 14.3%** on 5266 clean seat-rows is the first time
+those two have sat together on real hands, and the pair is a plausible 9-max
+population. Mildly reassuring about both, and not a test of anything here.
+
+Also from that run: RFI 15.6% over 617 opportunities, 3Bet 1.3% over 598,
+Limp 3.2% over 1077 — all from the FALLBACK reading, so they are the numbers
+the replay has to beat rather than its own.
+
+### 16.5 What is still unmeasured, and what would measure it
+
+The replay is pinned by tests over hand shapes (`tests/test_paths.py`,
 `tests/test_post.py`), and the rates it feeds carry `NOT YET MEASURED ON
-FOOTAGE` on the page itself. The two numbers that would settle it, in order:
+FOOTAGE` on the page itself. Both remaining numbers need **one re-parsed
+recording** and nothing else:
 
-1. **How many hands the replay closes on**, against the hands whose
-   commitments reconcile. That is the coverage of the whole preflop battery
-   and `path_void` reports it per hand.
+1. **How many of the gated hands the replay closes on**, and what the
+   refusals look like. The two causes it can name are two of one seat's falls
+   merging between samples and an all-in for less than the standing bet.
 2. **How many streets reconcile against the caption difference.** The whole
-   postflop family rests on it and it has never been measured, because the
-   channel did not run there until now.
+   postflop family rests on it, and the caption is read twice per street
+   there — a street's own opening caption and the next one's — so it is a
+   stricter check than the preflop one and may well be met less often.
 
-`scripts/flag_census.py` over a `dump_frames.py` cache is the cheap way to
-both, and neither needs a full parse.
+Re-parsing is the user's call rather than a side effect of a measurement; it
+is their machine and their hour. `scripts/path_census.py` then answers both
+from the artifact alone, with no video and no CV.
 
 ---
 
