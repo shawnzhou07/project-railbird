@@ -1381,7 +1381,35 @@ wrong. The refusal it then prints is section 9's third row, **"calls refused:
 pot cannot cover them", 30 of 68**. A negative room at an unswept close is now
 no witness instead of a refutation, which is what it always was.
 
-### 17.4 What is NOT changed, deliberately
+### 17.4 The first stack read is the one nothing protects
+
+Measured on the ten stored artifacts (`scripts/slip_census.py`, run by the
+statistics thread on the Mac): of 618 clean hands with a gap to check, 287
+reconcile, **198 overshoot with a median gap of 199.20 BB and 175 of them by
+more than 4 BB**, 129 undershoot, and only 4 are a caption that lost its
+decimal point. So 17.2 has almost nothing to find in this corpus — which does
+not make it wrong, the measurement simply cannot show it paying — and the
+overshoot pile is the one that matters. A median of 199 BB is the size of a
+stack, not of a digit or of the dead money.
+
+`smooth` leaves the endpoints alone on purpose: they are the two values the
+amount is subtracted between, and there is no window outside them to vote
+with. That leaves the FIRST read unprotected, and a stack read an order of
+magnitude high there becomes a commitment of a hundred big blinds.
+
+So the opening level is believed once a second frame agrees with it —
+`_corroborated`, the rule actions.py already applies to a stack and tracker.py
+to the button. The reading without the uncorroborated frame is computed and
+held aside, **not used**, and swapped in only where the pot agrees with it to
+within `POT_SLACK` and no other seat's swap would do the same. A seat whose
+stack genuinely steps between the first two frames keeps its commitment,
+because the pot accounts for it and nothing is then repaired. Repaired hands
+carry `opening_repaired`.
+
+Unverified, like the rest of this section: whether the 198 overshoots are
+uncorroborated opening reads is exactly what `eval_commitments.py` answers.
+
+### 17.5 What is NOT changed, deliberately
 
 `POT_SLACK` stays at 0.6 BB. Section 9's conclusion stands for the remainder —
 19 of the 51 overshoot by more than 4 BB and those are real misreads, which no
@@ -1390,7 +1418,7 @@ the check: the only addition is that the note now names the seat when exactly
 one seat's series needed repairing, which is a lead for a reader and not
 grounds to trust the rest.
 
-### 17.5 How to measure it
+### 17.6 How to measure it
 
 `scripts/eval_commitments.py` runs the channel over a `dump_frames.py` cache
 twice — as it stands, and with `deal_index` disabled, which is the accounting
@@ -1401,7 +1429,7 @@ of ladder rows that carry a flag either way.
     python scripts/dump_frames.py frames out/frame_states.json
     python scripts/eval_commitments.py out/frame_states.json --fps 8
 
-**Every number in 17.1 to 17.3 above is a count from the earlier sections or
+**Every number in 17.1 to 17.4 above is a count from the earlier sections or
 from the pot-shape measurement. Nothing in this section has been scored on
 footage yet** — the container has no frames, and the three changes are each
 capable of moving the rate on their own.

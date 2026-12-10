@@ -71,6 +71,11 @@ def report(name, hands):
         print("  deal located on %d/%d, frames dropped before it: median %g, max %g"
               % (sum(1 for t in trimmed if t), len(trimmed),
                  statistics.median(trimmed), max(trimmed)))
+    print("  repaired: %d by dropping an uncorroborated opening read, "
+          "%d by putting a decimal point back"
+          % (sum(1 for h in testable if h.commitments.opening_repaired
+                 is not None),
+             sum(1 for h in testable if h.commitments.pot_slip)))
     print("  ladder rows with a flag: %d" % ladder_flags(hands))
     return {h.hand_id: h.commitments.trusted for h in testable}
 

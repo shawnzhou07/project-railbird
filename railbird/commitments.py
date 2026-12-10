@@ -440,29 +440,22 @@ def reconstruct(tables, frames, *, dealt_in, sb: float, bb: float,
 
     out.pot_target, out.pot_source = target, source
 
+    spare: dict[int, SeatCommitment] = {}
     for seat in sorted(dealt_in):
         raw = _series(pre_t, pre_f, seat)
-        if len(raw) < 2:
+        got = _commitment(seat, raw)
+        if got is None:
             continue
-        values = [v for _, v in raw]
-        dirty = any(b > a + RUNG_TOL for a, b in zip(values, values[1:]))
-        smoothed = smooth(values)
-        pairs = [(raw[i][0], smoothed[i])
-                 for i in monotone_keep(smoothed)]
-        clean = [v for _, v in pairs]
-        if len(clean) < 2:
-            continue
-        amount = clean[0] - clean[-1]
-        if amount <= RUNG_TOL:
-            continue
-        # The frame this seat first reached its final level. That is when it
-        # finished acting, and it is what orders the rungs.
-        settled = next((f for f, v in raw if abs(v - clean[-1]) <= RUNG_TOL),
-                       raw[-1][0])
-        out.seats.append(SeatCommitment(
-            seat=seat, amount=amount, settled_frame=settled,
-            frames_read=len(raw), repaired=dirty,
-            steps=trajectory(pairs)))
+        out.seats.append(got)
+        # The same seat read with its opening frames dropped to the first
+        # stack a second frame agrees with. Kept aside, not used, unless the
+        # pot says the first reading was impossible -- see `_repair`.
+        k = _corroborated(([v for _, v in raw]))
+        if k:
+            other = _commitment(seat, raw[k:])
+            if other is not None and abs(other.amount - got.amount) > RUNG_TOL:
+                other.repaired = True
+                spare[seat] = other
 
     if target is None:
         out.note = "no pot caption anywhere in the record; nothing to check"
@@ -476,6 +469,14 @@ def reconstruct(tables, frames, *, dealt_in, sb: float, bb: float,
     out.gap = target - (base + out.total)
     out.trusted = abs(out.gap) <= POT_SLACK
     if not out.trusted:
+        if _repair(out, spare, target, base):
+            out.gap = target - (base + out.total)
+            out.trusted = True
+            out.note = (f"seat {out.opening_repaired}'s first stack read is "
+                        f"uncorroborated and the pot agrees with the reading "
+                        f"that drops it")
+            _ladder(out)
+            return out
         slipped = _decimal_slip(target, base + out.total, base)
         if slipped is None:
             out.note = (f"commitments miss the pot by {out.gap:+.2f} BB; "
@@ -491,6 +492,85 @@ def reconstruct(tables, frames, *, dealt_in, sb: float, bb: float,
 
     _ladder(out)
     return out
+
+
+def _corroborated(values: list[float]) -> int:
+    """Index of the first stack read a later frame agrees with.
+
+    `smooth` leaves the endpoints alone on purpose -- they are the two values
+    the commitment is computed from and there is no window outside them to
+    vote with -- so the FIRST read is unprotected, and it is the one the whole
+    amount is subtracted from. A stack read an order of magnitude high there
+    becomes a commitment of a hundred big blinds, which is the shape the
+    corpus shows: 198 of 618 checkable hands overshoot the pot, median 199.20
+    BB, 175 of them by more than 4 BB. That is not OCR noise on a digit and it
+    is not the dead money.
+
+    So the opening level is believed once a second frame has agreed with it,
+    which is the rule this codebase already applies to a stack in actions.py
+    and to the button in tracker.py. The next two reads are allowed to supply
+    that agreement, so one bad frame between two good ones does not hide them
+    from each other.
+
+    Returns 0 when the first read is already corroborated, or when nothing
+    is -- a series where no two reads agree says nothing either way, and the
+    answer then stays as it was.
+    """
+    for i, v in enumerate(values[:-1]):
+        if any(abs(w - v) <= RUNG_TOL for w in values[i + 1:i + 3]):
+            return i
+    return 0
+
+
+def _commitment(seat: int, raw: list[tuple[int, float]]
+                ) -> SeatCommitment | None:
+    """One seat's commitment from its (frame, stack) reads, or None."""
+    if len(raw) < 2:
+        return None
+    values = [v for _, v in raw]
+    dirty = any(b > a + RUNG_TOL for a, b in zip(values, values[1:]))
+    smoothed = smooth(values)
+    pairs = [(raw[i][0], smoothed[i]) for i in monotone_keep(smoothed)]
+    clean = [v for _, v in pairs]
+    if len(clean) < 2:
+        return None
+    amount = clean[0] - clean[-1]
+    if amount <= RUNG_TOL:
+        return None
+    # The frame this seat first reached its final level. That is when it
+    # finished acting, and it is what orders the rungs.
+    settled = next((f for f, v in raw if abs(v - clean[-1]) <= RUNG_TOL),
+                   raw[-1][0])
+    return SeatCommitment(seat=seat, amount=amount, settled_frame=settled,
+                          frames_read=len(raw), repaired=dirty,
+                          steps=trajectory(pairs))
+
+
+def _repair(out: Commitments, spare: dict[int, SeatCommitment],
+            target: float, base: float) -> bool:
+    """Swap in one seat's corroborated opening, if that is what reconciles.
+
+    An uncorroborated first stack read is a candidate explanation for a hand
+    that overshoots, and `spare` holds what each seat would have committed
+    without it. This does not believe any of them on their own -- it asks the
+    pot. The repair is accepted when swapping exactly ONE seat brings the sum
+    inside POT_SLACK, and refused when two different seats would each do it,
+    because then the hand does not say which read was wrong.
+
+    This is the same standard as `_decimal_slip`: a second channel agreeing to
+    within 0.6 BB, not a filter tuned until the number fits.
+    """
+    fits = []
+    for seat, other in spare.items():
+        was = out.amount(seat) or 0.0
+        if abs(target - (base + out.total - was + other.amount)) <= POT_SLACK:
+            fits.append((seat, other))
+    if len(fits) != 1:
+        return False
+    seat, other = fits[0]
+    out.seats = [other if s.seat == seat else s for s in out.seats]
+    out.opening_repaired = seat
+    return True
 
 
 def _decimal_slip(target: float, witnessed: float, base: float,
