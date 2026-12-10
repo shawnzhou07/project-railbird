@@ -31,6 +31,9 @@ filled only where `actions` -- a LOWER BOUND on what happened, not a
 transcript -- can support them:
 
     vpip, pfr          filled, and vpip is partly INFERRED; see _vpip
+    limp               filled, from the TOTAL preflop commitment; see _limp
+    fold_pf            filled from presence, like fold_[f/t/r]
+    fold_pf_raise      filled for the two BLINDS only; see _fold_pf_raise
     fold_[f/t/r]       filled from presence, not from a seen fold; see _folds
     wtsd               filled; presence only
     cnt_*              filled, and a lower bound by construction
@@ -69,6 +72,9 @@ COLUMNS = (
     "saw_flop", "saw_turn", "saw_river", "saw_showdown",
     "vpip", "vpip_opp", "vpip_inferred", "pfr", "pfr_opp", "pfr_from_money",
     "committed_pf",
+    "limp", "limp_opp",
+    "fold_pf", "fold_pf_opp",
+    "fold_pf_raise", "fold_pf_raise_opp",
     "fold_flop", "fold_flop_opp",
     "fold_turn", "fold_turn_opp",
     "fold_river", "fold_river_opp",
@@ -144,6 +150,135 @@ def positions(hand: m.Hand) -> dict[int, int | None]:
     return out
 
 
+# The stack channel measures each seat's preflop commitment as a FALL in its
+# stack over the preflop span, and the blinds are already posted in the first
+# frame of that span: `commitments.reconstruct` carries sb + bb + every ante
+# as `dead` and reconciles `dead + sum(amounts)` against the pot caption,
+# which only adds up if a blind's own posted money is outside its `amount`.
+# (Verified by arithmetic, not by eye: see test_commitments' 9.3 BB hand --
+# dead 3.3 plus an open to 3 and a call of 3.)
+#
+# So an `amount` is a TOTAL commitment for everyone except the two blinds,
+# whose total is one blind higher. That matters more than it sounds: a big
+# blind calling an open to 3 shows an amount of 2, which sits on a rung of
+# its own, and a rung of its own is what the PFR rule reads as a raise. Every
+# flag below therefore works in TOTAL commitments, which need the blinds
+# located, which needs the position -- so they are all silent on a hand whose
+# button was not corroborated, the same hands `positions` already refuses.
+BLINDS = (BB_POSITION, SB_POSITION)
+
+
+def _posted(hand: m.Hand, position: int | None) -> float | None:
+    """What this seat put in before the deal, in big blinds."""
+    if position is None:
+        return None
+    if position == BB_POSITION:
+        return 1.0
+    if position == SB_POSITION:
+        if not hand.table or not hand.table.bb:
+            return None
+        return hand.table.sb / hand.table.bb
+    return 0.0
+
+
+def _ladder(hand: m.Hand, pos: dict[int, int | None]) -> dict | None:
+    """Total preflop commitment per dealt seat, and the top rung, or None.
+
+    None unless the commitments reconciled with the pot AND the positions are
+    known, because either one missing makes the levels unreadable rather than
+    merely noisy: an unreconciled hand has one wrong amount and no way to say
+    which, and an unknown blind is a seat whose total is understated by a
+    blind, which moves it to a rung of its own.
+    """
+    c = hand.commitments
+    if c is None or not c.trusted:
+        return None
+    totals: dict[int, float] = {}
+    for s in hand.seats:
+        if s.dealt_in is not True:
+            continue
+        posted = _posted(hand, pos.get(s.seat))
+        if posted is None:
+            return None
+        totals[s.seat] = (c.amount(s.seat) or 0.0) + posted
+    if not totals:
+        return None
+    top = max(totals.values())
+    return {
+        "totals": totals,
+        "top": top,
+        # A top rung at the big blind is a limped or walked pot: nobody raised.
+        "raised": top > 1.0 + commitments.RUNG_TOL,
+    }
+
+
+def _alone(totals: dict[int, float], level: float) -> bool:
+    return sum(1 for t in totals.values()
+               if abs(t - level) <= commitments.RUNG_TOL) == 1
+
+
+def _limp(lad: dict | None, seat: int, position: int | None) -> tuple[int | None, int | None]:
+    """(limp, opportunity): entered the pot for exactly one big blind.
+
+    A voluntary call of the big blind and nothing more. It needs no action
+    order and no attribution: the minimum opening raise is two big blinds, so
+    a non-blind whose whole preflop commitment is one big blind called it.
+    Nor does it need the pot to have stayed unraised -- a limper who later
+    folds to a raise still limped, and their total is still one big blind,
+    which is why the denominator is every non-blind seat dealt in rather than
+    only the hands nobody raised. Conditioning on what happened AFTER them
+    would be a denominator chosen by the future.
+
+    The two blinds have no limp: posting is not voluntary and completing from
+    the small blind is a different decision with a different price.
+    """
+    if lad is None or position is None or position in BLINDS:
+        return None, None
+    total = lad["totals"].get(seat)
+    if total is None:
+        return None, None
+    return int(abs(total - 1.0) <= commitments.RUNG_TOL), 1
+
+
+def _fold_pf_raise(lad: dict | None, seat: int,
+                   position: int | None) -> tuple[int | None, int | None]:
+    """(folded, opportunity): a blind that did not match a preflop raise.
+
+    Restricted to the two blinds on purpose. Whether a seat FACED a raise is
+    an order question everywhere else -- a seat with nothing in may have
+    folded before the raise was made -- but the blinds act after every other
+    seat in the first betting round, so a voluntary rung above the big blind
+    existed by the time they were asked, with one exception: the blind that
+    put that rung up itself. That exception is excluded below, and it uses the
+    one attribution rule this project trusts (`db/stats._pfr`): a seat ALONE
+    on a rung cannot have been matching it.
+
+    The fold is read off the money rather than off presence -- a seat whose
+    total is short of the top rung did not continue -- so it is available on
+    hands that ended before a flop, which the presence-derived folds are not.
+    Like them it cannot tell a fold from a disconnect, and it also cannot tell
+    one from an all-in for less than the standing bet, which is rare at these
+    stakes and is counted as a fold.
+    """
+    if lad is None or position is None or position not in BLINDS:
+        return None, None
+    total = lad["totals"].get(seat)
+    if total is None or not lad["raised"]:
+        return None, None
+    # This blind made the only raise in the hand, so it never faced one.
+    if (abs(total - lad["top"]) <= commitments.RUNG_TOL
+            and _alone(lad["totals"], total)
+            and _voluntary_rungs(lad) == 1):
+        return None, None
+    return int(total < lad["top"] - commitments.RUNG_TOL), 1
+
+
+def _voluntary_rungs(lad: dict) -> int:
+    """How many distinct commitment levels sit above the big blind."""
+    levels = commitments.rungs(sorted(lad["totals"].values()))
+    return sum(1 for lv in levels if lv[0] > 1.0 + commitments.RUNG_TOL)
+
+
 def _counts(hand: m.Hand, seat: int) -> dict[str, int]:
     """How many of each action kind this seat was SEEN taking, per street.
 
@@ -196,7 +331,7 @@ def _vpip(hand: m.Hand, s: m.Seat, position: int | None) -> tuple[int, int]:
     return 0, 0
 
 
-def _pfr(hand: m.Hand, seat: int) -> tuple[int, int]:
+def _pfr(hand: m.Hand, seat: int, lad: dict | None) -> tuple[int, int]:
     """(pfr, from_money) for a seat known to be dealt in.
 
     PFR used to rest entirely on reading a raise off the felt, with no rule of
@@ -230,17 +365,25 @@ def _pfr(hand: m.Hand, seat: int) -> tuple[int, int]:
     One known exception is left in rather than papered over: an all-in for
     LESS than the standing bet sits alone on its own rung without being a
     raise. It is rare at these stakes and it is counted.
+
+    CHANGED 2026-12-10: the rung is now read off the TOTAL commitment (see
+    `_ladder`) where it used to be read off the stack FALL, and the two differ
+    by one blind for the two blind seats. A big blind calling an open to 3
+    falls 2, which was alone on a rung of its own and so was counted here as a
+    raise -- a false positive, in the commonest preflop spot there is. The
+    cost of the repair is coverage: totals need the blinds located, which
+    needs the position, so the rule now goes quiet on a hand whose button its
+    neighbours did not corroborate. Accuracy over coverage, as `positions`
+    already chooses.
     """
     if _acted(hand, seat, "preflop", AGGRESSIVE):
         return 1, 0
-    c = hand.commitments
-    if c is None or not c.trusted:
+    if lad is None:
         return 0, 0
-    mine = next((x for x in c.seats if x.seat == seat), None)
-    if mine is None or mine.amount <= 1.0 + commitments.RUNG_TOL:
+    total = lad["totals"].get(seat)
+    if total is None or total <= 1.0 + commitments.RUNG_TOL:
         return 0, 0
-    alone = sum(1 for x in c.seats if x.rung == mine.rung) == 1
-    return (1, 1) if alone else (0, 0)
+    return (1, 1) if _alone(lad["totals"], total) else (0, 0)
 
 
 def _committed(hand: m.Hand, seat: int) -> float | None:
@@ -281,9 +424,29 @@ def _folds(s: m.Seat, n_board: int) -> dict[str, int | None]:
     return out
 
 
+def _fold_pf(s: m.Seat, n_board: int) -> dict[str, int | None]:
+    """Folded preflop, from PRESENCE -- dealt a hand, gone before the flop.
+
+    The same shape as `_folds` and with the same caveat: it cannot tell a fold
+    from a disconnect or a sit-out, and the opportunity is gated on the board
+    actually reaching a flop, without which every player in a hand that ended
+    preflop would score as having folded it.
+
+    It is not the complement of VPIP and is worth having beside it. A big
+    blind who checks a limped pot has VPIP 0 and folded nothing, VPIP counts a
+    raise that the badge channel missed as 0 where this counts the flop it
+    reached, and this is unavailable on the hands VPIP is most sure of -- the
+    ones that ended preflop. Two different witnesses to the same question.
+    """
+    if n_board < 3 or s.saw_flop is None:
+        return {"fold_pf": None, "fold_pf_opp": None}
+    return {"fold_pf": int(not s.saw_flop), "fold_pf_opp": 1}
+
+
 def rows(hand: m.Hand) -> list[dict]:
     """One flag row per seat in one hand. Pure; no database involved."""
     pos = positions(hand)
+    lad = _ladder(hand, pos)
     n_dealt = sum(1 for s in hand.seats if s.dealt_in is True)
     n_board = len(hand.board)
     out = []
@@ -292,7 +455,10 @@ def rows(hand: m.Hand) -> list[dict]:
         dealt = s.dealt_in is True
         folds = _folds(s, n_board)
         vpip, inferred = _vpip(hand, s, p) if dealt else (None, None)
-        pfr, from_money = _pfr(hand, s.seat) if dealt else (None, None)
+        pfr, from_money = _pfr(hand, s.seat, lad) if dealt else (None, None)
+        limp, limp_opp = _limp(lad, s.seat, p) if dealt else (None, None)
+        fold_raise, fold_raise_opp = (
+            _fold_pf_raise(lad, s.seat, p) if dealt else (None, None))
         r = {
             "hand_id": hand.hand_id, "seat": s.seat, "player_id": s.player_id,
             "position": p,
@@ -312,6 +478,12 @@ def rows(hand: m.Hand) -> list[dict]:
             # than a flag, and the only per-player number here that was
             # checked against an independent reading.
             "committed_pf": _committed(hand, s.seat) if dealt else None,
+            # Entered for exactly one big blind. Needs no order and no
+            # attribution -- the minimum open is two.
+            "limp": limp, "limp_opp": limp_opp,
+            # A blind that did not match a raise it is known to have faced.
+            "fold_pf_raise": fold_raise,
+            "fold_pf_raise_opp": fold_raise_opp,
             "fold_flop": folds["flop"], "fold_flop_opp": folds["flop_opp"],
             "fold_turn": folds["turn"], "fold_turn_opp": folds["turn_opp"],
             "fold_river": folds["river"], "fold_river_opp": folds["river_opp"],
@@ -324,6 +496,7 @@ def rows(hand: m.Hand) -> list[dict]:
             # being a thing nobody wrote down.
             "amount_won": None, "amount_blind": None, "rake": None,
         }
+        r.update(_fold_pf(s, n_board))
         r.update(_counts(hand, s.seat))
         out.append(r)
     return out

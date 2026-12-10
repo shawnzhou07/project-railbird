@@ -245,6 +245,39 @@ def tabs() -> list[dict]:
                      "ALONE on a betting rung, which a caller cannot be -- a "
                      "caller shares the rung with whoever it called. The rung "
                      "rule only ever adds a raise, never denies one."),
+                Rate("limp", "Limp PF", "s.limp", "s.limp_opp", 0.12,
+                     "Entered the pot for exactly one big blind. Neither "
+                     "order nor attribution is needed for this one: the "
+                     "smallest legal open is two big blinds, so a non-blind "
+                     "whose whole preflop commitment is one big blind called "
+                     "it. The denominator is every non-blind seat dealt in on "
+                     "a hand whose commitments reconciled with the pot and "
+                     "whose button was corroborated -- NOT only the hands "
+                     "nobody raised, which would be a denominator chosen by "
+                     "what happened after the limp."),
+                Rate("fold_pf", "Fold Preflop", "s.fold_pf", "s.fold_pf_opp",
+                     0.72,
+                     "DERIVED FROM PRESENCE: dealt in, and gone before the "
+                     "flop came down. It cannot tell a fold from a "
+                     "disconnect or a sit-out, and it only counts on hands "
+                     "that reached a flop -- a hand that ended preflop would "
+                     "otherwise score its whole field as folding. Not the "
+                     "complement of VPIP and worth reading beside it: a big "
+                     "blind who checks a limped pot has VPIP 0 and folded "
+                     "nothing, and this witness is the board rather than a "
+                     "badge."),
+                Rate("fold_pf_raise", "Fold blind to a PF raise",
+                     "s.fold_pf_raise", "s.fold_pf_raise_opp", 0.60,
+                     "The two BLINDS only, and the reason is what makes it "
+                     "computable: whether a seat faced a raise is an order "
+                     "question everywhere else, but the blinds act after "
+                     "every other seat in the first round, so a raise was "
+                     "already standing when they were asked -- unless the "
+                     "blind made it itself, which is excluded by the rung "
+                     "rule PFR uses. The fold is read off the money (short "
+                     "of the top rung, so they did not continue), which also "
+                     "counts an all-in for less than the standing bet as a "
+                     "fold."),
                 Count("cnt_p_raise", "Raises seen", "s.cnt_p_raise"),
                 Count("cnt_p_call", "Calls seen", "s.cnt_p_call"),
                 Count("cnt_p_fold", "Folds seen", "s.cnt_p_fold"),
@@ -272,7 +305,6 @@ def tabs() -> list[dict]:
                 ("4Bet+ Preflop", ATTRIBUTION),
                 ("RFI", ATTRIBUTION),
                 ("Cold Call PF", ORDER),
-                ("Limp PF", ORDER),
                 ("Att To Steal", ORDER),
                 ("Fold SB to Steal", ORDER),
                 ("Fold BB to Steal", ORDER),
@@ -305,6 +337,14 @@ def tabs() -> list[dict]:
                      "Went to showdown, of the flops seen. Presence only, and "
                      "with WTSD the single most informative stat available "
                      "without action order."),
+                Rate("saw_showdown", "Saw Showdown %", "s.saw_showdown",
+                     "s.vpip_opp", 0.12,
+                     "Held cards at the end, over every hand dealt -- WTSD's "
+                     "numerator against the wider denominator. Presence "
+                     "only, and free beside WTSD: the two differ in what "
+                     "they are a judgement about, since a player who folds "
+                     "most hands preflop and never folds after the flop has "
+                     "a low number here and a high WTSD."),
                 Count("cnt_showdown", "Showdowns seen", "s.saw_showdown",
                       "Held cards at the end of a hand that reached the "
                       "river."),
