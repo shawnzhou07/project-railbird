@@ -1015,6 +1015,16 @@ outlives the parser that wrote it; a REQUIRED field the artifact lacks still
 raises. Without that, this build could not read its own corpus and nothing
 above could be measured.
 
+---
+
+## 15. Gate C is shipped, from the stacks rather than from a showdown (2026-12-10)
+
+`railbird/pots.py` attributes the pot, and **Win %, W$SD, W$WSF and bb/100
+are live**. Section 11.2 ranked this fourth and called it "pot attribution
+from stack deltas across the hand boundary"; the ranking was right that it
+needs no new CV, and section 5.8's listing of the whole money family as
+uncosted is now stale.
+
 The quantity is one subtraction:
 
     net(seat, hand N) = stack(seat, hand N+1) - stack(seat, hand N)
