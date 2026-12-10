@@ -1305,3 +1305,85 @@ of ladder rows that carry a flag either way.
 from the pot-shape measurement. Nothing in this section has been scored on
 footage yet** — the container has no frames, and the three changes are each
 capable of moving the rate on their own.
+
+## 18. Measured on footage at last: what the new flags land on (2026-12-10)
+
+Section 14 ended saying the one thing not known was what share of clean hands
+pass the money-channel gates. It is known now. `scripts/eval_preflop_flags.py`
+was run over the whole corpus — the ten artifacts in `$RAILBIRD_DATA/out`,
+replayed into SQLite with `railbird load` — at `db/stats.py` as of 6611e3f and
+91b1a0b.
+
+    corpus: 10 recordings, 1507 hands, 656 clean (43.5%), 5759 seat-rows
+
+### 18.1 The denominators
+
+    flag                   denom  % of rows     set    rate
+    limp                    1077      18.7%      34    3.2%
+    fold_pf                 3239      56.2%    2187   67.5%
+    fold_pf_raise            274       4.8%     202   73.7%
+    saw_showdown /vpip_opp  5266      91.4%     378    7.2%
+
+Three of the four are usable and one is not. `fold_pf` and `saw_showdown`
+come off presence and the board, so they land on most of the corpus, which is
+section 14's board tier doing what it promised. `limp` at 1077 seat-rows is
+thin but real. `fold_pf_raise` at 274 is a stat with 274 chances in ten
+recordings: it will move on a handful of hands and should not be quoted per
+opponent.
+
+The rates themselves are the lower bounds the flags were built to be. A 3.2%
+limp rate is far under what these pools actually do, because a limp needs the
+whole preflop commitment read exactly and a missed chip label moves the seat
+off the one-big-blind rung. 73.7% fold-to-a-raise from the blinds is the
+right order; 7.2% showdown over hands dealt is plausible for 9-max.
+
+### 18.2 Where the sample goes
+
+One reason per seat-row, attributed in the order the code tests them:
+
+    limp                                            fold_pf_raise
+    2838  49.3%  commitments not trusted            2838  49.3%  commitments not trusted
+    1077  18.7%  HAS the opportunity                1077  18.7%  not a blind
+    1023  17.8%  no corroborated button             1023  17.8%  no corroborated button
+     493   8.6%  seat not dealt in                   493   8.6%  seat not dealt in
+     328   5.7%  seat IS a blind                     274   4.8%  HAS the opportunity
+                                                      50   0.9%  pot never raised
+                                                       4   0.1%  blind made the only raise
+
+Half the sample is lost to one thing: the commitments not reconciling against
+the pot caption. That is section 9's finding over 68 hands holding up over
+5759 seat-rows, and it is where the work is. The button gate costs a further
+17.8%, so of the 4243 dealt seat-rows that are not already gone, 67% fail the
+money gate and the two gates together leave 1405. Fixing reconciliation is
+worth roughly three times fixing the button, and the chip label is the lever
+on both — which is the window-size finding in CLAUDE.md, not a code change.
+
+### 18.3 The PFR repair cost 1.5 points of PFR and most of the money channel
+
+Over the 5266 dealt seat-rows on clean hands:
+
+    PFR old    831   15.8%   of which from money:    88
+    PFR mid    768   14.6%   of which from money:    25
+    PFR new    755   14.3%   of which from money:    12
+
+    old = alone on its own rung, read off the stack FALL   (6611e3f^)
+    mid = alone on the TOP rung, read off the stack FALL
+    new = alone on the TOP rung, read off the TOTAL commitment
+
+       78  raises the old rule credited and the new one does not
+       27  of those, lost purely to the button gate
+        2  raises the new rule credits and the old one did not
+
+The 78 split 31 not-a-blind, 25 small blind, 22 big blind. The 47 blind rows
+are the bug the repair was for, in exactly the shape predicted: a blind whose
+stack fell short of its total sat alone on a rung it never raised. The 31
+non-blind rows are the other half of the change — a seat alone BELOW the top
+rung, which is as likely the caller a later raise left behind.
+
+Every one of the 78 was a `from_money` row, which follows: a raise the badge
+witnessed never reaches the money rule at all. So the money channel went from
+88 recovered raises to 12, and 27 of the 78 lost were not wrong — the money
+said the same thing and there was simply no corroborated button to place the
+blinds. That is the coverage price `_pfr` says it is paying, and it is most of
+the channel. PFR is now 14.3% and 98% witnessed; it was 15.8% with a known
+false-positive class in the commonest preflop spot there is.
