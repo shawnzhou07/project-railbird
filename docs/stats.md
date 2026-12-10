@@ -1528,19 +1528,30 @@ grounds to trust the rest.
 
 ### 17.6 How to measure it
 
-`scripts/eval_commitments.py` runs the channel over a `dump_frames.py` cache
-twice — as it stands, and with `deal_index` disabled, which is the accounting
-the module had before — and prints the reconciliation rate, the gap
-distribution, the hands that changed verdict in each direction, and the number
-of ladder rows that carry a flag either way.
+`scripts/eval_commitments.py` runs the channel twice over the same frames — as
+it stands, and with `deal_index` disabled, which is the accounting the module
+had before — and prints the reconciliation rate, the gap distribution, both
+repair counts, the hands that changed verdict in each direction, and the
+number of ladder rows that carry a flag either way.
 
-    python scripts/dump_frames.py frames out/frame_states.json
+It reads the per-parse notes (`railbird.replay`), so the whole corpus is
+scored without a video and without re-extracting a frame:
+
+    python scripts/eval_commitments.py $RAILBIRD_DATA/out/*.notes.jsonl.gz --fps 8
     python scripts/eval_commitments.py out/frame_states.json --fps 8
 
-**Every number in 17.1 to 17.4 above is a count from the earlier sections or
-from the pot-shape measurement. Nothing in this section has been scored on
-footage yet** — the container has no frames, and the three changes are each
-capable of moving the rate on their own.
+A census over the stored ARTIFACTS cannot measure any of this: `Commitments`
+is serialised into each hand and `db/stats` reads what is there, so a census
+reports the parser that wrote them however good this module gets. Only a
+replay recomputes the channel. The exception is `scripts/slip_census.py`,
+which asks a question the stored numbers can answer on their own — whether a
+hand's recorded gap is a caption ten times high.
+
+**Every number in 17.1 to 17.4 above is a count from the earlier sections, from
+the pot-shape measurement, or from the slip census over the stored artifacts.
+No change in this section has been scored on footage yet** — the container has
+no frames, and the four changes are each capable of moving the rate on their
+own, so the replay has to separate them.
 
 ## 18. Measured on footage at last: what the new flags land on (2026-12-10)
 
