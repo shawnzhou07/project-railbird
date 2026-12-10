@@ -10,6 +10,13 @@ Prints the four numbers docs/stats.md 15.3 asks for -- coverage, the refusals
 by reason, how many hands fail only on the blind-phase margin, and the
 cross-check against the preflop commitment channel on hands that ended before
 a flop, where the winner's net should equal everyone else's money less rake.
+
+Measured once, 10 artifacts, 1507 hands (docs/stats.md 15.3): 181 of 656
+payable attributed, and the refusals came back as two roughly equal piles --
+26% a seat that did not pair, 26% nets that did not sum. So this also breaks
+each pile down, since "did not pair" has four quite different causes with
+four different fixes, and a sum that misses by half a blind is a read while
+one that misses by fifty is a player cashing out.
 """
 import sys, os, collections, statistics
 
@@ -59,6 +66,77 @@ refused = collections.Counter(reason(h) for h in payable
 print("\nrefusals, by what refused them:")
 for why, n in refused.most_common():
     print("  %4d  %3.0f%%  %s" % (n, 100 * n / len(payable), why))
+
+# "did not pair" was a quarter of every refusal, and the four causes behind
+# it want different work: a stack that never read is a CV problem, a seat
+# absent from the next hand is the table churning, and an identity that
+# changed in the chair is the registry doing its job. The reason is not on
+# the record -- it is a property of the PAIR -- so it is recomputed here from
+# the same two hands rather than stored on every seat of every hand.
+def pair_faults(cur, nxt):
+    after = {s.seat: s for s in nxt.seats}
+    out = []
+    for s in (x for x in cur.seats if x.dealt_in is True):
+        b = after.get(s.seat)
+        if s.stack is None and (b is None or b.stack is None):
+            out.append("stack unread in both hands")
+        elif s.stack is None:
+            out.append("stack unread in this hand")
+        elif b is None:
+            out.append("seat absent from the next hand")
+        elif b.stack is None:
+            out.append("stack unread in the next hand")
+        elif s.player_id and b.player_id and s.player_id != b.player_id:
+            out.append("a different player in the chair")
+    return out
+
+
+faults = collections.Counter()
+for hs in by_session.values():
+    for cur, nxt in zip(hs, hs[1:]):
+        if (cur.validity == "ok" and cur.pot_result is not None
+                and cur.pot_result.unreadable_seats):
+            faults.update(pair_faults(cur, nxt))
+if faults:
+    print("\nseats that did not pair, by cause (seat-hands, not hands):")
+    tot = sum(faults.values())
+    for why, n in faults.most_common():
+        print("  %4d  %3.0f%%  %s" % (n, 100 * n / tot, why))
+
+# The sum check was the other quarter. Its size says which kind of fault it
+# is: a gap inside a blind or two is a stack read, a gap of tens is a seat
+# that topped up, cashed out or was replaced without the identity saying so.
+gaps = sorted(sum(n.net for n in h.pot_result.nets) for h in payable
+              if not h.pot_result.trusted
+              and not h.pot_result.unreadable_seats
+              and "sum to" in h.pot_result.basis)
+if gaps:
+    print("\nnets that did not sum: %d hands" % len(gaps))
+    print("  gap median %+.2f BB, quartiles %+.2f / %+.2f, range %+.2f..%+.2f"
+          % (statistics.median(gaps), gaps[len(gaps) // 4],
+             gaps[3 * len(gaps) // 4], gaps[0], gaps[-1]))
+    print("  %d inside 2 BB (a read), %d beyond 20 BB (a stack that moved "
+          "between hands)"
+          % (sum(1 for g in gaps if abs(g) <= 2),
+             sum(1 for g in gaps if abs(g) > 20)))
+
+# Does attribution fail on the same hands the preflop money fails on? The
+# commitment channel reconciles per-seat chips against the pot caption and
+# fails on two thirds of seat-rows; if these two gates are the same chip-label
+# read, the rates here will differ sharply.
+def reconciled(h):
+    return h.commitments is not None and h.commitments.trusted
+
+
+recon = [h for h in payable if reconciled(h)]
+other = [h for h in payable if not reconciled(h)]
+if recon and other:
+    print("\nagainst the commitment channel's own gate:")
+    for label, group in (("commitments reconciled", recon),
+                         ("they did not", other)):
+        got = sum(1 for h in group if h.pot_result.trusted)
+        print("  %-24s %4d of %4d attributed (%.0f%%)"
+              % (label, got, len(group), 100 * got / len(group)))
 
 # Pots too small to attribute: a seat DID rise, just not past the margin.
 # This should be close to the share of walked and limped blinds.

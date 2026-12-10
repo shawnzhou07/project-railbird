@@ -276,22 +276,31 @@ def preflop_span(tables, frames, start: int = 0, base: float = 0.0):
             TARGET_FINAL)
 
 
-def _flop_target(tables, flop: int) -> float | None:
-    """The preflop pot, voted over the whole flop street.
+def plateau(tables) -> float | None:
+    """The caption these frames agree on, or None if none of them read.
 
     The caption counts chips that have been SWEPT and not those still in front
-    of a player (docs/stats.md section 9), so from the moment the flop lands
-    until the street is swept the caption holds the preflop pot and nothing
-    else -- it is a plateau dozens of frames long, not a single reading. A
-    misread decimal point on one frame loses to the median of the rest.
+    of a player (docs/stats.md section 9), so within one street it does not
+    move: it holds everything the earlier streets put in, from the moment this
+    street's cards land until this street is swept in its turn. That is a
+    plateau dozens of frames long, not a single reading, and the median of it
+    is what a caption read an order of magnitude high loses to.
+
+    Which matters twice over postflop, where a street is bounded by two
+    captions and each one is also the neighbouring street's bound.
     """
-    pots = []
+    pots = [t.pot for t in tables if t.pot is not None]
+    return statistics.median(pots) if pots else None
+
+
+def _flop_target(tables, flop: int) -> float | None:
+    """The preflop pot: the flop street's own plateau."""
+    street = []
     for t in tables[flop:]:
         if len(t.board) > 3:
             break
-        if t.pot is not None:
-            pots.append(t.pot)
-    return statistics.median(pots) if pots else None
+        street.append(t)
+    return plateau(street)
 
 
 def _final_target(pots: list[float], base: float = 0.0,
@@ -629,16 +638,16 @@ def street_spans(tables, frames) -> list[tuple[str, list, list]]:
 
 
 def _opening_caption(tables) -> float | None:
-    """The pot as it read on this street's first frames.
+    """What the pot held when this street opened.
 
-    Exact where it is taken: the caption is read just after the previous
-    street was swept into the pot, which is the same moment `preflop_span`
-    takes its flop target at.
+    Exact where it is taken: the caption is read after the previous street was
+    swept into the pot, which is the same moment `preflop_span` takes its flop
+    target at -- and it then stands still for the whole street, so this is the
+    street's plateau rather than its first readable frame. One frame was one
+    OCR reading, and it bounded TWO streets: this one's money from below and
+    the previous one's from above.
     """
-    for t in tables:
-        if t.pot is not None:
-            return t.pot
-    return None
+    return plateau(tables)
 
 
 def reconstruct_streets(tables, frames, *, fps: float = STACK_FPS
@@ -674,8 +683,12 @@ def reconstruct_streets(tables, frames, *, fps: float = STACK_FPS
             nxt = _opening_caption(spans[i + 1][1])
             target, source = nxt, TARGET_OPENS
         else:
+            # The last street observed: its own largest caption, which is the
+            # pot in the moment it was swept to be awarded. Corroborated for
+            # the same reason the preflop version is -- `max` over single
+            # readings is where a caption read 10x high wins outright.
             pots = [t.pot for t in st if t.pot is not None]
-            target, source = (max(pots) if pots else None), TARGET_LAST
+            target, source = _final_target(pots, opening or 0.0), TARGET_LAST
         c = _street(st, sf, fps=fps)
         c.street = street
         if target is not None and opening is not None:

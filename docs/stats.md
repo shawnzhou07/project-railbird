@@ -1015,6 +1015,16 @@ outlives the parser that wrote it; a REQUIRED field the artifact lacks still
 raises. Without that, this build could not read its own corpus and nothing
 above could be measured.
 
+---
+
+## 15. Gate C is shipped, from the stacks rather than from a showdown (2026-12-10)
+
+`railbird/pots.py` attributes the pot, and **Win %, W$SD, W$WSF and bb/100
+are live**. Section 11.2 ranked this fourth and called it "pot attribution
+from stack deltas across the hand boundary"; the ranking was right that it
+needs no new CV, and section 5.8's listing of the whole money family as
+uncosted is now stale.
+
 The quantity is one subtraction:
 
     net(seat, hand N) = stack(seat, hand N+1) - stack(seat, hand N)
@@ -1075,20 +1085,59 @@ position and is available on strictly fewer hands than the amount won.
 `Rake`/`MGR` are not rendered anywhere on the felt; the rake is inside every
 net here, as it is in a real win rate, and cannot be separated out.
 
-**Nothing below is measured — there is no footage in this container.** The
-numbers to get first, in order:
+**Measured 2026-12-10**, 10 artifacts, 1507 hands, on the machine that holds
+the corpus. `scripts/pot_census.py` prints all of it and needs no re-parse,
+since attribution reads only the opening stacks and the pot caption that every
+artifact already carries:
 
-- **Attribution coverage**: of clean hands with a successor, how many pass all
-  three checks. Check 1 is the one to watch, since a seat that stands up
-  between hands refuses an otherwise sound hand.
-- **How many hands fail only on the margin**, i.e. have a positive net below
-  it. That is the share of pots too small to attribute, and it should be close
-  to the share of walked and limped blinds.
-- **Agreement with the commitments channel**, which is the only independent
-  witness available: on a hand that ended preflop, the winner's net should
-  equal the dead money plus every other seat's commitment, less rake. That is
-  a real cross-check of pot attribution against preflop money and it needs no
-  ground truth.
+    python scripts/pot_census.py out/*.jsonl
+
+    1507 hands, 656 ok, 656 with a successor at the same table
+    attributed: 181 of 656 payable (28%)
+
+    refusals, by what refused them:
+       173   26%  did not pair
+       172   26%  sum to
+        86   13%  margin
+        43    7%  top-up or a misread
+         1    0%  pot was never read
+
+    hands whose only fault is the ~1.1 BB margin: 21 (3%)
+      largest rise in them: median +0.50, max +1.20 BB
+
+    preflop cross-check against the commitment channel: 36 hands
+      net minus expected: median -0.40 BB, 34 of 36 inside 1.2 BB
+      worst: -5.30 / +0.10 BB
+
+Three readings of that, in the order they matter.
+
+**The cross-check passed, and it is the first non-self-referential check the
+money in this project has had.** On the 36 hands that ended before a flop,
+where the commitment channel can independently say what the winner should have
+netted -- the dead money plus every other seat's chips -- 34 of 36 agree
+inside 1.2 BB, which is the blind-phase margin itself. The two channels share
+no inputs: one reads commitments inside the preflop span and checks them
+against the pot caption, the other subtracts two opening stacks a hand apart.
+A median of -0.40 BB is the rake sitting where the rake should be. The single
+outlier at -5.30 BB is the one hand to look at before any of this is believed
+further, and it has not been looked at.
+
+**28% coverage, so every number here rests on 181 hands.** bb/100 in
+particular must say so wherever it is shown; its own `min_n` is tens of
+thousands, so the page greys it out, which is the right behaviour rather than
+something to route around.
+
+**The refusals are two roughly equal piles, so there is no single gate to
+open.** "Did not pair" and the sum check are a quarter each and want
+different work. The census now breaks both down -- which of the four pairing
+causes, and the SIZE of the sum gap, since a gap inside a blind is a read
+while a gap of fifty is a player cashing out -- and cross-tabs attribution
+against `commitments.trusted`. That last cell is the question to settle
+first: if both gates are the same unreadable chip label, then section 11.3's
+accounting leads lift this family too and it is not separate work.
+
+Still unmeasured:
+
 - **bb/100 on the hero**, which is the one number in this project that has an
   external check: the hero knows what they won.
 
@@ -1265,6 +1314,14 @@ changes, each resting on corroboration rather than on a looser tolerance:
   tenths of the pot and then to land on that one number. Repaired hands carry
   `pot_slip`, so they can be put back.
 
+The same vote now bounds every POSTFLOP street. `_opening_caption` took the
+street's first readable frame, and a street's opening caption bounds two
+streets -- its own money from below and the previous street's from above -- so
+one misread frame cost two streets' worth of the ~25 stats that `db/post.py`
+and `db/paths.py` ship. It is the street's plateau instead, by the same
+argument: the caption does not move until the street is swept. The last
+street's award caption is corroborated like the preflop one.
+
 **Still open, found while in here:** `actions.py` asks the same caption for
 `room`, so a 10x reading there makes room look enormous and lets
 `_eliminate_calls` through at low confidence. It wants the same corroboration,
@@ -1305,3 +1362,97 @@ of ladder rows that carry a flag either way.
 from the pot-shape measurement. Nothing in this section has been scored on
 footage yet** — the container has no frames, and the three changes are each
 capable of moving the rate on their own.
+
+## 18. Measured on footage at last: what the new flags land on (2026-12-10)
+
+Section 14 ended saying the one thing not known was what share of clean hands
+pass the money-channel gates. It is known now. `scripts/eval_preflop_flags.py`
+was run over the whole corpus — the ten artifacts in `$RAILBIRD_DATA/out`,
+replayed into SQLite with `railbird load` — at `db/stats.py` as of 6611e3f and
+91b1a0b.
+
+    corpus: 10 recordings, 1507 hands, 656 clean (43.5%), 5759 seat-rows
+
+### 18.1 The denominators
+
+    flag                   denom  % of rows     set    rate
+    limp                    1077      18.7%      34    3.2%
+    fold_pf                 3239      56.2%    2187   67.5%
+    fold_pf_raise            274       4.8%     202   73.7%
+    saw_showdown /vpip_opp  5266      91.4%     378    7.2%
+
+Three of the four are usable and one is not. `fold_pf` and `saw_showdown`
+come off presence and the board, so they land on most of the corpus, which is
+section 14's board tier doing what it promised. `limp` at 1077 seat-rows is
+thin but real. `fold_pf_raise` at 274 is a stat with 274 chances in ten
+recordings: it will move on a handful of hands and should not be quoted per
+opponent.
+
+The rates themselves are the lower bounds the flags were built to be. A 3.2%
+limp rate is far under what these pools actually do, because a limp needs the
+whole preflop commitment read exactly and a missed chip label moves the seat
+off the one-big-blind rung. 73.7% fold-to-a-raise from the blinds is the
+right order; 7.2% showdown over hands dealt is plausible for 9-max.
+
+### 18.2 3Bet% is not void-limited, it is event-limited
+
+    3bet: 8 attributed over 598 opportunity rows = 1.3%
+          9 seat-rows voided, on 1 hand, against 8 hands with an attributed 3bet
+
+There is no `p_3bet_k` column; the denominator is `p_3bet_opp` and the hole
+is `p_3bet_void`. The hole is small — one hand in nine that held a 3bet could
+not be pinned on a seat — so the lower bound in section 11 is nearly tight and
+voiding is not what is wrong with this stat. Eight events in ten recordings
+is. 3Bet% should not be shown per opponent at this corpus size, and the fix is
+more footage, not more attribution.
+
+### 18.3 Where the sample goes
+
+One reason per seat-row, attributed in the order the code tests them:
+
+    limp                                            fold_pf_raise
+    2838  49.3%  commitments not trusted            2838  49.3%  commitments not trusted
+    1077  18.7%  HAS the opportunity                1077  18.7%  not a blind
+    1023  17.8%  no corroborated button             1023  17.8%  no corroborated button
+     493   8.6%  seat not dealt in                   493   8.6%  seat not dealt in
+     328   5.7%  seat IS a blind                     274   4.8%  HAS the opportunity
+                                                      50   0.9%  pot never raised
+                                                       4   0.1%  blind made the only raise
+
+Half the sample is lost to one thing: the commitments not reconciling against
+the pot caption. That is section 9's finding over 68 hands holding up over
+5759 seat-rows, and it is where the work is. The button gate costs a further
+17.8%, so of the 4243 dealt seat-rows that are not already gone, 67% fail the
+money gate and the two gates together leave 1405. Fixing reconciliation is
+worth roughly three times fixing the button, and the chip label is the lever
+on both — which is the window-size finding in CLAUDE.md, not a code change.
+
+### 18.4 The PFR repair cost 1.5 points of PFR and most of the money channel
+
+Over the 5266 dealt seat-rows on clean hands:
+
+    PFR old    831   15.8%   of which from money:    88
+    PFR mid    768   14.6%   of which from money:    25
+    PFR new    755   14.3%   of which from money:    12
+
+    old = alone on its own rung, read off the stack FALL   (6611e3f^)
+    mid = alone on the TOP rung, read off the stack FALL
+    new = alone on the TOP rung, read off the TOTAL commitment
+
+       78  raises the old rule credited and the new one does not
+       27  of those, lost purely to the button gate
+        2  raises the new rule credits and the old one did not
+
+The 78 split 31 not-a-blind, 25 small blind, 22 big blind. The 47 blind rows
+are the bug the repair was for, in exactly the shape predicted: a blind whose
+stack fell short of its total sat alone on a rung it never raised. The 31
+non-blind rows are the other half of the change — a seat alone BELOW the top
+rung, which is as likely the caller a later raise left behind.
+
+Every one of the 78 was a `from_money` row, which follows: a raise the badge
+witnessed never reaches the money rule at all. So the money channel went from
+88 recovered raises to 12, and 27 of the 78 lost were not wrong — the money
+said the same thing and there was simply no corroborated button to place the
+blinds. That is the coverage price `_pfr` says it is paying, and it is most of
+the channel. PFR is now 14.3% and 98% witnessed; it was 15.8% with a known
+false-positive class in the commonest preflop spot there is.

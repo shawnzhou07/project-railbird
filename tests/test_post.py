@@ -264,6 +264,24 @@ def test_with_no_preflop_aggressor_there_is_no_continuation_bet():
     assert f[3]["path_f_read"] == 1
 
 
+def test_one_caption_read_ten_times_high_no_longer_bounds_two_streets():
+    """A street's opening caption bounds its own money from below and the
+    previous street's from above, so a single misread frame used to cost two
+    streets. The caption stands still for the whole street, so the plateau
+    votes and an order-of-magnitude read is outvoted."""
+    out = _streets([
+        (FLOP, {1: 100.0, 2: 100.0}, 6.0),
+        (FLOP, {1: 96.0, 2: 100.0}, 6.0),
+        (FLOP, {1: 96.0, 2: 96.0}, 6.0),
+        (TURN, {1: 96.0, 2: 96.0}, 140.0),     # the decimal point goes missing
+        (TURN, {1: 96.0, 2: 96.0}, 14.0),
+        (TURN, {1: 96.0, 2: 96.0}, 14.0),
+    ])
+    flop = [c for c in out if c.street == "flop"][0]
+    assert flop.pot_target == 8.0, flop.pot_target
+    assert flop.trusted, flop.note
+
+
 def test_the_three_answers_to_a_continuation_bet_share_one_denominator():
     """Fold, call and raise sum to the opportunity, so a reader can see where
     the rest of the mass went instead of being shown one share of it."""
@@ -279,3 +297,4 @@ def test_the_three_answers_to_a_continuation_bet_share_one_denominator():
         row = f[seat]
         assert (row["fold_cbet_f"] + row["call_cbet_f"]
                 + row["raise_cbet_f"]) == row["fold_cbet_f_opp"]
+

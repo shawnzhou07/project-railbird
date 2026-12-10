@@ -110,7 +110,14 @@ def main(pattern: str) -> int:
         frame = cv2.imread(p)
         if frame is None:
             continue
-        for slot, win in enumerate(detect_windows(frame, green_v_min=80)):
+        # The same two V floors frame.read_frame passes, not just the green
+        # one. Leaving red at its default is a 2x-capture assumption: on a 1x
+        # recording the red light never clears 120, the triplet never forms,
+        # and 120 frames of a real session yielded 8 seat-reads in all --
+        # which looks like a session with nothing in it rather than like a
+        # detector that was tuned for a brighter capture.
+        for slot, win in enumerate(detect_windows(frame, green_v_min=80,
+                                                  red_v_min=100)):
             for s in read_seats(frame, win):
                 key = (slot, round(s.anchor[0], 2), round(s.anchor[1], 2))
                 reads[key].append(s.name_text or "")
