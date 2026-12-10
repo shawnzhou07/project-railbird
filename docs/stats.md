@@ -1014,3 +1014,129 @@ parser that records four fields this build does not (`SeatCommitment.basis`,
 outlives the parser that wrote it; a REQUIRED field the artifact lacks still
 raises. Without that, this build could not read its own corpus and nothing
 above could be measured.
+
+---
+
+## 15. Gate C is shipped, from the stacks rather than from a showdown (2026-12-10)
+
+`railbird/pots.py` attributes the pot, and **Win %, W$SD, W$WSF and bb/100
+are live**. Section 11.2 ranked this fourth and called it "pot attribution
+from stack deltas across the hand boundary"; the ranking was right that it
+needs no new CV, and section 5.8's listing of the whole money family as
+uncosted is now stale.
+
+The quantity is one subtraction:
+
+    net(seat, hand N) = stack(seat, hand N+1) - stack(seat, hand N)
+
+Both stacks are the hand's own opening consensus (`tracker._opening_stack`),
+and hands at a table session are already in played order, so adjacency in the
+list IS contiguity at the table. `net` is not an approximation of PT3's
+*amount won* — it is that quantity, chips in minus chips out with the blinds
+included, which is also exactly what bb/100 is the mean of. No showdown
+detector, no hole cards, no winner read off the felt.
+
+### 15.1 The blind-phase ambiguity, and why it is not corrected
+
+Hand records begin at the sweep, so a seat's opening run of stack reads can
+fall either side of the blinds going up, per hand and per seat. So every
+`net` carries an offset of up to one big blind plus one ante in either
+direction, and nothing in the record says which.
+
+It is reported rather than corrected, for two reasons:
+
+- **The flags read the SIGN**, and a margin handles a sign honestly: a rise
+  that clears `1 BB + ante + read granularity` is a win whatever the phase.
+  What that costs is the small pots — a walked big blind rises by one small
+  blind, which no margin can separate from a phase shift — and those hands
+  are refused rather than half-attributed.
+- **The offsets telescope.** Summed over a run of paired hands the net is
+  `stack(last) - stack(first)` plus the two end terms, so a mean over a
+  session carries the same one-blind uncertainty a single hand does, divided
+  by the hands in the run. Correcting per hand would need each seat's posted
+  blind, hence its position, hence a corroborated button — throwing away a
+  third of the hands (section 10) to fix an error that cancels.
+
+### 15.2 What it refuses, which is the whole design
+
+A stack that rises looks identical whether it was paid a pot, topped up,
+rebought, or misread. Three checks, all arithmetic over the same hand, and
+`trusted` needs all three:
+
+1. **Every dealt seat's net paired.** A seat missing from the next hand could
+   be the one that won, so one hole refuses the hand.
+2. **The money conserves**: the nets sum inside `[-10% × pot, +margin]`. This
+   is what catches a rebuy — it adds chips the pot never paid out.
+3. **Nobody won more than the pot** read off the felt.
+
+Plus a per-seat veto: where both hands resolved a `player_id` for the chair
+and they disagree, the chair changed hands and the difference is not a pot.
+
+A failed hand scores **nobody** — the same discipline `commitments.trusted`
+applies, and for the same reason: a summed check cannot say which read is
+wrong. The nets are still written to the record either way, with the refusal
+reason, and `render.py` prints both, because a refusal says the stacks did
+not add up and that is a parse worth looking at.
+
+### 15.3 What is still blocked, and what to measure next
+
+`amount_blind` ("Without Blind") needs each seat's posted blind, so it needs
+position and is available on strictly fewer hands than the amount won.
+`Rake`/`MGR` are not rendered anywhere on the felt; the rake is inside every
+net here, as it is in a real win rate, and cannot be separated out.
+
+**Measured 2026-12-10**, 10 artifacts, 1507 hands, on the machine that holds
+the corpus. `scripts/pot_census.py` prints all of it and needs no re-parse,
+since attribution reads only the opening stacks and the pot caption that every
+artifact already carries:
+
+    python scripts/pot_census.py out/*.jsonl
+
+    1507 hands, 656 ok, 656 with a successor at the same table
+    attributed: 181 of 656 payable (28%)
+
+    refusals, by what refused them:
+       173   26%  did not pair
+       172   26%  sum to
+        86   13%  margin
+        43    7%  top-up or a misread
+         1    0%  pot was never read
+
+    hands whose only fault is the ~1.1 BB margin: 21 (3%)
+      largest rise in them: median +0.50, max +1.20 BB
+
+    preflop cross-check against the commitment channel: 36 hands
+      net minus expected: median -0.40 BB, 34 of 36 inside 1.2 BB
+      worst: -5.30 / +0.10 BB
+
+Three readings of that, in the order they matter.
+
+**The cross-check passed, and it is the first non-self-referential check the
+money in this project has had.** On the 36 hands that ended before a flop,
+where the commitment channel can independently say what the winner should have
+netted -- the dead money plus every other seat's chips -- 34 of 36 agree
+inside 1.2 BB, which is the blind-phase margin itself. The two channels share
+no inputs: one reads commitments inside the preflop span and checks them
+against the pot caption, the other subtracts two opening stacks a hand apart.
+A median of -0.40 BB is the rake sitting where the rake should be. The single
+outlier at -5.30 BB is the one hand to look at before any of this is believed
+further, and it has not been looked at.
+
+**28% coverage, so every number here rests on 181 hands.** bb/100 in
+particular must say so wherever it is shown; its own `min_n` is tens of
+thousands, so the page greys it out, which is the right behaviour rather than
+something to route around.
+
+**The refusals are two roughly equal piles, so there is no single gate to
+open.** "Did not pair" and the sum check are a quarter each and want
+different work. The census now breaks both down -- which of the four pairing
+causes, and the SIZE of the sum gap, since a gap inside a blind is a read
+while a gap of fifty is a player cashing out -- and cross-tabs attribution
+against `commitments.trusted`. That last cell is the question to settle
+first: if both gates are the same unreadable chip label, then section 11.3's
+accounting leads lift this family too and it is not separate work.
+
+Still unmeasured:
+
+- **bb/100 on the hero**, which is the one number in this project that has an
+  external check: the hero knows what they won.
