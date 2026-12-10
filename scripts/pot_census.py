@@ -18,7 +18,7 @@ each pile down, since "did not pair" has four quite different causes with
 four different fixes, and a sum that misses by half a blind is a read while
 one that misses by fifty is a player cashing out.
 """
-import sys, os, collections, statistics
+import sys, os, copy, collections, statistics
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from railbird import pots
@@ -103,6 +103,68 @@ if faults:
     for why, n in faults.most_common():
         print("  %4d  %3.0f%%  %s" % (n, 100 * n / tot, why))
 
+# 56% of the pairing pile is the identity veto -- both hands resolved a
+# player_id for the chair and they disagree -- which is either the table
+# churning or the registry wobbling on an OCR'd name between two hands a
+# minute apart. The two are told apart by what happens with the veto
+# REMOVED: a real occupant change brings a stack unrelated to this pot, so
+# the conservation check blows out and nothing is gained; registry noise
+# leaves a stack that still conserves, so the hand attributes and the veto
+# was costing coverage for nothing. Measured rather than argued, since
+# whether to keep the veto turns entirely on which it is.
+def edits(a, b):
+    if a is None or b is None:
+        return None
+    prev = list(range(len(b) + 1))
+    for i, x in enumerate(a, 1):
+        cur = [i]
+        for j, y in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1,
+                           prev[j - 1] + (x != y)))
+        prev = cur
+    return prev[-1]
+
+
+veto_only, dists = [], []
+for hs in by_session.values():
+    for cur, nxt in zip(hs, hs[1:]):
+        pr = cur.pot_result
+        if cur.validity != "ok" or pr is None or not pr.unreadable_seats:
+            continue
+        after = {x.seat: x for x in nxt.seats}
+        dealt = [x for x in cur.seats if x.dealt_in is True]
+        vetoed = [x for x in dealt
+                  if (b := after.get(x.seat)) is not None
+                  and x.stack is not None and b.stack is not None
+                  and x.player_id and b.player_id
+                  and x.player_id != b.player_id]
+        if len(vetoed) != len(pr.unreadable_seats):
+            continue            # something else also refused this hand
+        for x in vetoed:
+            d = edits(x.name_raw, after[x.seat].name_raw)
+            if d is not None:
+                dists.append(d)
+        # Re-run the pair with the veto cleared, by blanking the ids.
+        a2, b2 = copy.deepcopy(cur), copy.deepcopy(nxt)
+        for x in a2.seats + b2.seats:
+            x.player_id = None
+        pots.attribute([a2, b2])
+        veto_only.append(a2.pot_result)
+
+if veto_only:
+    got = sum(1 for r in veto_only if r.trusted)
+    print("\nhands refused by the identity veto ALONE: %d (%.0f%% of payable)"
+          % (len(veto_only), 100 * len(veto_only) / len(payable)))
+    print("  with the veto removed: %d attribute (%.0f%%), %d still refused"
+          % (got, 100 * got / len(veto_only), len(veto_only) - got))
+    print("  -- a high share attributing means the registry wobbled rather "
+          "than the chair changing hands, and the veto is costing coverage")
+    if dists:
+        print("  edit distance between the two name reads: median %d, "
+              "%d of %d within 2 characters"
+              % (sorted(dists)[len(dists) // 2],
+                 sum(1 for d in dists if d <= 2), len(dists)))
+
 # The sum check was the other quarter. Its size says which kind of fault it
 # is: a gap inside a blind or two is a stack read, a gap of tens is a seat
 # that topped up, cashed out or was replaced without the identity saying so.
@@ -119,6 +181,28 @@ if gaps:
           "between hands)"
           % (sum(1 for g in gaps if abs(g) <= 2),
              sum(1 for g in gaps if abs(g) > 20)))
+    # The first run's median gap was +4.05 BB, which is suspiciously close to
+    # a hand's dead money -- sb + bb + an ante per dealt seat, 3.3 BB at a
+    # nine-handed 0.25/0.50 (0.10) table. If the gap is really the dead money
+    # then the stack reads sit on a knowable side of the posts and the offset
+    # can be taken out; if it is not, it is read noise and cannot. The
+    # distinction is one ratio, so it is printed rather than assumed.
+    rel = []
+    for h in payable:
+        pr, t = h.pot_result, h.table
+        if (pr.trusted or pr.unreadable_seats or "sum to" not in pr.basis
+                or not t.bb):
+            continue
+        n = sum(1 for x in h.seats if x.dealt_in is True)
+        dead = (t.sb + t.bb + n * (t.ante or 0.0)) / t.bb
+        if dead:
+            rel.append(sum(x.net for x in pr.nets) / dead)
+    if rel:
+        rel.sort()
+        print("  gap as a multiple of the hand's dead money: median %+.2f, "
+              "%d of %d inside 0.8..1.2"
+              % (rel[len(rel) // 2],
+                 sum(1 for r in rel if 0.8 <= r <= 1.2), len(rel)))
 
 # Does attribution fail on the same hands the preflop money fails on? The
 # commitment channel reconciles per-seat chips against the pot caption and

@@ -848,13 +848,48 @@ names read correctly there, so ~9% are wrong — the highest rate of any seat,
 and the hero is the seat every hero-only stat rests on. What would settle it:
 per-seat name error against the hero's known name, split by capture scale.
 
+### Measured on footage, and the geometric fix is REFUTED
+
+`scripts/eval_name_chrome.py`, 120 frames each at 1 fps, 45 seats per
+recording. A is 1436x1052 (1x), B is 2346x1736 (2x):
+
+                              A (1x)        B (2x)
+        reads                   2705          3931
+          agrees          2114 78.2%   3616 92.0%
+          char damage      553 20.4%    301  7.7%
+          truncated         29  1.1%      4  0.1%
+        affix in modal      3 of 45       5 of 45
+
+**Do not build the split rule lead 3 points at.** The idea was that chrome sits
+past a wider gap than the letters of a name, so the dilated column run in
+`seats._name_ink` could cut it off. The gap distributions say otherwise, and
+they nest the wrong way round: on clean modal names p99 is 29 px at 1x and
+41 px at 2x, while on affix seats it is 24 px and **9 px**. Affix seats have
+TIGHTER inter-glyph gaps than clean ones at both scales, so any threshold that
+cuts chrome off an affix seat cuts real names apart first. `_name_ink` dilation
+is not the lever.
+
+The affix count is also smaller than it looks, and the flag is wrong rather
+than the names: "any one-character token" catches `G Stepanyan`, which reads at
+100% agreement over 342 reads across three tables and is a real initial. The
+honest count is 1-2 of 45, and the test has to be something other than token
+length.
+
+What the numbers do say is **78.2% against 92.0%**, which is window scale and
+is the third independent measurement pointing there. That is a capture-side
+fix — record fewer tables, or at 2x — not a thresholding problem.
+
 ### How to measure any of this
 
-`scripts/flag_census.py` re-runs the tracker over a `dump_frames.py` cache and
-prints the census per hand — validity, the faults by what they break, records
-that witnessed no action, and how many hands get positioned. Boundaries and the
-name vote are both tracker-side, so two revisions compare in seconds on the
-same frames. `scripts/eval_seats.py` is the per-seat read evaluation.
+`scripts/flag_census.py` prints the census per hand — validity, the faults by
+what they break, records that witnessed no action, and how many hands get
+positioned — and takes EITHER a `dump_frames.py` cache or a parse's own
+`out/<video>.notes.jsonl.gz`. The notes hold one `FrameState` per frame, so
+every recording in `out/` is re-measurable without going near 60 GB of video;
+`railbird/replay.py` is the reader, and it reports the fields it dropped
+rather than defaulting them, because a notes file was written by whatever the
+dataclasses looked like that day. `scripts/eval_seats.py` is the per-seat read
+evaluation and `scripts/eval_name_chrome.py` the chrome one.
 
 
 ## 13. Three flags that were asking the wrong question (2026-12-10)
@@ -1136,6 +1171,62 @@ while a gap of fifty is a player cashing out -- and cross-tabs attribution
 against `commitments.trusted`. That last cell is the question to settle
 first: if both gates are the same unreadable chip label, then section 11.3's
 accounting leads lift this family too and it is not separate work.
+
+### 15.4 The refusals, broken down (2026-12-10)
+
+The second census run split both piles, and they are two different problems
+rather than one:
+
+    seats that did not pair, by cause (seat-hands):
+       113  56%  a different player in the chair
+        54  27%  seat absent from the next hand
+        18   9%  stack unread in the next hand
+         9   4%  stack unread in both hands
+         6   3%  stack unread in this hand
+
+    nets that did not sum: 172 hands
+      gap median +4.05 BB, quartiles +1.50 / +11.90, range -2496.50..+323.00
+      19 inside 2 BB (a read), 56 beyond 20 BB
+
+    against the commitment channel's own gate:
+      commitments reconciled     96 of 287 attributed (33%)
+      they did not               85 of 369 attributed (23%)
+
+**This family does not wait on the money gate.** 33% against 23% is a dip,
+not a collapse; if attribution and the commitment reconciliation were the
+same unreadable chip label, the failed hands would attribute at near zero.
+Section 11.3's accounting leads lift the preflop battery, not this.
+
+**Only a sixth of the pairing loss is CV.** 33 of 200 seat-hands are a stack
+that never read; the rest is the chair changing hands or emptying between
+hands, which moves with longer continuous observation of one table and not
+with a better detector. That has to be said wherever 28% is quoted, because
+a coverage number reads as a parser limitation and mostly is not one here.
+
+Two things that follow, and the census now measures both rather than
+arguing them:
+
+- **The identity veto may be costing coverage for nothing.** 56% of the
+  pairing pile is both hands resolving a `player_id` for one chair and
+  disagreeing, between two hands a minute apart. That is either the table
+  churning or the registry wobbling on an OCR'd name, and the conservation
+  check already catches the first: a genuinely new occupant brings a stack
+  unrelated to this pot, so the nets blow out and removing the veto gains
+  nothing. The census now re-runs the hands the veto refused ALONE with the
+  ids blanked and reports how many then attribute, plus the edit distance
+  between the two name reads. A high share attributing means the veto is
+  redundant and should go.
+- **The +4.05 BB median gap is close to a hand's dead money** -- 3.3 BB at a
+  nine-handed 0.25/0.50 with a 0.10 ante. If the gap IS the dead money then
+  the stack reads sit on a knowable side of the posts and the offset can be
+  taken out of the whole family, which would be a large recovery; if it is
+  not, it is read noise and nothing can be done. One ratio settles it and the
+  census prints it.
+
+Worth stating plainly about the 181 hands that did attribute: the sum check
+is what keeps them honest. A systematic offset of several big blinds would
+wreck bb/100, and the hands carrying one are exactly the hands the gate
+refused.
 
 Still unmeasured:
 

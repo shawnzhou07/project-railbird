@@ -5,7 +5,13 @@ cache rather than the video: a change to hand_boundaries can be measured in
 seconds instead of a full parse, and two revisions can be compared on the same
 frames.
 
-    python scripts/dump_frames.py              # build the cache first
+    python scripts/flag_census.py out/<video>.notes.jsonl.gz --fps 8
+
+Takes either a parse's per-frame notes -- which every artifact in `out/` has
+beside it, so every recording is measurable without going near the video --
+or a `dump_frames.py` cache:
+
+    python scripts/dump_frames.py              # only needed for a new video
     python scripts/flag_census.py [cache.json] [--fps 8]
 
 Counted per HAND, so one fault reporting itself on four hundred frames counts
@@ -15,6 +21,7 @@ import sys, os, json, statistics
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from railbird.frame import FrameState
+from railbird.replay import load as load_notes
 from railbird.tracker import BREAKS, table_sessions, build_hands
 from railbird.db.stats import positions
 
@@ -24,7 +31,13 @@ if "--fps" in sys.argv:
     fps = float(sys.argv[sys.argv.index("--fps") + 1])
 cache = args[0] if args else "out/frame_states.json"
 
-states = [FrameState.from_dict(d) for d in json.load(open(cache))]
+if ".notes.jsonl" in cache:
+    states, report = load_notes(cache)
+    # What the file turned out to hold, before any number off it is read: a
+    # notes file was written by whatever the dataclasses looked like that day.
+    print(report.summary())
+else:
+    states = [FrameState.from_dict(d) for d in json.load(open(cache))]
 sessions = table_sessions(states, video_id="census", fps=fps)
 hands = []
 for s in sessions:
