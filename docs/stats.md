@@ -769,6 +769,7 @@ steal family, all from footage already parsed.
    ladder stat is running on roughly two thirds of the sample it should have.
    Already diagnosed down to the signature to hunt.
 4. **Pot attribution from stack deltas across the hand boundary** (Gate C).
+   SHIPPED 2026-12-10 -- see section 15.
    Stacks are read per seat per frame and consecutive hands at a table are
    already paired, so the seat whose stack rises at the boundary is the
    winner. This is the whole money family — Win %, W$SD, W$WSF, bb/100 —
@@ -854,9 +855,168 @@ that witnessed no action, and how many hands get positioned. Boundaries and the
 name vote are both tracker-side, so two revisions compare in seconds on the
 same frames. `scripts/eval_seats.py` is the per-seat read evaluation.
 
+
+## 13. Three flags that were asking the wrong question (2026-12-10)
+
+None of these is a threshold. Each is a rule that did not say what its own
+comment said it said, found by reading `_validity` and `_hand` against the
+record they produce rather than by measuring a rate. None is measured on the
+corpus — there is no footage in the container — so what follows is the
+mechanism and the argument, and the numbers to put beside them come from
+`flag_census.py` and a before-and-after parse.
+
+**The opening stack was decided by read one.** `_opening_stack` exists because
+taking the first readable stack is wrong, and it still took its base from
+`vals[0]`. Given `[91, 100, 100, 100]` the opening run ends at the second read
+— 100 differs from the base and the next read confirms it — so the run is the
+glitch by itself and the seat opens the hand on 91 BB at confidence 1.0. That
+number is the ceiling on what the seat can commit (`stacks` into
+`actions.reconstruct`) and the baseline behind `committed_pf`, so a wrong one
+is not cosmetic.
+
+Direction decides it, and it is a rule of the game. Chips leave a stack during
+a hand and nothing puts them back until it is over, so a settled value ABOVE
+the first read cannot be a real change and the first read is the misread. A
+settled value BELOW it can be, and usually is — it is the blind leaving the
+stack — so there the first read stands. That limit was already pinned by a
+test (`[23.2, 21.7, 21.7, 21.7]` keeps 23.2) and still is; the first attempt
+at this fix broke it, which is how the asymmetry surfaced.
+
+**The fragment detector was unreachable.** The "plate never read" fault asked
+for `dealt_in is True and has_cards is None`. `_hand` cannot produce that pair:
+`dealt_in` is True only where `any(lit)`, and a non-empty `lit` is exactly what
+makes `_still_in` return a bool rather than None. Verified by driving a session
+whose seat 4 is never judged through `build_hands` — the seat comes back
+`dealt_in=None, has_cards=None` and no fault mentions it. It now asks what the
+prose says: a plate nothing ever judged, in a hand that did not watch the
+player decline the deal.
+
+It is tagged OUTCOME, not ACTIONS, so it records without demoting. The claim is
+about what became of a player, which is what OUTCOME names; the fragments it
+was reaching for are demoted by the no-action rule below; and demoting here
+again would mostly hit long, well-read hands with one dark plate. Decided by
+the user, 2026-12-10: note the hand, do not demote it.
+
+**Only the badge channel got asked whether anything happened.** "No action of
+any kind was observed" read `hand.actions` alone — the badge channel, whose
+label is unreadable on roughly 60% of lit seat-frames, which is why
+`commitments.py` exists. A record whose badges all fell between samples but
+whose money reconciles against a separately-read pot caption has witnessed the
+hand, and `db/stats.py` already gates `_pfr` and `committed_pf` on exactly that
+`trusted` flag. Demoting those hands put them behind `validity = 'ok'` and
+discarded the stats the stack channel was built to supply.
+
+`trusted` alone is NOT the gate, and this is the part worth keeping: a record
+that opens on a fresh pot reconciles TRIVIALLY — every commitment is zero and
+the caption shows the dead money — which is precisely the sliver this fault is
+the detector for (section 10). Gating on `trusted` by itself would have hidden
+the records it must keep visible. So the money channel must have seen money
+MOVE: `raises > 0`, some seat above one big blind. Below that the channel
+cannot tell a blind from a limp, so it witnesses nothing there and the record
+stays demoted.
+
+---
 ---
 
-## 13. The bet-amount check: the span was the bug, and the caption is the noise (2026-12-10)
+## 14. Pot shape is shipped, and it needs a button after all (2026-12-10)
+
+`railbird/db/potshape.py` writes one row per HAND to `hand_shape`, and
+`battery.shape_report` aggregates it. It is section 11.2's item 1, which was
+ranked first on stats-per-unit-work, and the ranking held: no new CV, no
+detector, no attribution, and it is the only part of the battery that is not
+behind the registry seam — nothing in it is keyed on a `player_id`, so it is
+the one statistics page that still answers with `--no-link`. It is served at
+`/api/shape` (optionally per recording) and shown at `/shape`.
+
+What is computed:
+
+- **Shape shares** — walk / limped / single-raised / 3bet / 4bet+, as a share
+  of the hands whose shape is readable, plus the number of limpers.
+- **Streets reached** — flop, turn, river, showdown; and the showdown rate
+  again over the hands that saw a flop, which is the pool number WTSD is a
+  per-player version of.
+- **Pot size** in big blinds: median, quartiles and mean, overall and PER
+  SHAPE. Per shape is the half worth having — an overall median mixes a walk
+  with a 4bet pot and describes neither.
+- **Players dealt and players on the flop**, and hands per TABLE-hour.
+
+### The correction to 11.2
+
+Item 1 said pot shape needs "no named raiser or even a button", and the
+second half of that is wrong. It was written against `commitments.raises`,
+which counts rungs in stack FALLS, and the blind offset found the same day
+(section 11, `db/stats._ladder`) says a fall is one blind short of a total for
+the two blinds. A big blind that called an open to 3 falls 2, lands on a rung
+of its own, and the hand reads as a 3bet pot — in the commonest preflop spot
+there is. Rungs are therefore counted off TOTAL commitments, totals need the
+blinds located, and that needs the position. So the shape tier inherits both
+money-channel gates: the stacks must reconcile with the pot caption AND the
+button must have been corroborated.
+
+The board tier does not. `reached_flop/turn/river`, `n_flop` and `n_showdown`
+come off the board and the same presence `saw_flop` already uses, so they are
+gated on nothing and are filled for every clean hand — the widest-coverage
+numbers in the project, and the first ones here that do not shrink when the
+money channel has a bad day.
+
+A hand with no shape carries `unshaped_reason` naming the gate that refused
+it, and the report lists them by count. That is the same rule as the `None`
+third value in `db/stats.py`: the share of hands each gate costs is a number
+on the page rather than a silence, so nobody has to guess whether the shares
+describe the session or describe the hands that happened to reconcile.
+
+### Not computed, and why
+
+- **Hands per orbit.** It needs the hands at one table to be consecutive, and
+  a table drops out of the window whenever it is covered or retiled. The gaps
+  are not measured, so hands per table-hour is the honest version — and it is
+  a lower bound, since an unmeasured gap sits inside the span.
+- **Pot won, bb/100.** Gate C, unchanged: the pot size is read off the felt,
+  not attributed to anybody. Section 11.2 item 4 is the way in.
+
+### Measured, 2026-12-10, ten recordings / 1507 hands
+
+656 clean hands. **164 of them (25%) get a readable shape**, and the gates
+cost the rest in the proportion section 11.3 predicted: **369 hands failed
+the pot reconciliation** and **123 had no corroborated button**. So the shape
+tier is running on a quarter of the clean corpus, and the single reconcile
+fix in 11.3 would take it past 500.
+
+    shape           k/164     pot median (BB)
+    walk              13  7.9%       3.1
+    limped            12  7.3%       8.1
+    single-raised    128 78.0%      16.6
+    3bet               9  5.5%      22.3   under min_n
+    4bet+              2  1.2%      34.2   under min_n
+
+    streets (of 656 clean)        pot, all clean hands
+    flop      384  58.5%          median 15.6  p25 6.3  p75 39.6
+    turn      277  42.2%          mean   140.56  (n=650, 6 captions unread)
+    river     200  30.5%
+    showdown  110/609  18.1%      players dealt 8.03, on the flop 2.86
+    ...of flops seen 110/337 32.6%   pace 56.6 hands per table-hour
+
+78% single-raised against 5.5% 3bet is roughly what 25NL 9-max looks like, so
+the shape rule is not obviously wrong on real hands. **The pot captions are.**
+Single-raised pots have a median of 16.6 BB and a MEAN of 277.91, which is not
+a skewed distribution, it is a handful of misread "Total Pot" captions reading
+an order of magnitude high. That is the same caption the commitments are
+reconciled against, so it is a live suspect for a share of the 369 reconcile
+failures as well -- which makes caption sanity the cheapest accuracy work
+pointing at the most stats, ahead of the two leads in 11.3. 3bet and 4bet+ are
+too thin to quote at all until the gate is widened.
+
+Caveat on the measurement itself: the artifacts in `out/` were written by a
+parser that records four fields this build does not (`SeatCommitment.basis`,
+`Commitments.basis`, `Hand.ingest_version`, `Hand.build_version`), and
+`Hand.from_dict` raised TypeError on the first line of the first file.
+`model._fit` now drops a field this build has no home for, so an artifact
+outlives the parser that wrote it; a REQUIRED field the artifact lacks still
+raises. Without that, this build could not read its own corpus and nothing
+above could be measured.
+---
+
+## 15. The bet-amount check: the span was the bug, and the caption is the noise (2026-12-10)
 
 Section 11.3 named `commitments.trusted` as the accuracy work with the best
 statistics return, because every money-derived stat is gated on it and section
@@ -865,7 +1025,7 @@ corpus at **369 of 656**. Section 9 concluded the amounts were genuinely wrong
 and the veto was working. That was half right. Two of the three causes are not
 in the pixels at all.
 
-### 13.1 A record does not begin at the deal
+### 15.1 A record does not begin at the deal
 
 `tracker.hand_boundaries` opens a record at the **sweep that ended the hand
 before**, which is the only event on the felt that separates two hands. So the
@@ -899,7 +1059,7 @@ and the ladder is still right to add each seat's blind back. Where no caption
 lands there, the whole span is kept and the dead money is assumed, exactly as
 before, and the note says which it was.
 
-### 13.2 The caption loses its decimal point, it does not drift
+### 15.2 The caption loses its decimal point, it does not drift
 
 Measured on the real corpus by the pot-shape work: single-raised pots have a
 **median of 16.6 BB and a mean of 277.91**. That is not noise on every read;
@@ -925,7 +1085,7 @@ changes, each resting on corroboration rather than on a looser tolerance:
 `_eliminate_calls` through at low confidence. It wants the same corroboration,
 and it is not fixed here because no threshold for it has been measured.
 
-### 13.3 The final close asks a caption that cannot answer
+### 15.3 The final close asks a caption that cannot answer
 
 `room` subtracts this street's live bets from a caption that does not contain
 them. At a street transition that is fine — the frame the next street's cards
@@ -936,7 +1096,7 @@ wrong. The refusal it then prints is section 9's third row, **"calls refused:
 pot cannot cover them", 30 of 68**. A negative room at an unswept close is now
 no witness instead of a refutation, which is what it always was.
 
-### 13.4 What is NOT changed, deliberately
+### 15.4 What is NOT changed, deliberately
 
 `POT_SLACK` stays at 0.6 BB. Section 9's conclusion stands for the remainder —
 19 of the 51 overshoot by more than 4 BB and those are real misreads, which no
@@ -945,7 +1105,7 @@ the check: the only addition is that the note now names the seat when exactly
 one seat's series needed repairing, which is a lead for a reader and not
 grounds to trust the rest.
 
-### 13.5 How to measure it
+### 15.5 How to measure it
 
 `scripts/eval_commitments.py` runs the channel over a `dump_frames.py` cache
 twice — as it stands, and with `deal_index` disabled, which is the accounting
@@ -956,7 +1116,7 @@ of ladder rows that carry a flag either way.
     python scripts/dump_frames.py frames out/frame_states.json
     python scripts/eval_commitments.py out/frame_states.json --fps 8
 
-**Every number in 13.1 to 13.3 above is a count from the earlier sections or
+**Every number in 15.1 to 15.3 above is a count from the earlier sections or
 from the pot-shape measurement. Nothing in this section has been scored on
 footage yet** — the container has no frames, and the three changes are each
 capable of moving the rate on their own.

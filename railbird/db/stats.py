@@ -46,9 +46,17 @@ transcript -- can support them:
                        need who acted in WHAT ORDER, or who was the previous
                        street's aggressor. A column of zeros would read as
                        "never did it" rather than "never watched".
-    amount_won/blind/rake
-                       columns exist, always None: there is no pot
-                       attribution anywhere in this system (Gate C).
+    won_hand, won_sd, won_wsf, amount_won
+                       filled where the hand's stacks conserve across the
+                       boundary into the next hand: Gate C, from the money
+                       rather than from a showdown detector. See
+                       railbird/pots.py for what the attribution rests on and
+                       the blind-phase margin it cannot see past.
+    amount_blind, rake
+                       columns exist, always None. The blind each seat posted
+                       needs its position, so it is available on strictly
+                       fewer hands than amount_won is and nothing asks for it
+                       yet; the rake is not rendered anywhere on the felt.
 """
 
 from __future__ import annotations
@@ -86,6 +94,9 @@ COLUMNS = (
     "fold_river", "fold_river_opp",
     "wtsd", "wtsd_opp",
     *[f"cnt_{s}_{k}" for s in STREETS.values() for k in KINDS],
+    "won_hand", "won_hand_opp",
+    "won_sd", "won_sd_opp",
+    "won_wsf", "won_wsf_opp",
     "amount_won", "amount_blind", "rake",
 )
 
@@ -450,6 +461,50 @@ def _committed(hand: m.Hand, seat: int) -> float | None:
     return c.amount(seat) or 0.0
 
 
+def _won(hand: m.Hand, s: m.Seat) -> dict[str, int | float | None]:
+    """Did this seat win the pot, and what did the hand pay it.
+
+    All four numbers come off one quantity -- the change in this seat's
+    opening stack between this hand and the next one at the table -- and all
+    four are None unless the whole hand's nets conserved against the pot
+    caption (railbird/pots.py). A hand that failed that check has one wrong
+    stack read and no way to say which seat it belongs to, so nobody in it is
+    scored, exactly as `_committed` declines an unreconciled commitment.
+
+    `won_hand` is the sign of the net rather than a detected showdown, and
+    the margin it must clear is a whole big blind (see pots.margin), so a
+    walked blind or a pot smaller than the blind-phase ambiguity is refused
+    for the whole hand rather than counted as a loss here.
+
+    W$SD and W$WSF are the same flag against narrower denominators -- PT3's
+    are "of the showdowns seen" and "of the flops seen" -- so they are None
+    where the presence they condition on was not observed, never 0. A seat
+    that reached neither has no opportunity for either, which is not the same
+    as having lost one.
+    """
+    blank: dict[str, int | float | None] = {
+        "won_hand": None, "won_hand_opp": None,
+        "won_sd": None, "won_sd_opp": None,
+        "won_wsf": None, "won_wsf_opp": None,
+        "amount_won": None,
+    }
+    pr = hand.pot_result
+    if pr is None or not pr.trusted:
+        return blank
+    net = pr.net(s.seat)
+    if net is None:
+        return blank
+    won = int(s.seat in pr.winner_seats)
+    return {
+        "won_hand": won, "won_hand_opp": 1,
+        "won_sd": won if s.saw_showdown else None,
+        "won_sd_opp": 1 if s.saw_showdown else None,
+        "won_wsf": won if s.saw_flop else None,
+        "won_wsf_opp": 1 if s.saw_flop else None,
+        "amount_won": net,
+    }
+
+
 def _folds(s: m.Seat, n_board: int) -> dict[str, int | None]:
     """Fold [F/T/R] from PRESENCE, which is not quite the same stat.
 
@@ -542,12 +597,16 @@ def rows(hand: m.Hand) -> list[dict]:
             # WTSD is showdowns over FLOPS SEEN, not over hands dealt.
             "wtsd": _b(s.saw_showdown),
             "wtsd_opp": _b(s.saw_flop),
-            # Gate C does not exist: there is no per-player amount won
-            # anywhere in this system, and no detector for one. The columns
-            # are here so the absence is visible in the schema rather than
-            # being a thing nobody wrote down.
-            "amount_won": None, "amount_blind": None, "rake": None,
+            # Gate C, from the stacks at the next hand's deal rather than
+            # from a showdown detector: see _won and railbird/pots.py. The
+            # blind each seat posted needs its position and nothing asks for
+            # it yet; the rake is nowhere on the felt.
+            "amount_blind": None, "rake": None,
         }
+        r.update(_won(hand, s) if dealt
+                 else {k: None for k in ("won_hand", "won_hand_opp", "won_sd",
+                                         "won_sd_opp", "won_wsf", "won_wsf_opp",
+                                         "amount_won")})
         r.update(_fold_pf(s, n_board))
         r.update(_counts(hand, s.seat))
         # Preflop ladder flags: RFI, 3bet and fold to 3bet, read off the money

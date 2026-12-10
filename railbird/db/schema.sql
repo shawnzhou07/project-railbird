@@ -288,6 +288,28 @@ CREATE TABLE IF NOT EXISTS hand_player_stats (
     -- of a knowable size instead of an unqualified number.
     p_3bet_void     INTEGER,
 
+    -- The rest of the preflop battery, from the REPLAY (railbird/db/paths.py):
+    -- the commitment channel keeps each seat's trajectory, so the betting
+    -- round is walked turn by turn and every rung's raiser is named by the
+    -- order rather than by which stack moved first. NULL on an artifact
+    -- parsed before the trajectory was kept, and on a hand whose replay would
+    -- not close -- path_read says which of the two readings a row rests on,
+    -- path_void counts the hands the replay refused.
+    --
+    -- raises_standing at the moment a seat was ASKED is what makes these
+    -- computable: facing one raise is a 3bet spot, facing two is a 4bet spot,
+    -- and a seat that folded to the open is in the 3bet denominator. No
+    -- witnessed action can supply that; the betting order can.
+    p_4bet          INTEGER,  p_4bet_opp      INTEGER,
+    fold_3bet       INTEGER,  fold_3bet_opp   INTEGER,
+    cold_call       INTEGER,  cold_call_opp   INTEGER,
+    steal_att       INTEGER,  steal_att_opp   INTEGER,
+    fold_bb_steal   INTEGER,  fold_bb_steal_opp INTEGER,
+    fold_sb_steal   INTEGER,  fold_sb_steal_opp INTEGER,
+    steal_success   INTEGER,  steal_success_opp INTEGER,
+    path_read       INTEGER,
+    path_void       INTEGER,
+
     -- Gate B derived: "in on this street, gone by the next". Labelled as
     -- presence-derived wherever shown -- it cannot tell a fold from a
     -- disconnect or a sit-out.
@@ -307,12 +329,67 @@ CREATE TABLE IF NOT EXISTS hand_player_stats (
     cnt_t_bet INTEGER, cnt_t_raise INTEGER, cnt_t_call INTEGER, cnt_t_fold INTEGER, cnt_t_check INTEGER,
     cnt_r_bet INTEGER, cnt_r_raise INTEGER, cnt_r_call INTEGER, cnt_r_fold INTEGER, cnt_r_check INTEGER,
 
-    -- Gate C. Always NULL: there is no pot attribution anywhere in this
-    -- system and no detector for one. Here so the absence is visible.
+    -- Gate C, from the stacks at the next hand's deal: the change in this
+    -- seat's opening stack between this hand and the next one at the table
+    -- IS the amount won, net and blinds included (railbird/pots.py). NULL
+    -- unless every dealt seat's net paired across the boundary and the nets
+    -- conserved against the pot caption, since a summed check cannot say
+    -- which read is wrong. won_hand is the SIGN of that net, and a rise must
+    -- clear a one-big-blind blind-phase margin, so a pot smaller than the
+    -- margin is refused for the whole hand rather than scored as a loss.
+    won_hand        INTEGER,  won_hand_opp    INTEGER,
+    -- The same flag against PT3's narrower denominators: of the showdowns
+    -- seen, and of the flops seen. NULL where that presence was not
+    -- observed, never 0.
+    won_sd          INTEGER,  won_sd_opp      INTEGER,
+    won_wsf         INTEGER,  won_wsf_opp     INTEGER,
     amount_won      REAL,
+    -- Still NULL. The blind this seat posted needs its position, so it is
+    -- available on strictly fewer hands than amount_won; the rake is not
+    -- rendered anywhere on the felt.
     amount_blind    REAL,
     rake            REAL,
 
     PRIMARY KEY (hand_id, seat)
 );
 CREATE INDEX IF NOT EXISTS ix_hps_player ON hand_player_stats(player_id);
+
+-- One row per HAND: pot shape. The only statistics in this system that need
+-- no player named, so they are the only ones available with the registry
+-- seam switched off (CLAUDE.md scope note) and the widest-coverage numbers
+-- the parser produces. See railbird/db/potshape.py.
+--
+-- Two tiers, and the difference is coverage rather than quality:
+--   * the board/presence columns are gated on nothing and are filled for
+--     every hand;
+--   * `shape`, `raises` and `n_limpers` come off the preflop commitment
+--     ladder and so need the stacks to have reconciled with the pot caption
+--     AND the button to have been corroborated -- the ladder is counted in
+--     TOTAL commitments, and a total needs the blinds located. A hand that
+--     fails either gate carries `unshaped_reason` instead of a shape, so the
+--     share each gate costs is reportable rather than silent.
+CREATE TABLE IF NOT EXISTS hand_shape (
+    hand_id         TEXT PRIMARY KEY REFERENCES hands(hand_id) ON DELETE CASCADE,
+    n_dealt         INTEGER,
+    n_board         INTEGER,
+    -- From the board alone, so certain: 0 means the street never came down.
+    reached_flop    INTEGER,
+    reached_turn    INTEGER,
+    reached_river   INTEGER,
+    -- River out AND two seats still holding cards. NULL once the river is out
+    -- and a dealt seat's plate was never judged.
+    reached_showdown INTEGER,
+    -- Seats still in when the street came down. NULL if any dealt seat's
+    -- plate was unjudged: a count missing a seat is wrong, not smaller.
+    n_flop          INTEGER,
+    n_showdown      INTEGER,
+    -- walk|limped|single_raised|three_bet|four_bet_plus, or NULL with a reason.
+    shape           TEXT,
+    raises          INTEGER,   -- voluntary rungs above one big blind
+    n_limpers       INTEGER,   -- non-blind seats in for exactly one big blind
+    unshaped_reason TEXT,      -- NULL when shape is filled; see potshape.py
+    -- The largest "Total Pot" caption read in the hand, in big blinds. One
+    -- OCR read of one pill, not a reconciled figure.
+    pot_bb          REAL
+);
+CREATE INDEX IF NOT EXISTS ix_shape_shape ON hand_shape(shape);

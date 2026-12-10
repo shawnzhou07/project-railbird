@@ -35,6 +35,7 @@ from dataclasses import dataclass, field
 from .frame import FrameState, TableState
 from . import actions as actions_mod
 from . import commitments as commitments_mod
+from . import pots as pots_mod
 from .frame import MAX_HOLE_CARDS
 from .model import Hand, Occlusion, Seat, TableId, hand_id, table_session_id
 
@@ -646,7 +647,8 @@ def hand_boundaries(obs: list[Observation], *,
             at = back[-1]
             while at - 1 > floor and board[at - 1] == 0:
                 at -= 1
-            note = f" (seen at frame {f}, placed on the last empty felt)"
+            note = (f" (seen at frame {f}, placed on the sweep -- the first"
+                    f" frame of the empty felt before it)")
         last_i = max((frame_at[g] for g in placed), default=None)
         if collapses_into(last_i, at):
             placed[obs[last_i].frame].extend(
@@ -690,6 +692,28 @@ def _opening_stack(values):
     number returns. Taking the first readable value instead, as before, handed
     the whole hand's starting stack to whichever frame happened to come first.
 
+    A GLITCH ON THE FIRST FRAME THAT READS LOW is recovered; one that reads
+    high is not, and the asymmetry is a rule of the game rather than a
+    preference. The base used to be `vals[0]` outright, which left the whole
+    rule standing on the single read it was written to stop trusting: given
+    `[91, 100, 100, 100]` the run ended at the second read -- 100 differs from
+    the base and the next read confirms it -- so the run was the glitch alone
+    and the seat opened the hand on 91 BB at confidence 1.0. A wrong number
+    reported as certain, and it is the ceiling on what that seat can commit
+    (the `stacks` argument to actions.reconstruct) and the baseline behind
+    `committed_pf`.
+
+    What makes that recoverable is the DIRECTION. Chips leave a stack during a
+    hand and nothing puts them back until it is over, so a confirmed value
+    ABOVE the first read cannot be a real change and the first read is the
+    misread. A confirmed value BELOW it can be, and routinely is -- it is the
+    blind leaving the stack -- so there the first read stands, which is the
+    honest limit the test below pins: a high glitch and a posted blind are the
+    same shape and this rule keeps the earlier value.
+
+    Leading reads that lose this way still count in the denominator. They are
+    disagreement inside the opening run, which is what the confidence is for.
+
     Returns (stack, confidence) where confidence is the share of the opening
     run that agreed, or (None, None) when the seat's stack never read.
     """
@@ -697,6 +721,9 @@ def _opening_stack(values):
     if not vals:
         return None, None
     base = vals[0]
+    settled = next((v for v, nxt in zip(vals, vals[1:]) if v == nxt), None)
+    if settled is not None and settled > base:
+        base = settled
     run = []
     for i, v in enumerate(vals):
         # The run ends where the stack leaves its OPENING value and stays
@@ -743,6 +770,11 @@ def build_hands(session: TableSession, *,
         for i, g in enumerate(groups)
     ]
     _audit_buttons(hands)
+    # Who won each hand, from the stack every seat shows at the NEXT hand's
+    # deal. It has to happen here rather than in `_hand`, because a hand's
+    # own frames cannot show the pot being paid out -- the chips arrive after
+    # the sweep, in the record that follows. See railbird/pots.py.
+    pots_mod.attribute(hands)
     return hands
 
 
@@ -1331,13 +1363,37 @@ def _validity(hand: Hand, truncated_start: bool, truncated_end: bool,
     # It could not be written until Seat.has_cards became three-state: it
     # defaulted to True, so every unjudged plate arrived as a survivor and
     # this test caught nothing at all.
+    #
+    # AND IN THE FORM IT WAS FIRST WRITTEN IT STILL CAUGHT NOTHING. The
+    # condition was `dealt_in is True and has_cards is None`, and `_hand`
+    # cannot produce that pair: `dealt_in` is True only where `any(lit)`, and
+    # a non-empty `lit` is exactly what makes `_still_in` return a bool rather
+    # than None. So the two halves excluded each other and the rule was
+    # unreachable for every hand this module builds -- verified by driving a
+    # session whose seat 4 is never judged through build_hands: the seat comes
+    # back dealt_in=None, has_cards=None, and no fault mentions it.
+    # tests/test_tracker.py pins that, so the dead form cannot come back.
+    #
+    # What the prose says is "plate never read", and that is the condition
+    # used now: a plate nothing ever judged, in a hand that did not watch the
+    # player decline the deal. `dealt_in is False` is a seat we WATCHED sit
+    # out, which is knowledge, not a gap.
+    #
+    # Tagged OUTCOME rather than ACTIONS, so it records without demoting. Two
+    # reasons, and neither is a preference about flag rates. The claim is
+    # about what became of a player, which is what OUTCOME names and what the
+    # showdown end of Gate B already gates on. And the fragments this was
+    # built to catch are caught by the live rule below -- a record with no
+    # action of any kind -- so demoting here a second time would mostly
+    # demote long, well-read hands with one dark plate in them, which is the
+    # trade the OUTCOME tag was introduced to stop making.
     unjudged = [s.seat for s in hand.seats
-                if s.dealt_in is True and s.has_cards is None]
+                if s.has_cards is None and s.dealt_in is not False]
     if unjudged:
         faults.append((INCOMPLETE,
                        "plate never read, so the hand's outcome is unknown "
                        "for seats: " + ", ".join(str(i) for i in unjudged),
-                       ACTIONS))
+                       OUTCOME))
     # A hand ends with one player holding cards, or with a showdown on a
     # five-card board. Anything else means this record stopped before the hand
     # resolved -- or that a plate never dimmed, or the river card was never
@@ -1366,8 +1422,36 @@ def _validity(hand: Hand, truncated_start: bool, truncated_end: bool,
     # three frames, every plate lit, nothing else -- and unlike the rule
     # above it DOES demote, because an empty betting record is exactly what a
     # stat denominator must not be counting.
-    if hand.seats and not [a for a in hand.actions
-                           if a.kind not in ("post", "ante")]:
+    #
+    # "Nobody was seen to do anything" has to mean BOTH channels, though, and
+    # it did not: it asked `actions` alone, which is the badge channel and the
+    # narrower of the two by a wide margin -- the bet label is unreadable on
+    # roughly 60% of lit seat-frames, which is why commitments.py exists. A
+    # record whose badges all fell between samples but whose money reconciles
+    # against an independently-read pot caption HAS witnessed the hand, and
+    # the battery can already use it: `_pfr` recovers raises from an unshared
+    # rung and `committed_pf` is read straight off this channel, both gated on
+    # the same `trusted`. Demoting it put those hands behind `validity = 'ok'`
+    # and threw away the stats the money channel was built to supply.
+    #
+    # `trusted` ALONE WOULD NOT DO, and it is worth saying why, because it
+    # reads like enough. It means the summed commitments agree with a pot
+    # caption read from different pixels -- but a record that opens on a fresh
+    # pot and witnesses nothing agrees TRIVIALLY: every commitment is zero,
+    # the caption shows the dead money, and the sum reconciles. That is
+    # precisely the sliver this rule is the detector for, so gating on
+    # `trusted` by itself would have hidden exactly the records it must keep
+    # visible, in the one fault in `_validity` that fires on a record having
+    # witnessed nothing at all.
+    #
+    # So the money channel has to have seen money MOVE, not merely add up:
+    # some seat above one big blind, which is `raises`. Below that the
+    # channel cannot tell a blind from a limp (see commitments._ladder), so
+    # it is not a witness to anything there and the record stays demoted.
+    witnessed = [a for a in hand.actions if a.kind not in ("post", "ante")]
+    c = hand.commitments
+    money = c is not None and c.trusted and c.raises > 0
+    if hand.seats and not witnessed and not money:
         faults.append((INCOMPLETE,
                        "no action of any kind was observed, so this record "
                        "did not witness the hand", ACTIONS))

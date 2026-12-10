@@ -114,4 +114,31 @@ def render(hand: Hand) -> str:
     lines.append("")
     lines.append(f"pot {_money(hand.pot)}"
                  + (f"   board {' '.join(hand.board)}" if hand.board else ""))
+    lines.extend(_result(hand, names))
     return "\n".join(lines)
+
+
+def _result(hand: Hand, names: dict[int, str]) -> list[str]:
+    """What the stacks at the next deal said, printed so it can be eyeballed.
+
+    This is the one part of the record that cannot be checked against the
+    hand's own frames -- the chips arrive after the sweep -- so the per-seat
+    nets are printed whether or not they were trusted, with the reason when
+    they were not. A refusal is as informative as an attribution here: it
+    says the stacks did not add up, which is a parse to look at.
+    """
+    pr = hand.pot_result
+    if pr is None:
+        return []
+    out = [""]
+    if pr.trusted:
+        won = ", ".join(names.get(s, f"s{s}") for s in pr.winner_seats)
+        out.append(f"WON BY {won}  ({pr.basis}, margin {pr.margin_bb:g} BB)")
+    else:
+        out.append(f"WINNER NOT ATTRIBUTED -- {pr.basis}")
+    for n in sorted(pr.nets, key=lambda x: x.seat):
+        conf = f"  conf~{n.confidence:.2f}" if n.confidence is not None else ""
+        out.append(f"  {names.get(n.seat, f's{n.seat}'):<20} {n.net:+.2f}{conf}")
+    for seat in pr.unreadable_seats:
+        out.append(f"  {names.get(seat, f's{seat}'):<20} ?  (stack did not pair)")
+    return out

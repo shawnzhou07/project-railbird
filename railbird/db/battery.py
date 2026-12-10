@@ -30,6 +30,8 @@ from __future__ import annotations
 import math
 import sqlite3
 
+from . import potshape
+
 # A stat's displayed value is suppressed below the sample a proportion needs
 # for a +/-HALF_WIDTH 95% interval at its typical rate:  n = 1.96^2 p(1-p)/w^2
 HALF_WIDTH = 0.10
@@ -85,6 +87,47 @@ class Count:
         return {"key": self.key, "label": self.label, "kind": "count",
                 "note": self.note, "k": row[f"{self.key}_k"] or 0,
                 "n": None, "value": None, "readable": True, "unobserved": 0}
+
+
+class Mean:
+    """The mean of a per-hand quantity, not a proportion.
+
+    bb/100 is the only stat in the battery that is not `did / could have`,
+    and it needs its own minimum sample for a reason worth stating on the
+    page rather than hiding in a constant: a win rate's spread is enormous
+    next to its size. At a per-hand standard deviation of `sd` big blinds,
+    a +/-`half_width` bb/100 interval needs n = (1.96 sd / (half_width/100))^2
+    hands, which for any realistic pair of numbers is tens of thousands --
+    far past anything this corpus will hold. The number is still worth
+    showing, because the SUM is exact arithmetic over what the stacks said;
+    what the sample does not support is reading it as a win rate.
+    """
+
+    kind = "mean"
+
+    def __init__(self, key, label, col, *, scale=1.0, sd=0.0, half_width=0.0,
+                 note=""):
+        self.key, self.label, self.col = key, label, col
+        self.scale, self.note = scale, note
+        self.sd, self.half_width = sd, half_width
+        self.min_n = (math.ceil((1.96 * sd / (half_width / scale)) ** 2)
+                      if sd and half_width and scale else 0)
+
+    def select(self) -> str:
+        return (f"SUM({self.col}) AS {self.key}_k,"
+                f"COUNT({self.col}) AS {self.key}_n")
+
+    def read(self, row) -> dict:
+        k, n = row[f"{self.key}_k"], row[f"{self.key}_n"] or 0
+        return {
+            "key": self.key, "label": self.label, "kind": "mean",
+            "note": self.note,
+            "k": None if k is None else round(k, 2), "n": n,
+            "value": None if not n else round(self.scale * k / n, 1),
+            "min_n": self.min_n,
+            "readable": n >= self.min_n,
+            "unobserved": 0,
+        }
 
 
 ORDER = ("needs the ORDER of actions within a street, which this parser does "
@@ -144,6 +187,49 @@ LADDER_NOTE = (
     "basis names the 3bettor right 2 times in 4. So these cover the hands "
     "that reconcile AND have a corroborated button AND no 4bet, which is a "
     "subset nobody has counted yet.")
+
+# Carried by every stat that comes off the stack deltas (railbird/pots.py).
+POT_NOTE = (
+    "From the stacks, not from a showdown: the change in this seat's opening "
+    "stack between this hand and the next one at the table is what the hand "
+    "paid it. Counted only on hands where EVERY dealt seat's stack paired "
+    "across the boundary and the nets conserved against the pot caption less "
+    "a rake bound -- a summed check cannot say which read is wrong, so a hand "
+    "that fails it scores nobody. A win must also clear a one-big-blind "
+    "margin, because a stack read can fall either side of the blinds going "
+    "up, so pots smaller than that margin -- a walked big blind -- are "
+    "refused rather than guessed.")
+
+BLIND_POSTED = (
+    "the net already includes the blinds, so adding them back needs the blind "
+    "each seat POSTED, which needs its position and so a corroborated button "
+    "-- strictly fewer hands than the amount won itself is available on")
+
+RAKE = ("the rake is not rendered anywhere on the felt. It is inside every "
+        "net here, as it is in a real win rate, but it cannot be separated "
+        "out or reported on its own")
+
+# Carried by every rate that comes off the REPLAY (railbird/db/paths.py). It
+# is a different and stronger basis than LADDER_NOTE describes, and the
+# difference is worth stating on the page rather than in a docstring: the
+# raiser of a rung is named by the TURN ORDER, which is the rules of poker,
+# and not by which stack moved first, which was measured at a coin flip for
+# the 3bettor.
+PATH_NOTE = (
+    "From a REPLAY of the betting round. The money channel keeps each seat's "
+    "commitment trajectory -- the levels it passed through and the frame it "
+    "reached each -- so the round is walked turn by turn: a seat raises when "
+    "its next level is above the standing bet, calls when it matches it, and "
+    "folds when it has no level left. Every rung's raiser is therefore named "
+    "by the betting ORDER rather than by whose stack moved first, because a "
+    "caller cannot reach a level before the raise that set it exists. The "
+    "replay has to CLOSE -- every level consumed, every chip landed, the "
+    "standing bet never going down -- and a hand whose story will not close "
+    "is refused rather than scored (counted as 'Hands the replay refused'). "
+    "It still needs the commitments to reconcile with the pot caption and "
+    "the button to be corroborated, like everything else here. NOT YET "
+    "MEASURED ON FOOTAGE: the replay is pinned by tests over hand shapes, "
+    "not by a corpus.")
 
 # Computable, and an artefact rather than a statistic -- which is a different
 # reason from everything else on the blocked list and worth stating as such.
@@ -322,6 +408,56 @@ def tabs() -> list[dict]:
                      "actions loses. A hand with one raise therefore scores a "
                      "zero for everyone behind the opener -- a fact about the "
                      "ladder, not a miss."),
+                Rate("p_4bet", "4Bet+ Preflop", "s.p_4bet", "s.p_4bet_opp",
+                     0.05, PATH_NOTE +
+                     " The opportunity is a turn taken with two or more "
+                     "raises standing, so a 5bet counts as the same decision "
+                     "one rung up -- PT4 lumps them and splitting them here "
+                     "would cost the sample without asking a new question."),
+                Rate("fold_3bet", "Fold to PF 3Bet", "s.fold_3bet",
+                     "s.fold_3bet_opp", 0.55, PATH_NOTE +
+                     " Asked only of the seat that OPENED: it raised, got "
+                     "raised back, and had to answer. A seat that cold-called "
+                     "the open and then faced the 3bet is answering a squeeze, "
+                     "which is a different stat and is not counted here. This "
+                     "was previously blocked as an artefact -- on the old "
+                     "final-totals reading a 3bet was only attributable when "
+                     "nobody had matched it, so the stat could only ever read "
+                     "100%. The replay attributes a 3bet that was CALLED just "
+                     "as readily, which is what removes the survivorship."),
+                Rate("cold_call", "Cold Call PF", "s.cold_call",
+                     "s.cold_call_opp", 0.06, PATH_NOTE +
+                     " Calling a raise with nothing in yet. A limper that "
+                     "calls the same raise for the same price is NOT a cold "
+                     "caller and is excluded, and so are the two blinds -- "
+                     "posting is not investing, and calling out of a blind is "
+                     "a different decision at a different price (see 'Fold "
+                     "blind to a PF raise')."),
+                Rate("steal_att", "Att To Steal", "s.steal_att",
+                     "s.steal_att_opp", 0.30, PATH_NOTE +
+                     " A raise first in from the cutoff, the button or the "
+                     "small blind. The denominator is those three seats' "
+                     "first-in opportunities, so it is RFI restricted by "
+                     "position rather than a different observation."),
+                Rate("steal_success", "Steal Success", "s.steal_success",
+                     "s.steal_success_opp", 0.45, PATH_NOTE +
+                     " Of the steals attempted, how many took the pot down "
+                     "there and then -- everybody else folding, which the "
+                     "replay knows exactly because it knows who was still in "
+                     "at the end."),
+                Rate("fold_bb_steal", "Fold BB to Steal", "s.fold_bb_steal",
+                     "s.fold_bb_steal_opp", 0.60, PATH_NOTE +
+                     " The big blind answering a steal with nobody else in. "
+                     "A cold caller between the raise and the blind withholds "
+                     "the opportunity rather than counting it: what the blind "
+                     "then faced was a multiway pot at the same price, which "
+                     "is a different decision from the one the stat is named "
+                     "after."),
+                Rate("fold_sb_steal", "Fold SB to Steal", "s.fold_sb_steal",
+                     "s.fold_sb_steal_opp", 0.70, PATH_NOTE +
+                     " The same, for the small blind, and only against a "
+                     "steal from the cutoff or the button -- the small blind "
+                     "cannot be stolen from by itself."),
                 Count("cnt_p_raise", "Raises seen", "s.cnt_p_raise"),
                 Count("cnt_p_call", "Calls seen", "s.cnt_p_call"),
                 Count("cnt_p_fold", "Folds seen", "s.cnt_p_fold"),
@@ -349,6 +485,24 @@ def tabs() -> list[dict]:
                       "stack moved first rather than to a seat that could "
                       "not have been calling. Measured at 11 right in 13 "
                       "against the badge channel."),
+                Count("path_read", "Seat-hands read from the replay",
+                      "s.path_read",
+                      "How many of the seat-hands above rest on a replayed "
+                      "betting round rather than on the older final-totals "
+                      "reading, which could only name the raiser of the top "
+                      "rung and so fills RFI and 3Bet alone. An artifact "
+                      "parsed before the commitment trajectory was kept falls "
+                      "back to that reading; re-parsing it moves these rows "
+                      "across."),
+                Count("path_void", "Hands the replay refused", "s.path_void",
+                      "Hands that had a trajectory and whose replay would not "
+                      "close -- a fall the betting order cannot explain, "
+                      "chips that do not land, or a raise another seat was "
+                      "seen making first. They are refused rather than "
+                      "scored, and counted here so the hole is visible: the "
+                      "commonest causes are two of one seat's falls merging "
+                      "between samples and an all-in for less than the "
+                      "standing bet."),
                 Count("vpip_inferred", "VPIP from the flop rule",
                       "s.vpip_inferred",
                       "Of the VPIP hands above, how many were counted because "
@@ -359,14 +513,21 @@ def tabs() -> list[dict]:
                       "shown separately."),
             ],
             "blocked": [
-                ("Fold to PF 3Bet", FOLD_TO_3BET),
-                ("4Bet+ Preflop", ATTRIBUTION),
-                ("Cold Call PF", ORDER),
-                ("Att To Steal", ORDER),
-                ("Fold SB to Steal", ORDER),
-                ("Fold BB to Steal", ORDER),
-                ("Fold BB to SB Steal", ORDER),
-                ("Steal Success", ORDER),
+                # Fold to PF 3Bet, 4Bet+, Cold Call and the steal family all
+                # moved out of this list and into the stats above when the
+                # replay landed. What they were blocked on was never the
+                # pixels: it was that the money channel kept each seat's
+                # final total and threw its trajectory away, so no rung but
+                # the top one could name a raiser (docs/stats.md 11.1).
+                ("Fold BB to SB Steal", "the steal family is not split by "
+                 "which seat attempted the steal. Readable from the same "
+                 "replay -- the stealing seat is named -- and left out only "
+                 "because splitting a rate that already needs ~60 "
+                 "opportunities three ways puts every cell under its minimum "
+                 "sample"),
+                ("Squeeze PF", "the replay names it (a raise facing one raise "
+                 "and at least one cold caller) and no column exists for it "
+                 "yet. Blocked on wiring, not on evidence"),
                 # VP$IP SB is not an order stat at all -- it is VPIP with the
                 # rows restricted to one position, and it was only blocked
                 # because nothing was split by position. It now appears in
@@ -402,24 +563,54 @@ def tabs() -> list[dict]:
                      "they are a judgement about, since a player who folds "
                      "most hands preflop and never folds after the flop has "
                      "a low number here and a high WTSD."),
+                Rate("won_hand", "Win %", "s.won_hand", "s.won_hand_opp",
+                     0.15, POT_NOTE +
+                     " Over every hand dealt, so it is the share of hands "
+                     "this player took the pot in and not a showdown "
+                     "statistic."),
+                Rate("won_sd", "W$SD", "s.won_sd", "s.won_sd_opp", 0.52,
+                     POT_NOTE +
+                     " Of the showdowns SEEN, which is PT3's denominator. "
+                     "The showdown half is presence, like WTSD above: held "
+                     "cards at the end of a hand that reached the river."),
+                Rate("won_wsf", "W$WSF", "s.won_wsf", "s.won_wsf_opp", 0.45,
+                     POT_NOTE +
+                     " Of the FLOPS seen -- won money having seen a flop, "
+                     "whether it got to a showdown or not."),
+                Mean("bb_100", "bb/100", "s.amount_won",
+                     scale=100, sd=12.0, half_width=10.0,
+                     note=POT_NOTE +
+                     " Big blinds won per 100 hands: the mean of the "
+                     "per-hand net, times 100. The net is chips in minus "
+                     "chips out INCLUDING the blinds posted, which is what "
+                     "PT3 calls amount won. The blind-phase uncertainty on "
+                     "each hand's net is one big blind in either direction, "
+                     "but it largely telescopes across consecutive hands -- "
+                     "the sum over a paired run is the first and last stack "
+                     "and nothing in between -- so it costs this mean about "
+                     "one big blind per unbroken run, not per hand. The "
+                     "sample is the real problem: a win rate needs tens of "
+                     "thousands of hands before its interval is narrower "
+                     "than the number itself."),
                 Count("cnt_showdown", "Showdowns seen", "s.saw_showdown",
                       "Held cards at the end of a hand that reached the "
                       "river."),
             ],
             "blocked": [
-                ("W$SD", MONEY),
-                ("W$WSF", MONEY),
-                ("Win %", MONEY),
-                ("Amount Won / $ per hand / bb per 100", MONEY),
-                ("Rake / MGR", MONEY),
+                ("Without Blind", BLIND_POSTED),
+                ("Rake / MGR", RAKE),
             ],
             "note": (
-                "Everything in the money family is blocked on the same "
-                "missing thing: the pot attributed to a player. "
-                "`hands.pot` is the pot SIZE read off the felt, not who won "
-                "it, and there is no showdown-winner detector and no "
-                "stack-delta-across-the-boundary read. Nothing here can be "
-                "approximated from what exists."),
+                "The money family is no longer blocked, and what unblocked "
+                "it was not a showdown detector. Stacks are read per seat "
+                "per frame and consecutive hands at a table are already "
+                "paired, so the change in a seat's opening stack from one "
+                "hand to the next IS the amount it won. What that costs is "
+                "in the note on each stat: a one-big-blind ambiguity about "
+                "whether a stack was read before or after the blinds went "
+                "up, which puts any pot smaller than a big blind out of "
+                "reach, and a conservation check that refuses the whole "
+                "hand when the nets do not add up to the pot less rake."),
         },
     ]
 
@@ -503,4 +694,243 @@ def _positions(conn: sqlite3.Connection, player_id: str, max_seats: int,
                      "stats": [it.read(by_pos[p]) for it in rates]}
                     for p in order],
         "unpositioned": (by_pos[None]["dealt"] if None in by_pos else 0),
+    }
+
+
+# ---------------------------------------------------------------------
+# Pot shape. One row per HAND (railbird/db/potshape.py), so none of this is
+# keyed on a player_id and none of it is behind the registry seam: it is the
+# only part of the battery that survives `--no-link`, and the widest-coverage
+# set of numbers in the project.
+# ---------------------------------------------------------------------
+
+SHAPE_LABELS = {
+    potshape.WALK: "Walk",
+    potshape.LIMPED: "Limped",
+    potshape.SINGLE_RAISED: "Single-raised",
+    potshape.THREE_BET: "3bet",
+    potshape.FOUR_BET_PLUS: "4bet+",
+}
+
+# Typical share, used only to set the sample below which a figure is greyed
+# out (see `min_n`). Rough live-9-max numbers; they move the suppression
+# threshold and nothing else.
+SHAPE_TYPICAL = {
+    potshape.WALK: 0.05,
+    potshape.LIMPED: 0.30,
+    potshape.SINGLE_RAISED: 0.50,
+    potshape.THREE_BET: 0.10,
+    potshape.FOUR_BET_PLUS: 0.03,
+}
+
+SHAPE_NOTE = (
+    "The shape of a pot needs no player named and no raise attributed to "
+    "anybody, which is why these cover far more hands than the rest of the "
+    "battery -- and why they are the only statistics that still work with "
+    "identity resolution switched off. The shape itself is counted in rungs "
+    "of TOTAL preflop commitment, so it needs the stacks to have reconciled "
+    "with the pot caption and the button to have been corroborated: a "
+    "commitment is read as a FALL in a stack and the blinds are already "
+    "posted, so without the blinds located a big blind that called an open "
+    "sits on a rung of its own and the hand reads as 3bet. The hands those "
+    "two gates cost are counted below by the gate that cost them, never "
+    "dropped quietly.")
+
+STREET_NOTE = (
+    "Off the BOARD, not off anybody's actions: a street that came down is a "
+    "card on the felt. Nothing gates these, so they are filled for every "
+    "clean hand -- the one exception is the showdown, which also asks whether "
+    "two seats still held cards at the end, and that is presence and can be "
+    "unknown.")
+
+POT_NOTE = (
+    "The largest 'Total Pot' caption read during the hand, in big blinds. One "
+    "OCR read of one pill rather than a reconciled figure, and it is the pot "
+    "the hand ENDED with including every player's own money. The median is "
+    "quoted ahead of the mean because one misread caption moves a mean and "
+    "the distribution is skewed anyway.")
+
+
+def _quantile(values: list[float], q: float) -> float | None:
+    """Nearest-rank quantile over an already-sorted list.
+
+    No interpolation on purpose: these are OCR'd pot captions, and a number
+    half way between two readings was never read off anything.
+    """
+    if not values:
+        return None
+    i = min(len(values) - 1, max(0, round(q * (len(values) - 1))))
+    return values[i]
+
+
+def _share(key: str, label: str, k: int, n: int, typical: float) -> dict:
+    floor = min_n(typical)
+    return {"key": key, "label": label, "k": k, "n": n,
+            "value": None if not n else round(100 * k / n, 1),
+            "min_n": floor, "readable": n >= floor}
+
+
+def shape_report(conn: sqlite3.Connection, video_id: str | None = None) -> dict:
+    """Pot shape over every clean hand, corpus-wide or for one recording.
+
+    Computed in Python over the `hand_shape` rows rather than in SQL. The
+    corpus is hundreds of hands per session (CLAUDE.md), medians and
+    quartiles in SQLite need window functions to say what two lines of Python
+    say plainly, and every figure here has to carry the count it rests on.
+    """
+    where, args = "WHERE h.validity = 'ok'", []
+    if video_id:
+        where += " AND h.video_id = ?"
+        args.append(video_id)
+    rows = [dict(r) for r in conn.execute(f"""
+        SELECT s.*, h.t_start_ms AS t_start_ms, h.t_end_ms AS t_end_ms,
+               h.table_session_id AS table_session_id
+          FROM hand_shape s JOIN hands h USING (hand_id)
+          {where}""", args)]
+
+    shaped = [r for r in rows if r["shape"]]
+    unshaped: dict[str, int] = {}
+    for r in rows:
+        if not r["shape"]:
+            unshaped[r["unshaped_reason"] or "unrecorded"] = (
+                unshaped.get(r["unshaped_reason"] or "unrecorded", 0) + 1)
+
+    shapes = [
+        _share(k, SHAPE_LABELS[k], sum(1 for r in shaped if r["shape"] == k),
+               len(shaped), SHAPE_TYPICAL[k])
+        for k in potshape.SHAPES
+    ]
+
+    flops = [r for r in rows if r["reached_flop"]]
+    sd_known = [r for r in rows if r["reached_showdown"] is not None]
+    sd_known_flops = [r for r in flops if r["reached_showdown"] is not None]
+    streets = [
+        _share("reached_flop", "Hands that saw a flop",
+               len(flops), len(rows), 0.35),
+        _share("reached_turn", "Hands that saw a turn",
+               sum(1 for r in rows if r["reached_turn"]), len(rows), 0.25),
+        _share("reached_river", "Hands that saw a river",
+               sum(1 for r in rows if r["reached_river"]), len(rows), 0.18),
+        _share("reached_showdown", "Hands that reached a showdown",
+               sum(1 for r in sd_known if r["reached_showdown"]),
+               len(sd_known), 0.12),
+        # The same numerator over the hands that got a flop -- the pool WTSD
+        # is a rate over, so the two sit beside each other on purpose.
+        _share("showdown_of_flops", "...of the hands that saw a flop",
+               sum(1 for r in sd_known_flops if r["reached_showdown"]),
+               len(sd_known_flops), 0.28),
+    ]
+
+    return {
+        "video_id": video_id,
+        "hands": {
+            "ok": len(rows),
+            "shaped": len(shaped),
+            "unshaped": sorted(
+                ({"reason": why, "n": n} for why, n in unshaped.items()),
+                key=lambda d: -d["n"]),
+        },
+        "shapes": {"note": SHAPE_NOTE, "stats": shapes},
+        "streets": {"note": STREET_NOTE, "stats": streets},
+        "pot": _pot_sizes(rows, shaped),
+        "players": _player_counts(rows, flops),
+        "pace": _pace(rows),
+        "blocked": [
+            {"label": "Pot won / bb per 100",
+             "reason": MONEY},
+            {"label": "Hands per orbit",
+             "reason": ("needs the hands at one table to be CONSECUTIVE, and "
+                        "a table drops out of the window whenever it is "
+                        "covered or retiled -- the gaps are not measured, so "
+                        "hands per hour below is the honest version")},
+        ],
+    }
+
+
+def _pot_sizes(rows: list[dict], shaped: list[dict]) -> dict:
+    """Final pot size in big blinds: overall, and per shape.
+
+    Per shape is the half worth having. An overall median mixes a walk with a
+    4bet pot and describes neither, while "a 3bet pot here runs 20bb" is a
+    fact about the game being played.
+    """
+    def summary(sample: list[dict], key: str, label: str) -> dict:
+        vals = sorted(r["pot_bb"] for r in sample if r["pot_bb"] is not None)
+        return {
+            "key": key, "label": label, "n": len(vals),
+            "unread": len(sample) - len(vals),
+            "median": _quantile(vals, 0.5),
+            "p25": _quantile(vals, 0.25), "p75": _quantile(vals, 0.75),
+            "mean": round(sum(vals) / len(vals), 2) if vals else None,
+            # Ten pots is not a distribution. Low enough to be a floor on
+            # absurdity rather than a claim about usefulness, like min_n.
+            "readable": len(vals) >= 10,
+        }
+
+    return {
+        "note": POT_NOTE,
+        "overall": summary(rows, "all", "All clean hands"),
+        "by_shape": [summary([r for r in shaped if r["shape"] == k],
+                             k, SHAPE_LABELS[k])
+                     for k in potshape.SHAPES],
+    }
+
+
+def _player_counts(rows: list[dict], flops: list[dict]) -> dict:
+    """Players dealt, and players still in when the flop came down.
+
+    Players-per-flop is the one number here that says how loose the pool is
+    without needing a single action read, and it is the denominator everything
+    postflop will eventually be quoted against.
+    """
+    def mean(sample: list[dict], col: str) -> dict:
+        vals = [r[col] for r in sample if r[col] is not None]
+        return {"n": len(vals), "unread": len(sample) - len(vals),
+                "mean": round(sum(vals) / len(vals), 2) if vals else None}
+
+    return {
+        "note": ("Players on the flop is presence, so a hand with an unjudged "
+                 "plate is left out of it entirely rather than counted one "
+                 "player short."),
+        "dealt": {"label": "Players dealt per hand", **mean(rows, "n_dealt")},
+        "flop": {"label": "Players on the flop", **mean(flops, "n_flop")},
+    }
+
+
+PACE_NOTE = (
+    "Per TABLE-hour, summing each table session's own span: the tables are "
+    "played simultaneously, so dividing the hand count by the wall clock of "
+    "the recording would report the multi-tabling rate rather than how fast "
+    "a table runs. Gaps while a table was covered or off-window sit inside "
+    "its span and are not subtracted -- nothing measures them -- so this is "
+    "a LOWER bound on how fast a table was dealing.")
+
+
+def _pace(rows: list[dict]) -> dict:
+    """Hands per table-hour, from the hand timestamps.
+
+    Per TABLE-hour, summing each table session's own span: the tables are
+    played simultaneously, so dividing the hand count by the wall clock of
+    the recording would report the multi-tabling rate rather than how fast a
+    table runs. Gaps while a table was covered or off-window are inside its
+    span and are not subtracted -- nothing measures them -- so this is a
+    LOWER bound on how fast a table was dealing.
+    """
+    spans: dict[str, list[int]] = {}
+
+    for r in rows:
+        if r["t_start_ms"] is None or r["t_end_ms"] is None:
+            continue
+        lo, hi = spans.setdefault(r["table_session_id"], [r["t_start_ms"], r["t_end_ms"]])
+        spans[r["table_session_id"]] = [min(lo, r["t_start_ms"]),
+                                        max(hi, r["t_end_ms"])]
+    table_hours = sum(hi - lo for lo, hi in spans.values()) / 3_600_000
+    timed = sum(1 for r in rows
+                if r["t_start_ms"] is not None and r["t_end_ms"] is not None)
+    return {
+        "note": PACE_NOTE,
+        "hands": timed, "table_sessions": len(spans),
+        "table_hours": round(table_hours, 2) if table_hours else None,
+        "hands_per_table_hour": (round(timed / table_hours, 1)
+                                 if table_hours else None),
     }

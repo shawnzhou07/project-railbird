@@ -11,7 +11,7 @@ None -- never a plausible-looking guess.
 from __future__ import annotations
 
 import hashlib
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from typing import Any, Literal
 
 SCHEMA_VERSION = 2
@@ -207,6 +207,27 @@ class Action:
 # other and `Hand.commitments` sits beside `Hand.actions` rather than inside
 # it.
 @dataclass
+class Step:
+    """One rise in a seat's commitment, and the frame it was first seen at.
+
+    `amount` is the seat's CUMULATIVE commitment after the step, in big
+    blinds, measured the same way `SeatCommitment.amount` is -- as a fall
+    from the stack this seat opened the street with, so the blinds a seat
+    posted before the span opened are not in it.
+
+    This is the whole betting path rather than its endpoint, and it is what
+    names a raiser. A commitment level is created by whoever arrives at it
+    FIRST: a caller cannot reach a level before the raise that set it exists.
+    Keeping only the final total loses every level somebody later moved up
+    off -- open to 3, get 3bet to 10, call, and the 3 is gone along with the
+    only evidence of who opened (docs/stats.md 11.1).
+    """
+
+    frame: int
+    amount: float
+
+
+@dataclass
 class SeatCommitment:
     """What one seat put in preflop, and when it finished putting it in."""
 
@@ -220,6 +241,11 @@ class SeatCommitment:
     # per seat because it is the honest per-field confidence the architecture
     # asks for, not a hand-level average.
     repaired: bool = False
+    # The levels this seat passed through, earliest first. The last one is
+    # `amount` by construction; a seat that put its money in with one call
+    # has a single step. Empty on a record parsed before the trajectory was
+    # kept, which is why every reader of it falls back to the totals.
+    steps: list[Step] = field(default_factory=list)
 
 
 @dataclass
@@ -282,6 +308,51 @@ class Commitments:
         return None
 
 @dataclass
+class SeatNet:
+    """One seat's chips in minus chips out over a hand, in big blinds.
+
+    The change in its opening stack between this hand and the next one at the
+    same table. This is PT3's `amount won` -- net, blinds included -- not the
+    pot and not a share of it. `confidence` is the weaker of the two stack
+    reads it is a difference of.
+    """
+
+    seat: int
+    net: float
+    confidence: float | None = None
+
+
+@dataclass
+class PotResult:
+    """Who the money says won this hand. See railbird/pots.py.
+
+    `trusted` is the only thing a caller should gate on, and it means the
+    same as `Commitments.trusted` does: the nets conserve against an
+    independently-read pot caption. When they do not, one stack read is wrong
+    and nothing says which, so the hand names no winner at all rather than a
+    probable one.
+
+    `margin_bb` is how large a rise had to be for its sign to be beyond the
+    blind-phase ambiguity -- a hand whose whole pot is smaller than that
+    cannot be attributed and is refused, which is why a walked blind never
+    appears here.
+    """
+
+    nets: list[SeatNet] = field(default_factory=list)
+    winner_seats: list[int] = field(default_factory=list)
+    margin_bb: float = 0.0
+    unreadable_seats: list[int] = field(default_factory=list)
+    trusted: bool = False
+    basis: str = ""
+
+    def net(self, seat: int) -> float | None:
+        for n in self.nets:
+            if n.seat == seat:
+                return n.net
+        return None
+
+
+@dataclass
 class Hand:
     hand_id: str
     video_id: str
@@ -312,6 +383,12 @@ class Hand:
     # refused the answer, which is a different thing and worth keeping: it
     # says the hand was looked at and the money did not add up.
     commitments: Commitments | None = None
+    # Who won, from the next hand's stacks (railbird/pots.py). None on the
+    # last hand of a table session, which has no successor to be paid in, and
+    # present but `trusted` False where the stacks did not conserve -- the
+    # same distinction `commitments` draws between "could not run" and "ran
+    # and the money refused the answer".
+    pot_result: PotResult | None = None
     parser_version: str | None = None
     schema_version: int = SCHEMA_VERSION
 
@@ -321,19 +398,54 @@ class Hand:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> "Hand":
         d = dict(d)
-        d["table"] = TableId(**d["table"])
-        d["seats"] = [Seat(**s) for s in d.get("seats", [])]
-        d["actions"] = [Action(**a) for a in d.get("actions", [])]
-        d["occlusions"] = [Occlusion(**o) for o in d.get("occlusions", [])]
-        d["evidence"] = [Evidence(**e) for e in d.get("evidence", [])]
+        d["table"] = _fit(TableId, d["table"])
+        d["seats"] = [_fit(Seat, s) for s in d.get("seats", [])]
+        d["actions"] = [_fit(Action, a) for a in d.get("actions", [])]
+        d["occlusions"] = [_fit(Occlusion, o) for o in d.get("occlusions", [])]
+        d["evidence"] = [_fit(Evidence, e) for e in d.get("evidence", [])]
         if d.get("commitments"):
             cm = dict(d["commitments"])
-            cm["seats"] = [SeatCommitment(**x) for x in cm.get("seats", [])]
-            cm["raisers"] = [RungRaiser(**x) for x in cm.get("raisers", [])]
-            d["commitments"] = Commitments(**cm)
+            cm["seats"] = [_seat_commitment(x) for x in cm.get("seats", [])]
+            cm["raisers"] = [_fit(RungRaiser, x) for x in cm.get("raisers", [])]
+            d["commitments"] = _fit(Commitments, cm)
         else:
             d["commitments"] = None
-        return cls(**d)
+        if d.get("pot_result"):
+            pr = dict(d["pot_result"])
+            pr["nets"] = [_fit(SeatNet, x) for x in pr.get("nets", [])]
+            d["pot_result"] = _fit(PotResult, pr)
+        else:
+            d["pot_result"] = None
+        return _fit(cls, d)
+
+
+def _fit(cls, d: dict[str, Any]):
+    """Build a record from a dict, ignoring fields this class no longer has.
+
+    Layer 1 is canonical and layer 2 is rebuilt from it, which means artifacts
+    are routinely replayed by code that has moved on since they were written
+    -- that is the whole point of keeping the JSONL. A field the model has
+    since dropped must therefore not refuse the record: measured on the real
+    corpus, every one of the ten artifacts in the data directory failed to
+    load at all because `Commitments` once carried a `basis` the model no
+    longer declares, along with `build_version` and `ingest_version`, none of
+    which any flag reads. A re-parse would have fixed it, at the cost of
+    re-running the CV over sixty gigabytes of video to recover nothing.
+
+    Unknown fields are dropped rather than kept: they are provenance from an
+    older writer, and a reader that cannot name a field cannot use it either.
+    A field that IS declared and missing from the dict still takes the
+    dataclass default, and a REQUIRED field still missing still raises --
+    this loosens the writer's vocabulary, not the record's shape.
+    """
+    names = {f.name for f in fields(cls)}
+    return cls(**{k: v for k, v in d.items() if k in names})
+
+
+def _seat_commitment(d: dict[str, Any]) -> SeatCommitment:
+    d = dict(d)
+    d["steps"] = [_fit(Step, x) for x in d.get("steps", [])]
+    return _fit(SeatCommitment, d)
 
 
 def table_session_id(video_id: str, table: TableId, frame_start: int) -> str:

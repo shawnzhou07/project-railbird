@@ -84,7 +84,7 @@ from __future__ import annotations
 
 import statistics
 
-from .model import Commitments, RungRaiser, SeatCommitment
+from .model import Commitments, RungRaiser, SeatCommitment, Step
 
 # BB. Two commitments this close are the same rung, and a fall smaller than
 # this is noise rather than money. One tenth of a big blind is below the
@@ -147,6 +147,22 @@ def smooth(values: list[float], width: int = SMOOTH_WIDTH) -> list[float]:
     return out
 
 
+def monotone_keep(values: list[float], tol: float = RUNG_TOL) -> list[int]:
+    """Which indices `monotone` keeps.
+
+    Split out from `monotone` because the trajectory needs the FRAME each
+    surviving read came from, and filtering the values alone throws the
+    frames away. Same walk, same tolerance, one source of truth.
+    """
+    keep: list[int] = []
+    floor: float | None = None
+    for i, v in enumerate(values):
+        if floor is None or v <= floor + tol:
+            keep.append(i)
+            floor = v if floor is None else min(floor, v)
+    return keep or list(range(len(values)))
+
+
 def monotone(values: list[float], tol: float = RUNG_TOL) -> list[float]:
     """Drop any value that rises above the running minimum.
 
@@ -154,13 +170,35 @@ def monotone(values: list[float], tol: float = RUNG_TOL) -> list[float]:
     until the pot is awarded. So a rise is a misread by definition, and this
     is a rule of the game rather than a smoothing choice.
     """
-    out: list[float] = []
-    floor: float | None = None
-    for v in values:
-        if floor is None or v <= floor + tol:
-            out.append(v)
-            floor = v if floor is None else min(floor, v)
-    return out or list(values)
+    return [values[i] for i in monotone_keep(values, tol)]
+
+
+def trajectory(pairs: list[tuple[int, float]],
+               tol: float = RUNG_TOL) -> list[Step]:
+    """The levels a seat passed through, from its filtered (frame, stack) reads.
+
+    A step is recorded where the stack has fallen another `tol` below every
+    level already recorded, and it carries the FIRST frame that showed the
+    new level -- which is what orders one seat's raise against another's.
+    Reads between two steps are the seat sitting at a level, and they are not
+    steps of their own.
+
+    The levels are cumulative commitments, i.e. falls from the first read, so
+    they are on the same scale as `SeatCommitment.amount` and the last one
+    equals it whenever the last read is the lowest (which `monotone` makes
+    true).
+    """
+    if not pairs:
+        return []
+    base = pairs[0][1]
+    out: list[Step] = []
+    level = 0.0
+    for frame, v in pairs[1:]:
+        here = base - v
+        if here > level + tol:
+            out.append(Step(frame=frame, amount=round(here, 4)))
+            level = here
+    return out
 
 
 def rungs(amounts: list[float], tol: float = RUNG_TOL) -> list[list[float]]:
@@ -388,7 +426,10 @@ def reconstruct(tables, frames, *, dealt_in, sb: float, bb: float,
             continue
         values = [v for _, v in raw]
         dirty = any(b > a + RUNG_TOL for a, b in zip(values, values[1:]))
-        clean = monotone(smooth(values))
+        smoothed = smooth(values)
+        pairs = [(raw[i][0], smoothed[i])
+                 for i in monotone_keep(smoothed)]
+        clean = [v for _, v in pairs]
         if len(clean) < 2:
             continue
         amount = clean[0] - clean[-1]
@@ -400,7 +441,8 @@ def reconstruct(tables, frames, *, dealt_in, sb: float, bb: float,
                        raw[-1][0])
         out.seats.append(SeatCommitment(
             seat=seat, amount=amount, settled_frame=settled,
-            frames_read=len(raw), repaired=dirty))
+            frames_read=len(raw), repaired=dirty,
+            steps=trajectory(pairs)))
 
     if target is None:
         out.note = "no pot caption anywhere in the record; nothing to check"

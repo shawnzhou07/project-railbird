@@ -753,3 +753,33 @@ def test_a_derived_table_that_drifted_is_rebuilt_not_migrated():
             "user-authored notes must survive a derived-table rebuild"
         conn.close()
     print("schema drift             ok (derived dropped, user data kept)")
+
+
+def test_api_shape_is_not_behind_the_registry_seam():
+    """Pot shape over hands rather than players, so no player_id appears in
+    it and it answers with identity resolution off.
+
+    The seed's hands have no commitments, which is the point of the second
+    assertion: the endpoint reports the hands it could not shape under the
+    gate that refused them instead of returning a shorter list of shapes.
+    """
+    _seed()
+    client = TestClient(appmod.app)
+
+    body = client.get("/api/shape").json()
+    s = body["shape"]
+    # One clean hand in the seed; the two flagged ones are excluded, as
+    # everywhere else in the battery.
+    assert s["hands"]["ok"] == 1
+    assert s["hands"]["shaped"] == 0
+    assert s["hands"]["unshaped"] == [
+        {"reason": "the stack channel could not run on this hand", "n": 1}]
+    # The board columns are gated on nothing, so they are filled anyway.
+    flop = next(x for x in s["streets"]["stats"] if x["key"] == "reached_flop")
+    assert (flop["k"], flop["n"]) == (1, 1)
+    assert s["pot"]["overall"]["median"] == 10.0
+    assert "player_id" not in client.get("/api/shape").text
+
+    assert client.get(f"/api/shape?video_id={VIDEO}").json()["shape"]["hands"]["ok"] == 1
+    assert client.get("/api/shape?video_id=nope").status_code == 404
+    print("api shape                ok (hand-level, no registry, gates counted)")

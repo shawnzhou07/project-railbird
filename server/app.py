@@ -29,7 +29,7 @@ from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse,
                                RedirectResponse)
 from fastapi.staticfiles import StaticFiles
 
-from railbird.db import queries
+from railbird.db import battery, queries
 from railbird.db.load import connect
 from railbird.export import read_hands
 from railbird.render import render
@@ -174,6 +174,24 @@ def api_opponent(player_id: str, max_seats: int = queries.DEFAULT_TABLE_SIZE):
                                               max_seats=max_seats),
                 "sessions": queries.player_sessions(conn, player_id),
                 "hands": queries.player_hands(conn, player_id, limit=300)}
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------------
+# Pot shape. NOT behind the registry seam: every figure is a property of a
+# hand rather than of a player, so this is the one statistics page that still
+# works with identity resolution switched off.
+# ---------------------------------------------------------------------
+
+@app.get("/api/shape")
+def api_shape(video_id: str | None = None):
+    conn = db()
+    try:
+        if video_id and queries.session(conn, video_id) is None:
+            raise HTTPException(404, "no such session")
+        return {"shape": battery.shape_report(conn, video_id=video_id),
+                "sessions": queries.sessions(conn)}
     finally:
         conn.close()
 
