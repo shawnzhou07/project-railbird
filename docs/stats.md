@@ -974,107 +974,42 @@ describe the session or describe the hands that happened to reconcile.
 - **Pot won, bb/100.** Gate C, unchanged: the pot size is read off the felt,
   not attributed to anybody. Section 11.2 item 4 is the way in.
 
-### Unmeasured on footage
+### Measured, 2026-12-10, ten recordings / 1507 hands
 
-Every number above is exercised on synthetic hands only (`tests/
-test_potshape.py`, 17 tests). No corpus was reachable from the container that
-built this, so what is NOT known is the thing that decides whether the shape
-tier is usable: what share of clean hands pass both gates. `db/stats._ladder`
-already refused on the same two gates, and section 9 counts 51 of 68 clean
-hands failing the pot reconciliation alone, so expect the shaped share to be
-low until section 11.3's accounting leads are chased. The board tier should be
-near 100% regardless, and the gap between the two is the first thing to look
-at on real footage.
+656 clean hands. **164 of them (25%) get a readable shape**, and the gates
+cost the rest in the proportion section 11.3 predicted: **369 hands failed
+the pot reconciliation** and **123 had no corroborated button**. So the shape
+tier is running on a quarter of the clean corpus, and the single reconcile
+fix in 11.3 would take it past 500.
 
----
+    shape           k/164     pot median (BB)
+    walk              13  7.9%       3.1
+    limped            12  7.3%       8.1
+    single-raised    128 78.0%      16.6
+    3bet               9  5.5%      22.3   under min_n
+    4bet+              2  1.2%      34.2   under min_n
 
-## 15. Gate C is shipped, from the stacks rather than from a showdown (2026-12-10)
+    streets (of 656 clean)        pot, all clean hands
+    flop      384  58.5%          median 15.6  p25 6.3  p75 39.6
+    turn      277  42.2%          mean   140.56  (n=650, 6 captions unread)
+    river     200  30.5%
+    showdown  110/609  18.1%      players dealt 8.03, on the flop 2.86
+    ...of flops seen 110/337 32.6%   pace 56.6 hands per table-hour
 
-`railbird/pots.py` attributes the pot, and **Win %, W$SD, W$WSF and bb/100
-are live**. Section 11.2 ranked this fourth and called it "pot attribution
-from stack deltas across the hand boundary"; the ranking was right that it
-needs no new CV, and section 5.8's listing of the whole money family as
-uncosted is now stale.
+78% single-raised against 5.5% 3bet is roughly what 25NL 9-max looks like, so
+the shape rule is not obviously wrong on real hands. **The pot captions are.**
+Single-raised pots have a median of 16.6 BB and a MEAN of 277.91, which is not
+a skewed distribution, it is a handful of misread "Total Pot" captions reading
+an order of magnitude high. That is the same caption the commitments are
+reconciled against, so it is a live suspect for a share of the 369 reconcile
+failures as well -- which makes caption sanity the cheapest accuracy work
+pointing at the most stats, ahead of the two leads in 11.3. 3bet and 4bet+ are
+too thin to quote at all until the gate is widened.
 
-The quantity is one subtraction:
-
-    net(seat, hand N) = stack(seat, hand N+1) - stack(seat, hand N)
-
-Both stacks are the hand's own opening consensus (`tracker._opening_stack`),
-and hands at a table session are already in played order, so adjacency in the
-list IS contiguity at the table. `net` is not an approximation of PT3's
-*amount won* — it is that quantity, chips in minus chips out with the blinds
-included, which is also exactly what bb/100 is the mean of. No showdown
-detector, no hole cards, no winner read off the felt.
-
-### 15.1 The blind-phase ambiguity, and why it is not corrected
-
-Hand records begin at the sweep, so a seat's opening run of stack reads can
-fall either side of the blinds going up, per hand and per seat. So every
-`net` carries an offset of up to one big blind plus one ante in either
-direction, and nothing in the record says which.
-
-It is reported rather than corrected, for two reasons:
-
-- **The flags read the SIGN**, and a margin handles a sign honestly: a rise
-  that clears `1 BB + ante + read granularity` is a win whatever the phase.
-  What that costs is the small pots — a walked big blind rises by one small
-  blind, which no margin can separate from a phase shift — and those hands
-  are refused rather than half-attributed.
-- **The offsets telescope.** Summed over a run of paired hands the net is
-  `stack(last) - stack(first)` plus the two end terms, so a mean over a
-  session carries the same one-blind uncertainty a single hand does, divided
-  by the hands in the run. Correcting per hand would need each seat's posted
-  blind, hence its position, hence a corroborated button — throwing away a
-  third of the hands (section 10) to fix an error that cancels.
-
-### 15.2 What it refuses, which is the whole design
-
-A stack that rises looks identical whether it was paid a pot, topped up,
-rebought, or misread. Three checks, all arithmetic over the same hand, and
-`trusted` needs all three:
-
-1. **Every dealt seat's net paired.** A seat missing from the next hand could
-   be the one that won, so one hole refuses the hand.
-2. **The money conserves**: the nets sum inside `[-10% × pot, +margin]`. This
-   is what catches a rebuy — it adds chips the pot never paid out.
-3. **Nobody won more than the pot** read off the felt.
-
-Plus a per-seat veto: where both hands resolved a `player_id` for the chair
-and they disagree, the chair changed hands and the difference is not a pot.
-
-A failed hand scores **nobody** — the same discipline `commitments.trusted`
-applies, and for the same reason: a summed check cannot say which read is
-wrong. The nets are still written to the record either way, with the refusal
-reason, and `render.py` prints both, because a refusal says the stacks did
-not add up and that is a parse worth looking at.
-
-### 15.3 What is still blocked, and what to measure next
-
-`amount_blind` ("Without Blind") needs each seat's posted blind, so it needs
-position and is available on strictly fewer hands than the amount won.
-`Rake`/`MGR` are not rendered anywhere on the felt; the rake is inside every
-net here, as it is in a real win rate, and cannot be separated out.
-
-**Nothing below is measured — the device holding the corpus was not reachable
-from the session that built this.** `scripts/pot_census.py` prints all four
-over existing artifacts and needs no re-parse, since attribution reads only
-the opening stacks and the pot caption that every artifact already carries:
-
-    python scripts/pot_census.py out/*.jsonl
-
-The numbers to get first, in order:
-
-- **Attribution coverage**: of clean hands with a successor, how many pass all
-  three checks. Check 1 is the one to watch, since a seat that stands up
-  between hands refuses an otherwise sound hand.
-- **How many hands fail only on the margin**, i.e. have a positive net below
-  it. That is the share of pots too small to attribute, and it should be close
-  to the share of walked and limped blinds.
-- **Agreement with the commitments channel**, which is the only independent
-  witness available: on a hand that ended preflop, the winner's net should
-  equal the dead money plus every other seat's commitment, less rake. That is
-  a real cross-check of pot attribution against preflop money and it needs no
-  ground truth.
-- **bb/100 on the hero**, which is the one number in this project that has an
-  external check: the hero knows what they won.
+Caveat on the measurement itself: the artifacts in `out/` were written by a
+parser that records four fields this build does not (`SeatCommitment.basis`,
+`Commitments.basis`, `Hand.ingest_version`, `Hand.build_version`), and
+`Hand.from_dict` raised TypeError on the first line of the first file. It now
+drops a field it has no home for and counts it in `model.UNKNOWN_FIELDS`; a
+field the artifact is MISSING still raises. Without that, this build could not
+read its own corpus and nothing above could be measured.

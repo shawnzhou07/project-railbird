@@ -11,7 +11,7 @@ None -- never a plausible-looking guess.
 from __future__ import annotations
 
 import hashlib
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from typing import Any, Literal
 
 SCHEMA_VERSION = 2
@@ -387,31 +387,65 @@ class Hand:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> "Hand":
         d = dict(d)
-        d["table"] = TableId(**d["table"])
-        d["seats"] = [Seat(**s) for s in d.get("seats", [])]
-        d["actions"] = [Action(**a) for a in d.get("actions", [])]
-        d["occlusions"] = [Occlusion(**o) for o in d.get("occlusions", [])]
-        d["evidence"] = [Evidence(**e) for e in d.get("evidence", [])]
+        d["table"] = _build(TableId, d["table"])
+        d["seats"] = [_build(Seat, s) for s in d.get("seats", [])]
+        d["actions"] = [_build(Action, a) for a in d.get("actions", [])]
+        d["occlusions"] = [_build(Occlusion, o) for o in d.get("occlusions", [])]
+        d["evidence"] = [_build(Evidence, e) for e in d.get("evidence", [])]
         if d.get("commitments"):
             cm = dict(d["commitments"])
             cm["seats"] = [_seat_commitment(x) for x in cm.get("seats", [])]
-            cm["raisers"] = [RungRaiser(**x) for x in cm.get("raisers", [])]
-            d["commitments"] = Commitments(**cm)
+            cm["raisers"] = [_build(RungRaiser, x) for x in cm.get("raisers", [])]
+            d["commitments"] = _build(Commitments, cm)
         else:
             d["commitments"] = None
         if d.get("pot_result"):
             pr = dict(d["pot_result"])
-            pr["nets"] = [SeatNet(**x) for x in pr.get("nets", [])]
-            d["pot_result"] = PotResult(**pr)
+            pr["nets"] = [_build(SeatNet, x) for x in pr.get("nets", [])]
+            d["pot_result"] = _build(PotResult, pr)
         else:
             d["pot_result"] = None
-        return cls(**d)
+        return _build(cls, d)
 
 
 def _seat_commitment(d: dict[str, Any]) -> SeatCommitment:
     d = dict(d)
-    d["steps"] = [Step(**x) for x in d.get("steps", [])]
-    return SeatCommitment(**d)
+    d["steps"] = [_build(Step, x) for x in d.get("steps", [])]
+    return _build(SeatCommitment, d)
+
+
+# Fields seen in an artifact that this build has no home for, by
+# "Class.field". Read it after a load to see what a reader is ignoring; it is
+# a diagnostic, not a schema.
+UNKNOWN_FIELDS: dict[str, int] = {}
+
+
+def _build(cls, d: dict[str, Any]):
+    """Construct a record from an artifact, IGNORING fields this build does
+    not know, and counting them in UNKNOWN_FIELDS.
+
+    The JSONL is the canonical artifact and the database is derived from it
+    (CLAUDE.md), which only holds if an artifact outlives the exact build that
+    wrote it. It did not: the corpus in `out/` was written by a parser that
+    records `SeatCommitment.basis`, `Commitments.basis`, `Hand.ingest_version`
+    and `Hand.build_version`, and a plain `cls(**d)` raises TypeError on the
+    first line of the first file -- so this build could not read its own
+    corpus at all, and `railbird load`, a server rebuild and every measurement
+    died on it rather than on anything about the hands.
+
+    Dropping is the right direction for a field a build has no code for: it
+    is a value nothing here can consume, and refusing the whole corpus over it
+    trades a complete loss for an unused one. The opposite direction -- a
+    field this build expects and the artifact lacks -- is NOT silently
+    patched: those still raise, because a missing field is a record that
+    cannot answer a question this code asks of it.
+    """
+    known = {f.name for f in fields(cls)}
+    extra = [k for k in d if k not in known]
+    for k in extra:
+        key = f"{cls.__name__}.{k}"
+        UNKNOWN_FIELDS[key] = UNKNOWN_FIELDS.get(key, 0) + 1
+    return cls(**{k: v for k, v in d.items() if k in known})
 
 
 def table_session_id(video_id: str, table: TableId, frame_start: int) -> str:
