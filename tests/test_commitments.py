@@ -116,11 +116,15 @@ def test_commitments_that_add_up_to_the_pot_are_trusted():
 
 def test_a_hand_whose_money_misses_the_pot_is_not_trusted_and_says_why():
     """A summed check cannot say WHICH seat is wrong, so nothing in the hand
-    is attributable -- the honest answer is to refuse the whole thing."""
+    is attributable -- the honest answer is to refuse the whole thing.
+
+    Here it can say, because seat 1 is in for 50 BB against a pot that held
+    7.4, which the rules forbid; it is still refused, since no level the seat
+    was seen at reconciles the hand."""
     r = _run([{1: 100, 2: 100}, {1: 50, 2: 100}],
              dealt_in=[1, 2], flop_pot=9.3)
     assert not r.trusted
-    assert "miss the pot" in r.note
+    assert "the pot only ever held" in r.note
     assert r.raises == 0 and r.aggressor_seat is None
 
 
@@ -432,3 +436,51 @@ def test_two_seats_that_would_each_explain_the_gap_explain_nothing():
     assert out.gap == pytest.approx(-3.0)
     assert out.opening_repaired is None
     assert not out.trusted
+
+
+def test_a_seat_cannot_be_in_for_more_than_the_pot_ever_held():
+    """The rule nothing enforced. 135 of 351 clean hands overshoot by a median
+    of 191.80 BB -- one buy-in at these tables -- and the pot contains every
+    chip committed, so a fall that big is reading money off the felt.
+
+    The seat goes back to a level it was SEEN at, not to zero: its real
+    commitment here is the 3 BB it was sitting on before the stack line went
+    wrong, and dropping the seat outright would undershoot by exactly that.
+    """
+    out = _frames([(DEAD3, (), {1: 99, 2: 200, 3: 79}),
+                   (DEAD3, (), {1: 99, 2: 200, 3: 79}),
+                   (DEAD3, (), {1: 99, 2: 197, 3: 76}),
+                   (DEAD3, (), {1: 99, 2: 197, 3: 76}),
+                   (DEAD3, (), {1: 99, 2: 5, 3: 76}),     # the stack misreads
+                   (DEAD3, (), {1: 99, 2: 5, 3: 76}),
+                   (8.1, FLOP, {1: 99, 2: 5, 3: 76})])
+    assert out.capped_seat == 2
+    assert out.amount(2) == pytest.approx(3.0)
+    assert out.trusted, out.note
+    assert "more than the pot ever held" in out.note
+
+
+def test_an_impossible_stack_no_level_explains_is_still_refused():
+    """The cap is not a licence to subtract until it fits: the seat is put
+    back only to a level the frames showed, and only when the pot agrees."""
+    out = _frames([(DEAD3, (), {1: 99, 2: 200, 3: 79}),
+                   (DEAD3, (), {1: 99, 2: 200, 3: 79}),
+                   (DEAD3, (), {1: 99, 2: 5, 3: 76}),
+                   (DEAD3, (), {1: 99, 2: 5, 3: 76}),
+                   (8.1, FLOP, {1: 99, 2: 5, 3: 76})])
+    assert out.capped_seat is None
+    assert not out.trusted
+    assert "no level it was seen at reconciles" in out.note
+
+
+def test_a_real_all_in_the_pot_accounts_for_is_left_alone():
+    """A shove IS a whole-stack commitment, and the pot holds it. Nothing
+    about this hand is impossible, so nothing is capped."""
+    out = _frames([(DEAD3, (), {1: 99, 2: 48, 3: 79}),
+                   (DEAD3, (), {1: 99, 2: 48, 3: 79}),
+                   (DEAD3, (), {1: 99, 2: 0, 3: 31}),
+                   (DEAD3, (), {1: 99, 2: 0, 3: 31}),
+                   (98.1, FLOP, {1: 99, 2: 0, 3: 31})])
+    assert out.capped_seat is None
+    assert out.amount(2) == pytest.approx(48.0)
+    assert out.trusted, out.note

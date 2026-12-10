@@ -468,29 +468,40 @@ def reconstruct(tables, frames, *, dealt_in, sb: float, bb: float,
     # came from.
     out.gap = target - (base + out.total)
     out.trusted = abs(out.gap) <= POT_SLACK
+    # What put this hand back together, if anything did. Kept aside because
+    # `_ladder` has its own thing to say and the provenance of the amounts
+    # must not be the thing that gets dropped when it does.
+    fixed = ""
     if not out.trusted:
-        if _repair(out, spare, target, base):
-            out.gap = target - (base + out.total)
-            out.trusted = True
-            out.note = (f"seat {out.opening_repaired}'s first stack read is "
-                        f"uncorroborated and the pot agrees with the reading "
-                        f"that drops it")
-            _ladder(out)
-            return out
-        slipped = _decimal_slip(target, base + out.total, base)
-        if slipped is None:
-            out.note = (f"commitments miss the pot by {out.gap:+.2f} BB; "
-                        + _implicates(out))
-            return out
-        out.pot_slip = round(target / slipped)
-        out.note = (f"the caption read {target:g} BB, which is {out.pot_slip}x "
-                    f"what the stacks witness; read as {slipped:g} BB, a "
-                    f"decimal point the OCR lost")
-        out.pot_target = target = slipped
+        # The rule first: a seat in for more than the pot ever held is
+        # misread whatever else is true of the hand.
+        capped, why = _cap(out, target, base)
+        if capped:
+            fixed = (f"seat {out.capped_seat} was in for more than the pot "
+                     f"ever held; put back to a level it was seen at, which "
+                     f"the pot agrees with")
+        elif _repair(out, spare, target, base):
+            fixed = (f"seat {out.opening_repaired}'s first stack read is "
+                     f"uncorroborated and the pot agrees with the reading "
+                     f"that drops it")
+        else:
+            slipped = _decimal_slip(target, base + out.total, base)
+            if slipped is None:
+                out.note = why or (
+                    f"commitments miss the pot by {out.gap:+.2f} BB; "
+                    + _implicates(out))
+                return out
+            out.pot_slip = round(target / slipped)
+            out.pot_target = target = slipped
+            fixed = (f"the caption read {target * out.pot_slip:g} BB, which is "
+                     f"{out.pot_slip}x what the stacks witness; read as "
+                     f"{slipped:g} BB, a decimal point the OCR lost")
         out.gap = target - (base + out.total)
         out.trusted = True
 
     _ladder(out)
+    if fixed:
+        out.note = f"{fixed}; {out.note}" if out.note else fixed
     return out
 
 
@@ -544,6 +555,62 @@ def _commitment(seat: int, raw: list[tuple[int, float]]
     return SeatCommitment(seat=seat, amount=amount, settled_frame=settled,
                           frames_read=len(raw), repaired=dirty,
                           steps=trajectory(pairs))
+
+
+def _cap(out: Commitments, target: float, base: float
+         ) -> tuple[bool, str]:
+    """Put back a seat that is in for more than the pot ever held.
+
+    This one is a RULE, not a filter: the pot contains every chip committed,
+    so a seat whose fall exceeds `target - base` is reading money that is not
+    on the felt. Nothing enforced it, and the corpus is full of the
+    consequence -- 135 of 351 clean hands overshoot by a median of 191.80 BB,
+    which shawn confirms is one buy-in at these tables.
+
+    Dropping such a seat is the wrong repair and the census says so: the seat
+    you must drop to balance the pot is the impossible one on 8 of 135 hands,
+    because dropping removes the seat's WHOLE amount while its true
+    commitment is usually a few big blinds, not zero.
+
+    So the seat is put back to a level it was actually SEEN at. The
+    trajectory holds the levels it passed through, and one of them is where
+    the reading went wrong; the candidates are those levels, bounded by what
+    the pot can hold. A candidate is accepted only when it makes the hand
+    reconcile and no other candidate would -- two explanations are no
+    explanation -- which is the same standard `_decimal_slip` and `_repair`
+    are held to.
+    """
+    room = target - base
+    impossible = [s for s in out.seats if s.amount > room + POT_SLACK]
+    if not impossible:
+        return False, ""
+    fits = []
+    for s in impossible:
+        rest = out.total - s.amount
+        # The levels this seat was seen at, plus nothing at all. Each is a
+        # reading the frames support; the pot chooses between them.
+        for level in [0.0] + [st.amount for st in s.steps]:
+            if level > room + POT_SLACK:
+                continue
+            if abs(target - (base + rest + level)) <= POT_SLACK:
+                fits.append((s, level))
+    if len(fits) != 1:
+        return False, (
+            f"seat {impossible[0].seat} is in for {impossible[0].amount:.2f} BB "
+            f"and the pot only ever held {room:.2f}, so that stack is misread; "
+            f"no level it was seen at reconciles the hand")
+    s, level = fits[0]
+    kept = [st for st in s.steps if st.amount <= level + 1e-9]
+    out.seats = [
+        SeatCommitment(seat=s.seat, amount=level, rung=s.rung,
+                       settled_frame=(kept[-1].frame if kept
+                                      else s.settled_frame),
+                       frames_read=s.frames_read, repaired=True,
+                       steps=kept)
+        if x.seat == s.seat else x
+        for x in out.seats if x.seat != s.seat or level > RUNG_TOL]
+    out.capped_seat = s.seat
+    return True, ""
 
 
 def _repair(out: Commitments, spare: dict[int, SeatCommitment],

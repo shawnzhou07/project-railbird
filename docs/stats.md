@@ -1588,7 +1588,49 @@ whose stack goes absent should contribute nothing, not its balance — and a
 real preflop all-in is the case that must survive it, since that is a
 whole-stack commitment the pot does account for.
 
-`scripts/overshoot_census.py` tests it from the artifacts alone: how many
+### 17.8 MEASURED: the whole-stack hypothesis is refuted too, and the rule that was missing
+
+`overshoot_census.py` over the same 135 overshooting hands:
+
+    hold a seat in for its whole opening stack     29   21%
+    reconcile if exactly one seat is dropped       44   33%
+    ...and that seat is the whole-stack one         8    6%
+    whole-stack seats: 29, amount/stack median 0.995
+      of those: 19 had folded, 0 had a plate nothing judged, 0 were the hero
+    dealt seats with no stack on record at all      3
+
+So a vanished stack read scored as a full commitment explains 8 hands of 135,
+and **zero** of the whole-stack seats had a plate nothing judged — occlusion
+is not the mechanism. 19 of the 29 had FOLDED, which is seat turnover: the
+plate reads fine, but the fall belongs to the person who left rather than the
+one sitting there now.
+
+**The test itself was the weak part, and this is the lesson worth keeping.**
+Dropping a seat removes its WHOLE amount, so "reconciles if one seat is
+dropped" only finds a seat whose true commitment was zero. A seat in for 200
+BB that really put in 3 fails that test and is still the whole story. Asked
+properly — is there exactly one seat whose amount is too big by the gap,
+leaving a sane commitment behind — the question stops assuming its answer.
+`residual_census.py` asks it that way, along with the shapes a systematic
+fault would have: a ratio clustering on a multiple, a constant offset, records
+that are longer than the ones that reconcile, and the residual differing by
+the table's big blind.
+
+What is now built is the one thing that needed no further measurement, because
+it is a rule rather than a guess: **the pot contains every chip committed, so
+a seat whose fall exceeds `target - base` is reading money that is not on the
+felt.** Nothing enforced that. 191.80 BB is one buy-in at these tables (shawn,
+2026-12-10), and a buy-in is exactly what a stack line reads when it goes
+wrong. `commitments._cap` puts such a seat back to a level its own trajectory
+was SEEN at — not to zero, which is what the drop test got wrong — and accepts
+the result only when the pot agrees and no other level would. A real all-in is
+untouched, because the pot accounts for it and nothing about it is impossible.
+Capped hands carry `capped_seat`.
+
+Unverified: how many of the 135 this recovers. `eval_commitments.py` and
+`residual_census.py` both answer it.
+
+`scripts/overshoot_census.py` tests the whole-stack hypothesis from the artifacts alone: how many
 overshooting hands hold a seat in for its whole opening stack, whether
 dropping exactly one seat's commitment reconciles the hand, whether that is
 the same seat, and whether such a seat had folded, had a plate nothing judged,
