@@ -21,17 +21,15 @@ Three questions, over `hand_player_stats` joined to clean hands only:
 Usage:
     python scripts/eval_preflop_flags.py --db out/railbird.db --out out/
 
-The artifacts are read with a tolerant loader. A parse artifact carries the
-fields of the parser that wrote it, and the corpus on this machine was written
-by one whose `Commitments` had a `basis` field that the model has since
-dropped; `model.Hand.from_dict` refuses an unknown key outright. Nothing
-dropped this way is read by anything below -- the script prints what it
-dropped, so a field that starts mattering is visible rather than silent.
+Artifacts are read with `export.read_hands`, the same path `railbird load`
+takes, so this measures what the loader measures. It did not always: the
+corpus on this machine was written by a parser whose `Commitments` carried a
+`basis` the model has since dropped, which `Hand.from_dict` once refused
+outright. 31ff728 made the loader ignore fields the model no longer declares,
+and the hand-rolled stripper that stood here is gone with it.
 """
 import argparse
-import dataclasses
 import glob
-import json
 import os
 import sqlite3
 import sys
@@ -39,48 +37,8 @@ from collections import Counter
 
 sys.path.insert(0, ".")
 from railbird import commitments as cm  # noqa: E402
-from railbird import model as m  # noqa: E402
 from railbird.db import stats  # noqa: E402
-
-DROPPED = Counter()
-
-
-def _fields(cls):
-    return {f.name for f in dataclasses.fields(cls)}
-
-
-def _strip(d, cls):
-    for k in list(d):
-        if k not in _fields(cls):
-            DROPPED[f"{cls.__name__}.{k}"] += 1
-            d.pop(k)
-    return d
-
-
-def read_hands(path):
-    """Every hand in one artifact, with fields this model no longer has removed."""
-    with open(path) as f:
-        for line in f:
-            d = json.loads(line)
-            _strip(d, m.Hand)
-            _strip(d["table"], m.TableId)
-            for s in d.get("seats", []):
-                _strip(s, m.Seat)
-            for a in d.get("actions", []):
-                _strip(a, m.Action)
-            for o in d.get("occlusions", []):
-                _strip(o, m.Occlusion)
-            for e in d.get("evidence", []):
-                _strip(e, m.Evidence)
-            c = d.get("commitments")
-            if c:
-                for x in c.get("seats", []):
-                    _strip(x, m.SeatCommitment)
-                for x in c.get("raisers", []):
-                    _strip(x, m.RungRaiser)
-                _strip(c, m.Commitments)
-            yield m.Hand.from_dict(d)
-
+from railbird.export import read_hands  # noqa: E402
 
 def pct(n, d):
     return "n/a" if not d else f"{100 * n / d:5.1f}%"
@@ -304,10 +262,6 @@ def main():
     hands = [h for p in artifacts for h in read_hands(p)
              if h.hand_id in clean]
     print(f"        {len(artifacts)} artifacts, {len(hands)} clean hands re-read")
-    if DROPPED:
-        print("        fields dropped as unknown to this model: "
-              + ", ".join(f"{k}x{v}" for k, v in DROPPED.most_common()))
-
     coverage(conn)
     null_reasons(hands)
     pfr_repair(hands)
