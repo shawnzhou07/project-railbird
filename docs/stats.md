@@ -847,13 +847,48 @@ names read correctly there, so ~9% are wrong — the highest rate of any seat,
 and the hero is the seat every hero-only stat rests on. What would settle it:
 per-seat name error against the hero's known name, split by capture scale.
 
+### Measured on footage, and the geometric fix is REFUTED
+
+`scripts/eval_name_chrome.py`, 120 frames each at 1 fps, 45 seats per
+recording. A is 1436x1052 (1x), B is 2346x1736 (2x):
+
+                              A (1x)        B (2x)
+        reads                   2705          3931
+          agrees          2114 78.2%   3616 92.0%
+          char damage      553 20.4%    301  7.7%
+          truncated         29  1.1%      4  0.1%
+        affix in modal      3 of 45       5 of 45
+
+**Do not build the split rule lead 3 points at.** The idea was that chrome sits
+past a wider gap than the letters of a name, so the dilated column run in
+`seats._name_ink` could cut it off. The gap distributions say otherwise, and
+they nest the wrong way round: on clean modal names p99 is 29 px at 1x and
+41 px at 2x, while on affix seats it is 24 px and **9 px**. Affix seats have
+TIGHTER inter-glyph gaps than clean ones at both scales, so any threshold that
+cuts chrome off an affix seat cuts real names apart first. `_name_ink` dilation
+is not the lever.
+
+The affix count is also smaller than it looks, and the flag is wrong rather
+than the names: "any one-character token" catches `G Stepanyan`, which reads at
+100% agreement over 342 reads across three tables and is a real initial. The
+honest count is 1-2 of 45, and the test has to be something other than token
+length.
+
+What the numbers do say is **78.2% against 92.0%**, which is window scale and
+is the third independent measurement pointing there. That is a capture-side
+fix — record fewer tables, or at 2x — not a thresholding problem.
+
 ### How to measure any of this
 
-`scripts/flag_census.py` re-runs the tracker over a `dump_frames.py` cache and
-prints the census per hand — validity, the faults by what they break, records
-that witnessed no action, and how many hands get positioned. Boundaries and the
-name vote are both tracker-side, so two revisions compare in seconds on the
-same frames. `scripts/eval_seats.py` is the per-seat read evaluation.
+`scripts/flag_census.py` prints the census per hand — validity, the faults by
+what they break, records that witnessed no action, and how many hands get
+positioned — and takes EITHER a `dump_frames.py` cache or a parse's own
+`out/<video>.notes.jsonl.gz`. The notes hold one `FrameState` per frame, so
+every recording in `out/` is re-measurable without going near 60 GB of video;
+`railbird/replay.py` is the reader, and it reports the fields it dropped
+rather than defaulting them, because a notes file was written by whatever the
+dataclasses looked like that day. `scripts/eval_seats.py` is the per-seat read
+evaluation and `scripts/eval_name_chrome.py` the chrome one.
 
 
 ## 13. Three flags that were asking the wrong question (2026-12-10)
