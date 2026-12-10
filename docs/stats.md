@@ -1247,3 +1247,110 @@ FOOTAGE` on the page itself. The two numbers that would settle it, in order:
 
 `scripts/flag_census.py` over a `dump_frames.py` cache is the cheap way to
 both, and neither needs a full parse.
+
+---
+
+## 17. The bet-amount check: the span was the bug, and the caption is the noise (2026-12-10)
+
+Section 11.3 named `commitments.trusted` as the accuracy work with the best
+statistics return, because every money-derived stat is gated on it and section
+9 counted it refusing **51 of 68 clean hands** — later re-counted on the full
+corpus at **369 of 656**. Section 9 concluded the amounts were genuinely wrong
+and the veto was working. That was half right. Two of the three causes are not
+in the pixels at all.
+
+### 17.1 A record does not begin at the deal
+
+`tracker.hand_boundaries` opens a record at the **sweep that ended the hand
+before**, which is the only event on the felt that separates two hands. So the
+opening frames belong to the previous hand, and the commitment channel was
+reading them as this one's:
+
+- its pot was still captioned, and for a hand that ended preflop
+  `preflop_span` took the **largest caption in the record** as the target —
+  which is that pot, being awarded to somebody else;
+- a stack was still falling for chips that went in on its river, and
+  `amount = first - last` charged that fall to this hand.
+
+Both inflate the same side of the check, and both are the size of a real bet.
+That is the shape section 9 measured and could not place: overshoot median
+2.30 BB, ratio to pot a minimum of **1.02x** — small, systematic, and never
+zero. OCR noise is not systematic and a misread digit is not small.
+
+`commitments.deal_index` finds the deal where it is visible: the previous pot
+is awarded, the caption clears, the blinds and antes go up, and that number is
+computable from the table and the dealt ring. The first caption standing
+within `POT_SLACK` of it is the deal. The span starts there, and the **caption
+read there** becomes the base of the check rather than the theoretical dead
+money — which also absorbs a seat that posted no ante, a short blind, or a
+dead small blind, the bucket section 9 saw as "18 of 51 overshoot by less than
+the hand's own dead money".
+
+Requiring the base to match `dead` within the slack is also what keeps
+`db/stats._ladder` true: a caption standing at the dead money means the blinds
+are already out of the stacks, so the falls measured from there exclude them
+and the ladder is still right to add each seat's blind back. Where no caption
+lands there, the whole span is kept and the dead money is assumed, exactly as
+before, and the note says which it was.
+
+### 17.2 The caption loses its decimal point, it does not drift
+
+Measured on the real corpus by the pot-shape work: single-raised pots have a
+**median of 16.6 BB and a mean of 277.91**. That is not noise on every read;
+it is a few per cent of reads coming back exactly ten times high. Three
+changes, each resting on corroboration rather than on a looser tolerance:
+
+- **The flop target is voted, not read once.** The caption counts swept chips
+  only, so from the flop landing until the street is swept it holds the
+  preflop pot and nothing else — a plateau dozens of frames long. The median
+  of it beats one frame's reading.
+- **The final target is the largest caption a second frame agrees with**, and
+  the vote is held only among captions showing more than the dead money (the
+  dead-money plateau is corroborated many times over and would win every
+  time). One uncorroborated reading is still used when it is all there is.
+- **A caption ten or a hundred times high is read back**, but only where the
+  stacks — an independent channel on the same money — land within `POT_SLACK`
+  of the tenth. The competing explanation needs the stacks to be wrong by nine
+  tenths of the pot and then to land on that one number. Repaired hands carry
+  `pot_slip`, so they can be put back.
+
+**Still open, found while in here:** `actions.py` asks the same caption for
+`room`, so a 10x reading there makes room look enormous and lets
+`_eliminate_calls` through at low confidence. It wants the same corroboration,
+and it is not fixed here because no threshold for it has been measured.
+
+### 17.3 The final close asks a caption that cannot answer
+
+`room` subtracts this street's live bets from a caption that does not contain
+them. At a street transition that is fine — the frame the next street's cards
+appear on is read after the sweep. At the **final** close it fires on the last
+frame of the record, where no sweep has happened, so `room` is short by
+exactly what was subtracted and comes out negative on hands where no amount is
+wrong. The refusal it then prints is section 9's third row, **"calls refused:
+pot cannot cover them", 30 of 68**. A negative room at an unswept close is now
+no witness instead of a refutation, which is what it always was.
+
+### 17.4 What is NOT changed, deliberately
+
+`POT_SLACK` stays at 0.6 BB. Section 9's conclusion stands for the remainder —
+19 of the 51 overshoot by more than 4 BB and those are real misreads, which no
+accounting fixes. And nothing here attributes anything from a hand that fails
+the check: the only addition is that the note now names the seat when exactly
+one seat's series needed repairing, which is a lead for a reader and not
+grounds to trust the rest.
+
+### 17.5 How to measure it
+
+`scripts/eval_commitments.py` runs the channel over a `dump_frames.py` cache
+twice — as it stands, and with `deal_index` disabled, which is the accounting
+the module had before — and prints the reconciliation rate, the gap
+distribution, the hands that changed verdict in each direction, and the number
+of ladder rows that carry a flag either way.
+
+    python scripts/dump_frames.py frames out/frame_states.json
+    python scripts/eval_commitments.py out/frame_states.json --fps 8
+
+**Every number in 17.1 to 17.3 above is a count from the earlier sections or
+from the pot-shape measurement. Nothing in this section has been scored on
+footage yet** — the container has no frames, and the three changes are each
+capable of moving the rate on their own.

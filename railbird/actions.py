@@ -592,14 +592,30 @@ def reconstruct(tables, frames, table: TableId | None, *,
     if table is not None and table.bb and table.ante:
         dead = len(ring) * (table.ante / table.bb)
 
-    def close(at_frame: int) -> None:
-        """Everything the rules can deduce from a street having closed."""
+    def close(at_frame: int, swept: bool = True) -> None:
+        """Everything the rules can deduce from a street having closed.
+
+        `swept` says the caption on this frame has had this street's chips
+        swept into it, which is true at a street TRANSITION -- the frame the
+        next street's cards appear on is read after the sweep -- and not at the
+        final close, which fires on the last frame of the record whether or not
+        anything was swept there.
+        """
         nonlocal seq
         found = _eliminate_checks(street, live, committed, folded, acted,
                                  checked, walk, at_frame, bool(derived))
         room = (None if pot_seen is None
                 else pot_seen - (dead + prior + sum(committed.values())
                                  + sum(after_fold.values())))
+        if room is not None and not swept and room < -POT_SLACK:
+            # The caption counts what has been swept and not what is still in
+            # front of a player (see _eliminate_calls), so at an unswept close
+            # it is short of this street's chips by exactly what was subtracted
+            # here. A negative room there is that, and not evidence that a
+            # recorded amount is wrong -- the caption simply has not been asked
+            # at a moment when it can answer. docs/stats.md section 9 counts
+            # this refusing calls on 30 of 68 clean hands.
+            room = None
         calls, note = _eliminate_calls(street, live, committed, folded,
                                        checked, walk, at_frame, room)
         if note:
@@ -952,7 +968,7 @@ def reconstruct(tables, frames, table: TableId | None, *,
     # and eliminating checks there would invent them for a street still in
     # progress.
     if closed:
-        close(frames[-1])
+        close(frames[-1], swept=False)
 
     if len(frames) > 1:
         gaps.append(Gap(frames[0], frames[-1],

@@ -276,9 +276,20 @@ class Commitments:
 
     seats: list[SeatCommitment] = field(default_factory=list)
     dead: float = 0.0             # BB: blinds plus every seat's ante
+    # What the caption held at the deal, where the deal was visible in one.
+    # The record opens on the PREVIOUS hand's sweep, so this is also where
+    # this hand's frames start; `pre_deal_frames` is how many were dropped.
+    # None means no caption stood at the dead money and `dead` was used
+    # instead -- the whole span is then kept, as it was before.
+    pot_base: float | None = None
+    deal_frame: int | None = None
+    pre_deal_frames: int = 0
     pot_target: float | None = None
     pot_source: str | None = None
-    gap: float | None = None      # pot_target - (dead + sum of commitments)
+    # 10 or 100 where the caption had lost a decimal point and `pot_target`
+    # is the repaired reading. See commitments._decimal_slip.
+    pot_slip: int | None = None
+    gap: float | None = None      # pot_target - (pot_base or dead) - total
     trusted: bool = False
     raises: int = 0               # voluntary rungs above one big blind
     aggressor_seat: int | None = None

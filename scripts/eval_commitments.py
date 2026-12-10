@@ -1,0 +1,93 @@
+"""Does the commitment channel reconcile with the pot, and what changed?
+
+The one gate on every money-derived statistic is `commitments.trusted`, and
+docs/stats.md section 9 counts it refusing 51 of 68 clean hands. This re-runs
+the channel over a `dump_frames.py` cache, twice -- once as the code now
+stands, once with the deal locator disabled, which is exactly the accounting
+the module had before -- and reports what moved.
+
+    python scripts/dump_frames.py frames out/frame_states.json
+    python scripts/eval_commitments.py [cache.json] [--fps 8]
+
+Per HAND, over clean (`validity == "ok"`) hands only, which is the population
+section 9 counted.
+"""
+import sys, os, json, statistics
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from railbird import commitments as C
+from railbird.frame import FrameState
+from railbird.tracker import table_sessions, build_hands
+from railbird.db import stats as S
+from railbird.db import ladder as L
+
+args = [a for a in sys.argv[1:] if not a.startswith("--")]
+fps = 8.0
+if "--fps" in sys.argv:
+    fps = float(sys.argv[sys.argv.index("--fps") + 1])
+cache = args[0] if args else "out/frame_states.json"
+
+states = [FrameState.from_dict(d) for d in json.load(open(cache))]
+
+
+def hands_now():
+    out = []
+    for s in table_sessions(states, video_id="eval", fps=fps):
+        out.extend(build_hands(s, fps=fps))
+    return out
+
+
+def ladder_flags(hands):
+    """How many (hand, player) rows carry an RFI or 3bet flag -- the stats the
+    gate actually blocks, as opposed to the gate itself."""
+    n = 0
+    for h in hands:
+        for row in S.rows(h):
+            if any(row.get(f) is not None for f in L.FLAGS):
+                n += 1
+    return n
+
+
+def report(name, hands):
+    clean = [h for h in hands if h.validity == "ok"]
+    testable = [h for h in clean
+                if h.commitments is not None and h.commitments.gap is not None]
+    ok = [h for h in testable if h.commitments.trusted]
+    gaps = [h.commitments.gap for h in testable]
+    print("\n%s" % name)
+    print("  %d hands, %d clean, %d with a gap to check" %
+          (len(hands), len(clean), len(testable)))
+    if testable:
+        print("  reconciled  %d/%d = %.1f%%" %
+              (len(ok), len(testable), 100 * len(ok) / len(testable)))
+        print("  gap: median %+.2f BB, |gap| median %.2f BB, %d over, %d under"
+              % (statistics.median(gaps),
+                 statistics.median([abs(g) for g in gaps]),
+                 sum(1 for g in gaps if g < -C.POT_SLACK),
+                 sum(1 for g in gaps if g > C.POT_SLACK)))
+    trimmed = [h.commitments.pre_deal_frames for h in testable
+               if h.commitments is not None]
+    if trimmed:
+        print("  deal located on %d/%d, frames dropped before it: median %g, max %g"
+              % (sum(1 for t in trimmed if t), len(trimmed),
+                 statistics.median(trimmed), max(trimmed)))
+    print("  ladder rows with a flag: %d" % ladder_flags(hands))
+    return {h.hand_id: h.commitments.trusted for h in testable}
+
+
+new = report("as the code stands (deal located, base read off the caption)",
+             hands_now())
+
+_real = C.deal_index
+C.deal_index = lambda *a, **k: None
+try:
+    old = report("before (whole span, dead money assumed)", hands_now())
+finally:
+    C.deal_index = _real
+
+gained = [k for k, v in new.items() if v and not old.get(k)]
+lost = [k for k, v in new.items() if not v and old.get(k)]
+print("\n%d hands reconcile that did not, %d stopped reconciling" %
+      (len(gained), len(lost)))
+for k in lost:
+    print("  lost: %s" % k)
