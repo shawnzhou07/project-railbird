@@ -854,9 +854,70 @@ that witnessed no action, and how many hands get positioned. Boundaries and the
 name vote are both tracker-side, so two revisions compare in seconds on the
 same frames. `scripts/eval_seats.py` is the per-seat read evaluation.
 
+
+## 13. Three flags that were asking the wrong question (2026-12-10)
+
+None of these is a threshold. Each is a rule that did not say what its own
+comment said it said, found by reading `_validity` and `_hand` against the
+record they produce rather than by measuring a rate. None is measured on the
+corpus — there is no footage in the container — so what follows is the
+mechanism and the argument, and the numbers to put beside them come from
+`flag_census.py` and a before-and-after parse.
+
+**The opening stack was decided by read one.** `_opening_stack` exists because
+taking the first readable stack is wrong, and it still took its base from
+`vals[0]`. Given `[91, 100, 100, 100]` the opening run ends at the second read
+— 100 differs from the base and the next read confirms it — so the run is the
+glitch by itself and the seat opens the hand on 91 BB at confidence 1.0. That
+number is the ceiling on what the seat can commit (`stacks` into
+`actions.reconstruct`) and the baseline behind `committed_pf`, so a wrong one
+is not cosmetic.
+
+Direction decides it, and it is a rule of the game. Chips leave a stack during
+a hand and nothing puts them back until it is over, so a settled value ABOVE
+the first read cannot be a real change and the first read is the misread. A
+settled value BELOW it can be, and usually is — it is the blind leaving the
+stack — so there the first read stands. That limit was already pinned by a
+test (`[23.2, 21.7, 21.7, 21.7]` keeps 23.2) and still is; the first attempt
+at this fix broke it, which is how the asymmetry surfaced.
+
+**The fragment detector was unreachable.** The "plate never read" fault asked
+for `dealt_in is True and has_cards is None`. `_hand` cannot produce that pair:
+`dealt_in` is True only where `any(lit)`, and a non-empty `lit` is exactly what
+makes `_still_in` return a bool rather than None. Verified by driving a session
+whose seat 4 is never judged through `build_hands` — the seat comes back
+`dealt_in=None, has_cards=None` and no fault mentions it. It now asks what the
+prose says: a plate nothing ever judged, in a hand that did not watch the
+player decline the deal.
+
+It is tagged OUTCOME, not ACTIONS, so it records without demoting. The claim is
+about what became of a player, which is what OUTCOME names; the fragments it
+was reaching for are demoted by the no-action rule below; and demoting here
+again would mostly hit long, well-read hands with one dark plate. Decided by
+the user, 2026-12-10: note the hand, do not demote it.
+
+**Only the badge channel got asked whether anything happened.** "No action of
+any kind was observed" read `hand.actions` alone — the badge channel, whose
+label is unreadable on roughly 60% of lit seat-frames, which is why
+`commitments.py` exists. A record whose badges all fell between samples but
+whose money reconciles against a separately-read pot caption has witnessed the
+hand, and `db/stats.py` already gates `_pfr` and `committed_pf` on exactly that
+`trusted` flag. Demoting those hands put them behind `validity = 'ok'` and
+discarded the stats the stack channel was built to supply.
+
+`trusted` alone is NOT the gate, and this is the part worth keeping: a record
+that opens on a fresh pot reconciles TRIVIALLY — every commitment is zero and
+the caption shows the dead money — which is precisely the sliver this fault is
+the detector for (section 10). Gating on `trusted` by itself would have hidden
+the records it must keep visible. So the money channel must have seen money
+MOVE: `raises > 0`, some seat above one big blind. Below that the channel
+cannot tell a blind from a limp, so it witnesses nothing there and the record
+stays demoted.
+
+---
 ---
 
-## 13. Pot shape is shipped, and it needs a button after all (2026-12-10)
+## 14. Pot shape is shipped, and it needs a button after all (2026-12-10)
 
 `railbird/db/potshape.py` writes one row per HAND to `hand_shape`, and
 `battery.shape_report` aggregates it. It is section 11.2's item 1, which was
@@ -923,3 +984,4 @@ hands failing the pot reconciliation alone, so expect the shaped share to be
 low until section 11.3's accounting leads are chased. The board tier should be
 near 100% regardless, and the gap between the two is the first thing to look
 at on real footage.
+
