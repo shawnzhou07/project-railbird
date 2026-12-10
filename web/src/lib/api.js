@@ -30,6 +30,18 @@ export const api = {
   hero: (videoId) => request(
     `/api/hero${videoId ? `?video_id=${encodeURIComponent(videoId)}` : ''}`),
   hand: (id) => request(`/api/hands/${id}`),
+  // Manual review. The only calls in this app that WRITE user data, which is
+  // why they are POST/DELETE against an explicit hand rather than a bulk save.
+  verifyQueue: (videoId) => request(`/api/verify/${encodeURIComponent(videoId)}`),
+  verifyHand: (videoId, handId) => request(
+    `/api/verify/${encodeURIComponent(videoId)}/${encodeURIComponent(handId)}`),
+  verifySave: (videoId, handId, body) => request(
+    `/api/verify/${encodeURIComponent(videoId)}/${encodeURIComponent(handId)}`,
+    { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body) }),
+  verifyClear: (videoId, handId) => request(
+    `/api/verify/${encodeURIComponent(videoId)}/${encodeURIComponent(handId)}`,
+    { method: 'DELETE' }),
   shape: (videoId) => request(
     `/api/shape${videoId ? `?video_id=${encodeURIComponent(videoId)}` : ''}`),
   settings: () => request('/api/settings'),

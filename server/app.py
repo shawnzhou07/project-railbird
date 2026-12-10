@@ -36,6 +36,7 @@ from railbird.export import read_hands
 from railbird.render import render
 from railbird.video import INGEST_FPS, VideoError
 
+from . import verify
 from .jobs import (Paths, abandon_orphans, register, start,
                    video_files)
 
@@ -617,6 +618,23 @@ def api_reset(confirm: str = Form("")):
     paths.ensure()
     db().close()            # recreate an empty schema so the app still serves
     return {"ok": True, "removed": removed}
+
+
+# ---------------------------------------------------------------------
+# Manual hand review. Its own module: it is the only surface here that
+# writes USER data, so it is kept where it can be tested against a temp
+# data directory rather than reaching the real corpus.
+# ---------------------------------------------------------------------
+
+def _session_lookup(video_id: str):
+    conn = db()
+    try:
+        return queries.session(conn, video_id)
+    finally:
+        conn.close()
+
+
+app.include_router(verify.build(paths, _session_lookup))
 
 
 # ---------------------------------------------------------------------

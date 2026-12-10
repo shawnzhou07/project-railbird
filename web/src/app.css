@@ -218,3 +218,17 @@ figure.ev figcaption { margin-top:.5rem; font-size:.74rem; line-height:1.5 }
 table.grid.pos { font-size:.84rem }
 .grid.pos th, .grid.pos td { padding:.4rem .45rem }
 .grid.pos td:first-child, .grid.pos th:first-child { white-space:nowrap }
+
+/* Manual review. Parse on the left, the form on the right: checking a hand
+   is comparing the two, so they have to be on screen together. */
+.review { display:grid; gap:1rem; grid-template-columns:minmax(0,1fr) minmax(0,1fr) }
+@media (max-width:1100px) { .review { grid-template-columns:1fr } }
+.review .card { margin:0 }
+.review h3 { font-size:.9rem; margin:1.4rem 0 .4rem }
+.field { display:flex; gap:.6rem; align-items:center; margin:.6rem 0 }
+.field span { color:var(--dim); font-size:.85rem; min-width:4rem }
+.field input { flex:1 }
+.street { margin-bottom:.9rem }
+.act-row { display:flex; gap:.4rem; align-items:center; margin:.25rem 0 }
+.act-row select { max-width:12rem }
+.act-row .amt { width:6rem }

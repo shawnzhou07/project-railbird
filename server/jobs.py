@@ -44,16 +44,22 @@ class Paths:
     uploads: Path
     out: Path
     db: Path
+    # Hands a person checked by hand. Deliberately NOT under out/: that
+    # folder is derived and `railbird reset` empties it, and ground truth is
+    # user data that has to survive a rebuild (CLAUDE.md's layer-2
+    # exception).
+    truth: Path
 
     @classmethod
     def under(cls, root: str | Path) -> "Paths":
         root = Path(root)
         return cls(uploads=root / "uploads", out=root / "out",
-                   db=root / "out" / "railbird.db")
+                   db=root / "out" / "railbird.db", truth=root / "truth")
 
     def ensure(self) -> "Paths":
         self.uploads.mkdir(parents=True, exist_ok=True)
         self.out.mkdir(parents=True, exist_ok=True)
+        self.truth.mkdir(parents=True, exist_ok=True)
         return self
 
 
