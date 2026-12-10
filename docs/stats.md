@@ -624,24 +624,43 @@ moving real hands' buttons to make room for the slivers. The lesson is cheap to
 state and was expensive to learn: every visible metric improving is not
 evidence, and here the independent witness was one query away.
 
-### Why no fix is shipped yet
+### The fix, and where it went
 
-The obvious rule — two adjacent records with the same steady button are one
-hand, so rejoin them — is sound in principle and was implemented and measured.
-Two reasons it is not in the tree:
+Shipped in `hand_boundaries`, as section 10 said it should be: it stops the
+second fire rather than stitching the output back together afterwards.
 
-- It needs a guard for the occluded move. The button is dark exactly when it
-  moves, so a real new hand's opening frames can still read the old button.
-  Requiring that neither record watched a move of its own handles that, and
-  `test_a_suppressed_boundary_is_moved_to_the_sweep_not_discarded` is the case
-  that proves the guard is needed.
-- It can CHAIN, and that is the blocker. If the disc detector ever locks onto a
-  static false positive, every hand in that stretch has a steady identical
-  button and the merge eats the whole session. No bound on that was found that
-  did not come down to an arbitrary duration threshold, and the rejoin alters
-  hand boundaries, which every downstream number rests on.
+The rule is that **one run of empty felt holds at most one deal, so it holds at
+most one boundary**. The sweep and the deal are two detections of the same hand
+start; no poker is played between them, so a hand that began at the sweep
+cannot begin again at the deal, and the later boundary collapses into the
+earlier one. `MERGE_S` could not express it — the gap measures 2.1s against a
+2.0s window, so it very nearly worked, which is worse than not working.
 
-So the fix belongs in `hand_boundaries` — stopping the second fire — rather
-than in stitching its output back together afterwards. The signature to hunt is
-a deal detected within a few seconds of a previous one with no intervening
-board change.
+Three guards, each a rule rather than a threshold, and together they are what
+stops the chaining that kept the rejoin-afterwards version out of the tree:
+
+- the earlier boundary must not itself be a deal — a deal starts a hand
+  outright, a sweep is only the preface to the next one;
+- the later boundary must BE a deal — a button move inside the same empty felt
+  is a new hand by the one rule the game gives exactly;
+- nothing may lie between them: no second deal, and no button move anywhere
+  across the span.
+
+Those matter because an orbit of preflop-only hands sits inside ONE run of
+empty felt — a hand that never sees a flop never puts a card on the felt — so
+the board cannot separate them and the deal and the button must.
+
+`test_the_sweep_and_the_deal_are_one_boundary_not_two` is the signature above,
+written at 8 fps because at 1 fps the merge window swallows the gap and the bug
+cannot be reproduced at all.
+`test_two_preflop_only_hands_inside_one_empty_run_stay_two_hands` is the guard.
+
+**Not yet measured on footage.** The whole of this section is a count over two
+recordings, and nothing here re-counts it: the expected move is the one the
+rejoin version scored (audit flags 24 → 6, positioned hands 44 → 62, Gate A
+33 → 41), and the lesson at the top of this section is that every visible
+metric improving is not evidence. `scripts/flag_census.py` re-runs the tracker
+over a frame-state cache and prints the census this change should move — hands
+witnessing no action, the faults by what they break, and how many hands get
+positioned — so two revisions can be compared on the same frames in seconds
+rather than a full parse.

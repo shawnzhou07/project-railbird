@@ -538,27 +538,97 @@ def hand_boundaries(obs: list[Observation], *,
     # _validity catches that from the hand itself -- the button settled in
     # two places -- which is a better place for it than bookkeeping carried
     # out of here.
+    # ONE RUN OF EMPTY FELT HOLDS AT MOST ONE DEAL, so it holds at most one
+    # boundary. This is the other half of the slide, and without it the slide
+    # bought a new fault: the sweep and the deal are two detections of the
+    # same hand start, a second or two apart, and both were kept. The dealing
+    # gap became a record of its own -- the signature, read at 8 fps
+    # (docs/stats.md section 10):
+    #
+    #     FLAG btn=1 vote=0.77 n= 13 partial dur= 2.1s board=0   <- a sliver
+    #     FLAG btn=1 vote=1.00 n=488 ok      dur=60.9s board=5   <- the hand
+    #
+    # 19 of the 24 hands the positions audit refused at 8 fps were pairs like
+    # this, and BOTH members are flagged -- the sliver because it witnessed no
+    # action, the real hand because its neighbour holds the same button, which
+    # the rules forbid. So one spurious boundary costs two hands.
+    #
+    # The repair is a rule, not a tolerance: between the sweep and the deal no
+    # poker is played, so a hand that began at the sweep cannot begin again at
+    # the deal. MERGE_S cannot express it -- the gap measures 1.6s against a
+    # 2.0s window, so it very nearly worked, which is worse than not working.
+    #
+    # THREE GUARDS, and each one is a rule rather than a threshold. They are
+    # what keeps this from CHAINING, which is what kept the rejoin-afterwards
+    # version of this repair out of the tree: an orbit of preflop-only hands
+    # sits inside ONE run of empty felt, because a hand that never sees a flop
+    # never puts a card on the felt, so the board cannot separate them.
+    #
+    #   - The earlier boundary must not itself be a deal. A deal starts a hand
+    #     outright; a sweep is only the preface to the next one. So a sweep
+    #     collapses forward into a deal and a deal never does.
+    #   - The later boundary must BE that deal. A button move inside the same
+    #     empty felt is a new hand by the one rule the game gives exactly --
+    #     the button advances one occupied seat per hand and never stands
+    #     still -- so a boundary is never collapsed into one.
+    #   - Nothing may lie between them: no second deal, and no button move
+    #     anywhere across the span. The pair this exists for share one button,
+    #     which is why the audit flagged them in the first place.
+    run_id: list[int | None] = []
+    rid = -1
+    for i, n in enumerate(board):
+        if n != 0:
+            run_id.append(None)
+            continue
+        if i == 0 or board[i - 1] != 0:
+            rid += 1
+        run_id.append(rid)
+    deals = {i for i in range(1, len(lit)) if lit[i] - lit[i - 1] >= DEAL_RISE}
+
+    def collapses_into(last_i: int | None, i: int) -> bool:
+        """Is boundary `i` the deal of the hand that began at `last_i`?"""
+        if last_i is None or last_i >= i:
+            return False
+        if last_i in deals or i not in deals:
+            return False
+        if run_id[i] is None or run_id[i] != run_id[last_i]:
+            return False
+        if any(j in deals for j in range(last_i + 1, i)):
+            return False
+        seen = {b for b in buttons[last_i:i + 1] if b is not None}
+        return len(seen) <= 1
+
     empty = [i for i in range(len(board)) if board[i] == 0]
     frame_at = {o.frame: i for i, o in enumerate(obs)}
     placed: dict[int, list[str]] = {}
     for f in sorted(reasons):
         i = frame_at[f]
         if board[i] == 0:
-            placed.setdefault(f, []).extend(reasons[f])
+            at, note = i, ""
+        else:
+            # The collapse happens HERE rather than over the finished list,
+            # because a boundary that is going to be collapsed must not become
+            # the floor a later candidate slides back to. It was: the deal
+            # collapsed into the sweep, the late button move still slid to the
+            # frame after the deal, and the sliver came back one frame shorter.
+            floor = max((frame_at[g] for g in placed), default=-1)
+            back = [j for j in empty if floor < j < i]
+            if not back:
+                continue
+            # Walk to the start of that contiguous empty run: the sweep
+            # itself, not the last moment before the next flop.
+            at = back[-1]
+            while at - 1 > floor and board[at - 1] == 0:
+                at -= 1
+            note = f" (seen at frame {f}, placed on the last empty felt)"
+        last_i = max((frame_at[g] for g in placed), default=None)
+        if collapses_into(last_i, at):
+            placed[obs[last_i].frame].extend(
+                r + f" (seen at frame {f}, the same empty felt as the hand's"
+                f" own sweep)" for r in reasons[f])
             continue
-        floor = max((frame_at[g] for g in placed), default=-1)
-        back = [j for j in empty if floor < j < i]
-        if not back:
-            continue
-        # Walk to the start of that contiguous empty run: the sweep itself,
-        # not the last moment before the next flop.
-        start_i = back[-1]
-        while start_i - 1 > floor and board[start_i - 1] == 0:
-            start_i -= 1
-        slid = obs[start_i].frame
-        placed.setdefault(slid, []).extend(
-            r + f" (seen at frame {f}, placed on the last empty felt)"
-            for r in reasons[f])
+        placed.setdefault(obs[at].frame, []).extend(
+            r + note for r in reasons[f])
     found = [Boundary(f, placed[f]) for f in sorted(placed)]
 
     merged: list[Boundary] = []

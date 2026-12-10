@@ -44,3 +44,30 @@ def test_only_the_clean_colours_may_veto():
     assert match_action("(Fos", CLASS_PASSIVE) == "fold"    # amber abstains
     # A veto never touches an EXACT read: the text is the specific claim.
     assert match_action("Fold", CLASS_AGGRESSIVE) == "fold"
+
+
+# --- Plate border, interleaved ------------------------------------------------
+
+def test_a_border_is_stripped_however_many_glyphs_it_has():
+    """Real reads from the corpus, plus the shape a single pass could not
+    reach. The border is drawn either side of the plate and is swept into the
+    crop; it is not one glyph, so stripping it once stops at the first space
+    and seals the rest in. A name that keeps a bracket resolves as a player of
+    its own and splits that opponent's hands in two.
+    """
+    from railbird.seats import strip_name_border
+    for text, want in (("| Mathew Lewis |", "Mathew Lewis"),
+                       ("\\\\D1G1TALHUMAN}", "D1G1TALHUMAN"),
+                       ("PipinoPequet}", "PipinoPequet"),
+                       ("| [Lady1103] |", "Lady1103"),
+                       ("{ \\\\Fish_Slayer88/ }", "Fish_Slayer88")):
+        assert strip_name_border(text) == want, (text, strip_name_border(text))
+
+
+def test_a_username_is_never_tidied_up():
+    """Usernames really do carry punctuation, so only the listed border
+    glyphs go. A blanket strip of non-alphanumerics would corrupt genuine
+    names to clean up an artefact."""
+    from railbird.seats import strip_name_border
+    for text in ("Tony @_@", "Moniu@", "DaLang@888&", "Zayveapoker_777"):
+        assert strip_name_border(text) == text, text
