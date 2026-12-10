@@ -1085,20 +1085,59 @@ position and is available on strictly fewer hands than the amount won.
 `Rake`/`MGR` are not rendered anywhere on the felt; the rake is inside every
 net here, as it is in a real win rate, and cannot be separated out.
 
-**Nothing below is measured — there is no footage in this container.** The
-numbers to get first, in order:
+**Measured 2026-12-10**, 10 artifacts, 1507 hands, on the machine that holds
+the corpus. `scripts/pot_census.py` prints all of it and needs no re-parse,
+since attribution reads only the opening stacks and the pot caption that every
+artifact already carries:
 
-- **Attribution coverage**: of clean hands with a successor, how many pass all
-  three checks. Check 1 is the one to watch, since a seat that stands up
-  between hands refuses an otherwise sound hand.
-- **How many hands fail only on the margin**, i.e. have a positive net below
-  it. That is the share of pots too small to attribute, and it should be close
-  to the share of walked and limped blinds.
-- **Agreement with the commitments channel**, which is the only independent
-  witness available: on a hand that ended preflop, the winner's net should
-  equal the dead money plus every other seat's commitment, less rake. That is
-  a real cross-check of pot attribution against preflop money and it needs no
-  ground truth.
+    python scripts/pot_census.py out/*.jsonl
+
+    1507 hands, 656 ok, 656 with a successor at the same table
+    attributed: 181 of 656 payable (28%)
+
+    refusals, by what refused them:
+       173   26%  did not pair
+       172   26%  sum to
+        86   13%  margin
+        43    7%  top-up or a misread
+         1    0%  pot was never read
+
+    hands whose only fault is the ~1.1 BB margin: 21 (3%)
+      largest rise in them: median +0.50, max +1.20 BB
+
+    preflop cross-check against the commitment channel: 36 hands
+      net minus expected: median -0.40 BB, 34 of 36 inside 1.2 BB
+      worst: -5.30 / +0.10 BB
+
+Three readings of that, in the order they matter.
+
+**The cross-check passed, and it is the first non-self-referential check the
+money in this project has had.** On the 36 hands that ended before a flop,
+where the commitment channel can independently say what the winner should have
+netted -- the dead money plus every other seat's chips -- 34 of 36 agree
+inside 1.2 BB, which is the blind-phase margin itself. The two channels share
+no inputs: one reads commitments inside the preflop span and checks them
+against the pot caption, the other subtracts two opening stacks a hand apart.
+A median of -0.40 BB is the rake sitting where the rake should be. The single
+outlier at -5.30 BB is the one hand to look at before any of this is believed
+further, and it has not been looked at.
+
+**28% coverage, so every number here rests on 181 hands.** bb/100 in
+particular must say so wherever it is shown; its own `min_n` is tens of
+thousands, so the page greys it out, which is the right behaviour rather than
+something to route around.
+
+**The refusals are two roughly equal piles, so there is no single gate to
+open.** "Did not pair" and the sum check are a quarter each and want
+different work. The census now breaks both down -- which of the four pairing
+causes, and the SIZE of the sum gap, since a gap inside a blind is a read
+while a gap of fifty is a player cashing out -- and cross-tabs attribution
+against `commitments.trusted`. That last cell is the question to settle
+first: if both gates are the same unreadable chip label, then section 11.3's
+accounting leads lift this family too and it is not separate work.
+
+Still unmeasured:
+
 - **bb/100 on the hero**, which is the one number in this project that has an
   external check: the hero knows what they won.
 
@@ -1274,6 +1313,14 @@ changes, each resting on corroboration rather than on a looser tolerance:
   of the tenth. The competing explanation needs the stacks to be wrong by nine
   tenths of the pot and then to land on that one number. Repaired hands carry
   `pot_slip`, so they can be put back.
+
+The same vote now bounds every POSTFLOP street. `_opening_caption` took the
+street's first readable frame, and a street's opening caption bounds two
+streets -- its own money from below and the previous street's from above -- so
+one misread frame cost two streets' worth of the ~25 stats that `db/post.py`
+and `db/paths.py` ship. It is the street's plateau instead, by the same
+argument: the caption does not move until the street is swept. The last
+street's award caption is corroborated like the preflop one.
 
 **Still open, found while in here:** `actions.py` asks the same caption for
 `room`, so a 10x reading there makes room look enormous and lets
