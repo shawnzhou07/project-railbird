@@ -71,6 +71,12 @@ export default function Ingest() {
         usually several files. They upload together and parse one after
         another; a file that cannot be read reports itself and the rest still
         go.</p>
+        <p className="note">Recordings already on this machine do not need
+        uploading. An upload copies every file into the data directory before
+        the first frame is read, and a whole sitting is often too large for
+        one request. From the repo, <code>railbird ingest /path/to/folder</code>{' '}
+        registers each file where it already sits and runs the same parse this
+        page runs, with progress showing up here.</p>
         <p className="note">Sampling is fixed at {fps ? `${fps} fps` : 'one rate'} and
         there is nothing to choose. It costs roughly 45 minutes per hour of
         footage — deliberately slow. The rate was 2 fps, which costs 12, and it

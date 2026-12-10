@@ -294,6 +294,40 @@ def evidence_crop(name: str):
 # Ingest
 # ---------------------------------------------------------------------
 
+
+# A browser upload of a sitting is the one request in this app big enough to
+# fail in the HTTP layer rather than in ours. Twenty-three recordings chosen
+# at once came back as "There was an error parsing the body" and nothing was
+# ingested: the multipart parser gave up before a single byte reached the
+# handler above, so none of its per-file error reporting ran.
+#
+# The failure cannot be prevented here -- it happens while the request body is
+# being read -- but it can stop being mysterious, and it has an answer that is
+# better than a smaller batch: the recordings are already on this machine, and
+# nothing about ingest needs them copied into the data directory first.
+try:
+    from starlette.formparsers import MultiPartException
+except ImportError:                                  # older starlette
+    MultiPartException = None
+
+if MultiPartException is not None:
+    @app.exception_handler(MultiPartException)
+    async def _upload_body_failed(request, exc):     # noqa: ANN001
+        return JSONResponse(
+            status_code=413,
+            content={"detail":
+                     "The upload could not be read. A browser upload copies "
+                     "every file into the data directory before anything is "
+                     "parsed, and a whole sitting is usually too large for "
+                     "one request.\n\n"
+                     "Recordings already on this machine do not need "
+                     "uploading at all. From the repo:\n\n"
+                     "    railbird ingest /path/to/folder\n\n"
+                     "It registers each file where it already sits, parses "
+                     "them one after another with the same code this page "
+                     "runs, and the progress shows up here.",
+                     "upload_too_large": True})
+
 @app.post("/api/upload")
 async def upload(files: list[UploadFile] = File(...)):
     """Ingest one or more recordings. A session is usually several files.

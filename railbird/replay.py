@@ -222,8 +222,9 @@ class Writer:
     nowhere to write its notes either.
     """
 
-    def __init__(self, path: str | Path | None):
+    def __init__(self, path: str | Path | None, *, append: bool = False):
         self.path = Path(path) if path is not None else None
+        self._mode = "at" if append else "wt"
         self._fh = None
         self.frames = 0
 
@@ -233,7 +234,7 @@ class Writer:
             # Not "wb": the whole value of this file is being able to open
             # what a dead parse left behind, and a gzip stream closed by
             # SIGKILL is still readable up to its last flushed member.
-            self._fh = gzip.open(self.path, "wt", encoding="utf-8")
+            self._fh = gzip.open(self.path, self._mode, encoding="utf-8")
         return self
 
     def write(self, state: FrameState) -> None:

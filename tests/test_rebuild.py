@@ -11,6 +11,7 @@ the states in memory.
 
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -33,7 +34,7 @@ def _seat(i, name, stack, *, lit=True, dealer=False):
 def _states():
     """One table, a hand that reaches a flop and ends."""
     rows = []
-    for f in range(1, 31):
+    for f in range(30):          # 0-based, as read_states numbers them
         board = FLOP if f > 15 else []
         seats = [_seat(1, "alice", 100.0, dealer=True),
                  _seat(2, "bob", 98.0),
@@ -93,3 +94,106 @@ def test_a_notes_file_with_no_states_is_an_error_not_an_empty_parse(tmp_path):
         assert "nothing to rebuild" in str(exc)
     else:
         raise AssertionError("an empty notes file must not rebuild silently")
+
+
+# ------------------------------------------------- what the artifact keeps
+#
+# Everything the newest stats read is computed inside `track`, which both
+# `parse` and `rebuild` call -- but it only reaches a stat if it survives the
+# round trip through the JSONL, and `Hand.from_dict` now DROPS fields it does
+# not recognise. That tolerance is what let the corpus load at all, and it is
+# also exactly how a nested field could start vanishing without a word. So
+# the things a re-parse is being run FOR get a test of their own.
+
+def test_the_artifact_keeps_everything_the_new_stats_read():
+    from railbird.model import (Commitments, Hand, PotResult, SeatCommitment,
+                                SeatNet, Step)
+
+    h = Hand(hand_id="h", video_id="v", table_session_id="s", table=T,
+             frame_start=0, frame_end=9, hero_seat=3)
+    h.commitments = Commitments(
+        trusted=True, raises=2, aggressor_seat=1,
+        seats=[SeatCommitment(seat=1, amount=9.0, rung=2, settled_frame=7,
+                              steps=[Step(frame=3, amount=3.0),
+                                     Step(frame=7, amount=9.0)])])
+    h.street_commitments = [Commitments(
+        trusted=True, seats=[SeatCommitment(seat=1, amount=4.0)])]
+    h.pot_result = PotResult(trusted=True, nets=[SeatNet(seat=1, net=12.5)])
+
+    back = Hand.from_dict(h.to_dict())
+
+    assert back.hero_seat == 3
+    # The trajectory: the levels a seat passed through and when. This is what
+    # names every rung's raiser instead of only the top one, and it is the
+    # whole reason a re-parse is worth running.
+    steps = back.commitments.seats[0].steps
+    assert [(s.frame, s.amount) for s in steps] == [(3, 3.0), (7, 9.0)]
+    assert back.commitments.raises == 2
+    assert back.commitments.aggressor_seat == 1
+    # The money on the later streets, which the postflop battery reads.
+    assert back.street_commitments[0].seats[0].amount == 4.0
+    # And who won, which every rate in the money family reads.
+    assert back.pot_result.trusted is True
+    assert back.pot_result.nets[0].net == 12.5
+
+
+# ------------------------------------------------------------- resuming
+
+def test_a_resumed_parse_reads_only_the_frames_it_has_not_got(tmp_path,
+                                                              monkeypatch):
+    """The saving is the whole point: a parse that died at frame 20 of 30
+    must open the video at 20, not at 0."""
+    from railbird import pipeline
+
+    states = _states()
+    out = tmp_path / "v1.jsonl"
+    notes = replay.notes_path(out)
+    replay.write_states(notes, states[:20])
+
+    opened = {}
+
+    def fake_read_states(path, *, fps, start, duration, info, on_progress,
+                         workers):
+        opened["start"] = start
+        # The tail, renumbered as a fresh read would be: frame_index counts
+        # sampled frames from where the video was opened.
+        for i, st in enumerate(states[20:]):
+            st.frame_index = i
+            yield st
+
+    monkeypatch.setattr(pipeline, "read_states", fake_read_states)
+    monkeypatch.setattr(pipeline, "probe",
+                        lambda p: SimpleNamespace(video_id="v1", duration=30.0,
+                                                  width=1436, height=1052))
+
+    result = pipeline.parse("nonexistent.mov", out=out, fps=8.0,
+                            link_players=False, resume=True)
+
+    assert opened["start"] == 20 / 8.0, "the video must be opened at the cut"
+    assert result.frames_read == 30
+    # Numbering continues across the join: hand ids are derived from frame
+    # indices, and two hands numbered alike is not a downstream problem.
+    back, _ = replay.load(notes)
+    assert len(back) == 30
+    assert [s.frame_index for s in back] == list(range(30))
+
+
+# -------------------------------------------------------- ingest in place
+
+def test_ingest_reads_a_folder_of_recordings_and_leaves_them_there(tmp_path):
+    """The point of the command: the file is parsed where it already is.
+
+    Twenty-three recordings on the same disk as the data directory were being
+    copied into it by a browser upload before the first frame was read.
+    """
+    from railbird.cli import _video_files
+
+    (tmp_path / "a.mov").write_bytes(b"")
+    (tmp_path / "b.MP4").write_bytes(b"")
+    (tmp_path / "notes.txt").write_text("not a recording")
+    (tmp_path / "sub").mkdir()
+
+    found = _video_files([str(tmp_path)])
+
+    assert [p.name for p in found] == ["a.mov", "b.MP4"]
+    assert all(p.parent == tmp_path for p in found), "no copy, no move"

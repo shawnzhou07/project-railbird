@@ -65,7 +65,8 @@ def cmd_parse(args) -> int:
     result = parse(args.video, out=out, start=args.start,
                    duration=args.duration, on_progress=_progress(started),
                    workers=args.workers, link_players=not args.no_link,
-                   evidence_dir=evidence_dir)
+                   evidence_dir=evidence_dir, resume=args.resume,
+                   on_phase=lambda name: sys.stderr.write(f"\n{name}\n"))
     sys.stderr.write("\n")
 
     counts = result.validity_counts
@@ -161,6 +162,81 @@ def replay_artifact(notes: Path) -> Path:
     return notes.parent / (notes.name[:-len(".notes.jsonl.gz")] + ".jsonl")
 
 
+def cmd_ingest(args) -> int:
+    """Parse recordings WHERE THEY ARE, with no copy and no browser.
+
+    The web page ingests by upload: the browser POSTs each file and the
+    server streams it into the data directory before anything is parsed.
+    For one recording off a phone that is the right shape. For a sitting
+    already sitting on the same disk it is a pure waste -- twenty-three
+    files of several gigabytes each, copied from one folder to another on
+    the same machine, before the first frame is read.
+
+    This registers each file at the path it already occupies -- the `videos`
+    row has carried a path all along -- and runs the same job the web worker
+    runs, so the ingest page shows the same progress and the same errors.
+    Serially and in the foreground, which is also the point: the five
+    recordings lost in this corpus died because a reloading web worker took
+    its jobs down with it.
+    """
+    from server import jobs
+
+    root = Path(args.data).expanduser() if args.data else _data_root()
+    paths = jobs.Paths.under(root).ensure()
+    videos = _video_files(args.paths)
+    if not videos:
+        print("no video files in " + ", ".join(args.paths), file=sys.stderr)
+        return 1
+
+    print(f"{len(videos)} recording(s) -> {root}")
+    failed = 0
+    for n, video in enumerate(videos, 1):
+        print(f"\n[{n}/{len(videos)}] {video.name}")
+        try:
+            video_id = jobs.register(paths, video)
+        except Exception as exc:                     # unreadable file
+            print(f"  cannot read: {exc}", file=sys.stderr)
+            failed += 1
+            continue
+        jobs.run(paths, video_id, video, workers=args.workers,
+                 link_players=not args.no_link, resume=not args.restart)
+        row = _video_row(paths.db, video_id)
+        print(f"  {row['status']}" + (f": {row['error']}" if row["error"] else ""))
+        failed += row["status"] != "done"
+    print(f"\n{len(videos) - failed} of {len(videos)} parsed")
+    return 1 if failed else 0
+
+
+def _data_root() -> Path:
+    """Where the web app keeps its data, without importing the app."""
+    import os
+    return Path(os.environ.get("RAILBIRD_DATA",
+                               Path.home() / "railbird-data")).expanduser()
+
+
+def _video_files(paths: list[str]) -> list[Path]:
+    suffixes = {".mov", ".mp4", ".m4v", ".mkv", ".avi"}
+    out: list[Path] = []
+    for raw in paths:
+        p = Path(raw).expanduser()
+        if p.is_dir():
+            out += sorted(f for f in p.iterdir()
+                          if f.is_file() and f.suffix.lower() in suffixes)
+        elif p.is_file():
+            out.append(p)
+    return out
+
+
+def _video_row(db: Path, video_id: str):
+    conn = connect(db)
+    try:
+        return conn.execute(
+            "SELECT status, error FROM videos WHERE video_id=?",
+            (video_id,)).fetchone()
+    finally:
+        conn.close()
+
+
 def cmd_render(args) -> int:
     hands = list(read_hands(args.jsonl))
     if args.hand:
@@ -250,7 +326,21 @@ def build_parser() -> argparse.ArgumentParser:
                    help="skip saving cropped source regions for doubtful fields")
     p.add_argument("--no-link", action="store_true",
                    help="skip opponent identity resolution (registry.py seam)")
+    p.add_argument("--resume", action="store_true",
+                   help="continue a parse that died, from the frames it kept")
     p.set_defaults(func=cmd_parse)
+
+    p = sub.add_parser("ingest",
+                       help="parse recordings in place, no upload and no copy")
+    p.add_argument("paths", nargs="+", help="video files, or folders of them")
+    p.add_argument("--data", help="data directory (default: $RAILBIRD_DATA "
+                                  "or ~/railbird-data)")
+    p.add_argument("--workers", type=int, default=None)
+    p.add_argument("--restart", action="store_true",
+                   help="re-read frames a previous attempt already kept")
+    p.add_argument("--no-link", action="store_true",
+                   help="skip opponent identity resolution (registry.py seam)")
+    p.set_defaults(func=cmd_ingest)
 
     p = sub.add_parser("rebuild", help="notes -> hand records, without the video")
     p.add_argument("notes", help="a .notes.jsonl.gz, or a directory of them")

@@ -147,6 +147,25 @@ def read_states(path: str | Path, *, fps: float = INGEST_FPS, start: float = 0.0
             yield _finish()
 
 
+def _resume(notes: Path | None, phase) -> tuple[list, int]:
+    """The frames a dead parse already read, and how many there were.
+
+    The notes file is rewritten from what was readable before anything is
+    appended to it. A parse killed mid-write leaves a line half-finished and
+    a gzip stream with no trailer; appending after either would bury the good
+    frames behind a broken one.
+    """
+    if notes is None or not notes.exists():
+        return [], 0
+    prior, report = replay.load(notes)
+    if not prior:
+        return [], 0
+    phase(f"resuming after {len(prior)} frames already read")
+    if report.truncated:
+        replay.write_states(notes, prior)
+    return prior, len(prior)
+
+
 def parse(path: str | Path, *, out: str | Path | None = None,
           fps: float = INGEST_FPS,
           start: float = 0.0, duration: float | None = None,
@@ -154,6 +173,7 @@ def parse(path: str | Path, *, out: str | Path | None = None,
           workers: int | None = None,
           link_players: bool = True,
           evidence_dir: str | Path | None = None,
+          resume: bool = False,
           on_phase=None) -> ParseResult:
     """Parse a video into hand records, optionally writing the JSONL artifact.
 
@@ -164,6 +184,14 @@ def parse(path: str | Path, *, out: str | Path | None = None,
     INGEST_FPS is a measurement and has to be repeatable. Nothing in the
     product sets it: the CLI and the web app offer no rate to choose, on
     ingest or on re-ingest.
+
+    `resume=True` picks a dead parse up where it stopped. The frames already
+    in the notes file are taken as read and the video is opened at the next
+    one, which is the whole saving: frame reading is nearly all of the cost,
+    and five of the fifteen recordings in the data directory died partway and
+    kept nothing. It is deliberately opt-in -- silently continuing a file
+    found on disk would make "parse this video" mean something different
+    depending on what a previous run left behind.
 
     `on_phase(name)` names the stage about to run. Reading frames is only the
     first of five, and it is the only one `on_progress` covers -- the evidence
@@ -184,13 +212,24 @@ def parse(path: str | Path, *, out: str | Path | None = None,
     # file is what makes a parsed recording re-measurable afterwards
     # (railbird/replay.py).
     notes = replay.notes_path(out) if out is not None else None
-    states = []
-    with replay.Writer(notes) as notebook:
-        for state in read_states(path, fps=fps, start=start, duration=duration,
-                                 info=info, on_progress=on_progress,
-                                 workers=workers):
-            states.append(state)
-            notebook.write(state)
+    states, from_notes = _resume(notes, phase) if resume else ([], 0)
+    # Where the video is opened, which is NOT `start`: that is the user's
+    # offset into the recording and is still what the evidence pass needs.
+    seek = start + from_notes / fps
+    left = None if duration is None else max(0.0, duration - from_notes / fps)
+    with replay.Writer(notes, append=from_notes > 0) as notebook:
+        if left is None or left > 0:
+            for state in read_states(path, fps=fps, start=seek, duration=left,
+                                     info=info, on_progress=on_progress,
+                                     workers=workers):
+                # Frame indices count SAMPLED frames from the start of the
+                # parse, so a resumed frame carries on the run's numbering
+                # rather than restarting at zero -- hand ids are derived from
+                # them, and two hands numbered alike is not a thing to fix
+                # downstream.
+                state.frame_index += from_notes
+                states.append(state)
+                notebook.write(state)
     phase("tracking hands")
     sessions, hands = track(states, info.video_id, fps=fps)
     for h in hands:

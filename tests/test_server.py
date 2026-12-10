@@ -807,3 +807,24 @@ def test_api_shape_is_not_behind_the_registry_seam():
     assert client.get(f"/api/shape?video_id={VIDEO}").json()["shape"]["hands"]["ok"] == 1
     assert client.get("/api/shape?video_id=nope").status_code == 404
     print("api shape                ok (hand-level, no registry, gates counted)")
+
+
+def test_an_upload_too_big_to_parse_says_what_to_do_instead():
+    """Twenty-three recordings chosen at once came back as "There was an
+    error parsing the body" and ingested nothing: the multipart parser gives
+    up before the handler runs, so none of its per-file reporting happens.
+    The answer is not a smaller batch -- the files are already on the disk
+    the data directory is on -- so the error has to say so."""
+    from starlette.formparsers import MultiPartException
+
+    from server import app as app_mod
+
+    handler = app_mod.app.exception_handlers.get(MultiPartException)
+    assert handler is not None, "a body that fails to parse must be handled"
+
+    import asyncio
+    resp = asyncio.run(handler(None, MultiPartException("too big")))
+    assert resp.status_code == 413
+    body = resp.body.decode()
+    assert "railbird ingest" in body
+    assert "do not need" in body

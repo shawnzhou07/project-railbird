@@ -78,7 +78,8 @@ def register(paths: Paths, video_path: Path) -> str:
 
 
 def run(paths: Paths, video_id: str, video_path: Path, *, fps: float = INGEST_FPS,
-        workers: int | None = None, link_players: bool = True) -> None:
+        workers: int | None = None, link_players: bool = True,
+        resume: bool = False) -> None:
     """Parse one video to completion, updating its row as it goes."""
     conn = connect(paths.db)
     last = [0.0]
@@ -129,7 +130,7 @@ def run(paths: Paths, video_id: str, video_path: Path, *, fps: float = INGEST_FP
         # videos whose flagged fields could never be reviewed at all.
         result = parse(video_path, out=out, fps=fps, workers=workers,
                        link_players=link_players, on_progress=on_progress,
-                       on_phase=on_phase,
+                       on_phase=on_phase, resume=resume,
                        evidence_dir=paths.out / "evidence")
         # Reload the WHOLE corpus, not just the video that was parsed. An
         # opponent is only linked across recordings by a resolution that can
