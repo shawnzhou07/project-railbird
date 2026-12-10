@@ -12,14 +12,15 @@ from pathlib import Path
 
 from ..export import read_hands
 from ..model import Hand
+from . import potshape
 from . import stats as stats_mod
 
 SCHEMA = Path(__file__).with_name("schema.sql")
 
 # Rebuilt from JSONL. Anything not listed here is user data and is kept.
 DERIVED_TABLES = [
-    "evidence", "occlusions", "actions", "hand_player_stats", "hand_players",
-    "player_observations", "hands", "table_sessions", "videos",
+    "evidence", "occlusions", "actions", "hand_player_stats", "hand_shape",
+    "hand_players", "player_observations", "hands", "table_sessions", "videos",
 ]
 
 # The same list without `videos`. A corpus reload replays every artifact, but
@@ -330,6 +331,17 @@ def _load_hand(conn, hand: Hand, seen_videos: set[str], seen_sessions: set[str])
             f"INSERT OR REPLACE INTO hand_player_stats ({cols}) VALUES ({marks})",
             tuple(r[c] for c in stats_mod.COLUMNS),
         )
+
+    # Pot shape: one row per hand, no player involved. Written here rather
+    # than queried on demand for the same reason the flags are -- it is
+    # derived from the record in the same pass that wrote it.
+    shape = potshape.row(hand)
+    scols = ",".join(potshape.COLUMNS)
+    conn.execute(
+        f"INSERT OR REPLACE INTO hand_shape ({scols}) "
+        f"VALUES ({','.join('?' * len(potshape.COLUMNS))})",
+        tuple(shape[c] for c in potshape.COLUMNS),
+    )
 
     for a in hand.actions:
         conn.execute(

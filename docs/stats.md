@@ -769,7 +769,7 @@ steal family, all from footage already parsed.
    ladder stat is running on roughly two thirds of the sample it should have.
    Already diagnosed down to the signature to hunt.
 4. **Pot attribution from stack deltas across the hand boundary** (Gate C).
-   SHIPPED 2026-12-10 -- see section 13.
+   SHIPPED 2026-12-10 -- see section 15.
    Stacks are read per seat per frame and consecutive hands at a table are
    already paired, so the seat whose stack rises at the boundary is the
    winner. This is the whole money family — Win %, W$SD, W$WSF, bb/100 —
@@ -855,9 +855,140 @@ that witnessed no action, and how many hands get positioned. Boundaries and the
 name vote are both tracker-side, so two revisions compare in seconds on the
 same frames. `scripts/eval_seats.py` is the per-seat read evaluation.
 
+
+## 13. Three flags that were asking the wrong question (2026-12-10)
+
+None of these is a threshold. Each is a rule that did not say what its own
+comment said it said, found by reading `_validity` and `_hand` against the
+record they produce rather than by measuring a rate. None is measured on the
+corpus — there is no footage in the container — so what follows is the
+mechanism and the argument, and the numbers to put beside them come from
+`flag_census.py` and a before-and-after parse.
+
+**The opening stack was decided by read one.** `_opening_stack` exists because
+taking the first readable stack is wrong, and it still took its base from
+`vals[0]`. Given `[91, 100, 100, 100]` the opening run ends at the second read
+— 100 differs from the base and the next read confirms it — so the run is the
+glitch by itself and the seat opens the hand on 91 BB at confidence 1.0. That
+number is the ceiling on what the seat can commit (`stacks` into
+`actions.reconstruct`) and the baseline behind `committed_pf`, so a wrong one
+is not cosmetic.
+
+Direction decides it, and it is a rule of the game. Chips leave a stack during
+a hand and nothing puts them back until it is over, so a settled value ABOVE
+the first read cannot be a real change and the first read is the misread. A
+settled value BELOW it can be, and usually is — it is the blind leaving the
+stack — so there the first read stands. That limit was already pinned by a
+test (`[23.2, 21.7, 21.7, 21.7]` keeps 23.2) and still is; the first attempt
+at this fix broke it, which is how the asymmetry surfaced.
+
+**The fragment detector was unreachable.** The "plate never read" fault asked
+for `dealt_in is True and has_cards is None`. `_hand` cannot produce that pair:
+`dealt_in` is True only where `any(lit)`, and a non-empty `lit` is exactly what
+makes `_still_in` return a bool rather than None. Verified by driving a session
+whose seat 4 is never judged through `build_hands` — the seat comes back
+`dealt_in=None, has_cards=None` and no fault mentions it. It now asks what the
+prose says: a plate nothing ever judged, in a hand that did not watch the
+player decline the deal.
+
+It is tagged OUTCOME, not ACTIONS, so it records without demoting. The claim is
+about what became of a player, which is what OUTCOME names; the fragments it
+was reaching for are demoted by the no-action rule below; and demoting here
+again would mostly hit long, well-read hands with one dark plate. Decided by
+the user, 2026-12-10: note the hand, do not demote it.
+
+**Only the badge channel got asked whether anything happened.** "No action of
+any kind was observed" read `hand.actions` alone — the badge channel, whose
+label is unreadable on roughly 60% of lit seat-frames, which is why
+`commitments.py` exists. A record whose badges all fell between samples but
+whose money reconciles against a separately-read pot caption has witnessed the
+hand, and `db/stats.py` already gates `_pfr` and `committed_pf` on exactly that
+`trusted` flag. Demoting those hands put them behind `validity = 'ok'` and
+discarded the stats the stack channel was built to supply.
+
+`trusted` alone is NOT the gate, and this is the part worth keeping: a record
+that opens on a fresh pot reconciles TRIVIALLY — every commitment is zero and
+the caption shows the dead money — which is precisely the sliver this fault is
+the detector for (section 10). Gating on `trusted` by itself would have hidden
+the records it must keep visible. So the money channel must have seen money
+MOVE: `raises > 0`, some seat above one big blind. Below that the channel
+cannot tell a blind from a limp, so it witnesses nothing there and the record
+stays demoted.
+
+---
 ---
 
-## 13. Gate C is shipped, from the stacks rather than from a showdown (2026-12-10)
+## 14. Pot shape is shipped, and it needs a button after all (2026-12-10)
+
+`railbird/db/potshape.py` writes one row per HAND to `hand_shape`, and
+`battery.shape_report` aggregates it. It is section 11.2's item 1, which was
+ranked first on stats-per-unit-work, and the ranking held: no new CV, no
+detector, no attribution, and it is the only part of the battery that is not
+behind the registry seam — nothing in it is keyed on a `player_id`, so it is
+the one statistics page that still answers with `--no-link`. It is served at
+`/api/shape` (optionally per recording) and shown at `/shape`.
+
+What is computed:
+
+- **Shape shares** — walk / limped / single-raised / 3bet / 4bet+, as a share
+  of the hands whose shape is readable, plus the number of limpers.
+- **Streets reached** — flop, turn, river, showdown; and the showdown rate
+  again over the hands that saw a flop, which is the pool number WTSD is a
+  per-player version of.
+- **Pot size** in big blinds: median, quartiles and mean, overall and PER
+  SHAPE. Per shape is the half worth having — an overall median mixes a walk
+  with a 4bet pot and describes neither.
+- **Players dealt and players on the flop**, and hands per TABLE-hour.
+
+### The correction to 11.2
+
+Item 1 said pot shape needs "no named raiser or even a button", and the
+second half of that is wrong. It was written against `commitments.raises`,
+which counts rungs in stack FALLS, and the blind offset found the same day
+(section 11, `db/stats._ladder`) says a fall is one blind short of a total for
+the two blinds. A big blind that called an open to 3 falls 2, lands on a rung
+of its own, and the hand reads as a 3bet pot — in the commonest preflop spot
+there is. Rungs are therefore counted off TOTAL commitments, totals need the
+blinds located, and that needs the position. So the shape tier inherits both
+money-channel gates: the stacks must reconcile with the pot caption AND the
+button must have been corroborated.
+
+The board tier does not. `reached_flop/turn/river`, `n_flop` and `n_showdown`
+come off the board and the same presence `saw_flop` already uses, so they are
+gated on nothing and are filled for every clean hand — the widest-coverage
+numbers in the project, and the first ones here that do not shrink when the
+money channel has a bad day.
+
+A hand with no shape carries `unshaped_reason` naming the gate that refused
+it, and the report lists them by count. That is the same rule as the `None`
+third value in `db/stats.py`: the share of hands each gate costs is a number
+on the page rather than a silence, so nobody has to guess whether the shares
+describe the session or describe the hands that happened to reconcile.
+
+### Not computed, and why
+
+- **Hands per orbit.** It needs the hands at one table to be consecutive, and
+  a table drops out of the window whenever it is covered or retiled. The gaps
+  are not measured, so hands per table-hour is the honest version — and it is
+  a lower bound, since an unmeasured gap sits inside the span.
+- **Pot won, bb/100.** Gate C, unchanged: the pot size is read off the felt,
+  not attributed to anybody. Section 11.2 item 4 is the way in.
+
+### Unmeasured on footage
+
+Every number above is exercised on synthetic hands only (`tests/
+test_potshape.py`, 17 tests). No corpus was reachable from the container that
+built this, so what is NOT known is the thing that decides whether the shape
+tier is usable: what share of clean hands pass both gates. `db/stats._ladder`
+already refused on the same two gates, and section 9 counts 51 of 68 clean
+hands failing the pot reconciliation alone, so expect the shaped share to be
+low until section 11.3's accounting leads are chased. The board tier should be
+near 100% regardless, and the gap between the two is the first thing to look
+at on real footage.
+
+---
+
+## 15. Gate C is shipped, from the stacks rather than from a showdown (2026-12-10)
 
 `railbird/pots.py` attributes the pot, and **Win %, W$SD, W$WSF and bb/100
 are live**. Section 11.2 ranked this fourth and called it "pot attribution
@@ -876,7 +1007,7 @@ list IS contiguity at the table. `net` is not an approximation of PT3's
 included, which is also exactly what bb/100 is the mean of. No showdown
 detector, no hole cards, no winner read off the felt.
 
-### 13.1 The blind-phase ambiguity, and why it is not corrected
+### 15.1 The blind-phase ambiguity, and why it is not corrected
 
 Hand records begin at the sweep, so a seat's opening run of stack reads can
 fall either side of the blinds going up, per hand and per seat. So every
@@ -897,7 +1028,7 @@ It is reported rather than corrected, for two reasons:
   blind, hence its position, hence a corroborated button — throwing away a
   third of the hands (section 10) to fix an error that cancels.
 
-### 13.2 What it refuses, which is the whole design
+### 15.2 What it refuses, which is the whole design
 
 A stack that rises looks identical whether it was paid a pot, topped up,
 rebought, or misread. Three checks, all arithmetic over the same hand, and
@@ -918,7 +1049,7 @@ wrong. The nets are still written to the record either way, with the refusal
 reason, and `render.py` prints both, because a refusal says the stacks did
 not add up and that is a parse worth looking at.
 
-### 13.3 What is still blocked, and what to measure next
+### 15.3 What is still blocked, and what to measure next
 
 `amount_blind` ("Without Blind") needs each seat's posted blind, so it needs
 position and is available on strictly fewer hands than the amount won.

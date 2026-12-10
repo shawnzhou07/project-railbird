@@ -14,6 +14,7 @@ export default function App() {
         <nav className="top">
           <NavLink to="/" end>sessions</NavLink>
           <NavLink to="/opponents">opponents</NavLink>
+          <NavLink to="/shape">pot shape</NavLink>
           <NavLink to="/ingest">ingest</NavLink>
           <NavLink to="/settings" title="settings" aria-label="settings">⚙</NavLink>
         </nav>
