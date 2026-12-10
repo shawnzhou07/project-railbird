@@ -1337,7 +1337,19 @@ whole preflop commitment read exactly and a missed chip label moves the seat
 off the one-big-blind rung. 73.7% fold-to-a-raise from the blinds is the
 right order; 7.2% showdown over hands dealt is plausible for 9-max.
 
-### 18.2 Where the sample goes
+### 18.2 3Bet% is not void-limited, it is event-limited
+
+    3bet: 8 attributed over 598 opportunity rows = 1.3%
+          9 seat-rows voided, on 1 hand, against 8 hands with an attributed 3bet
+
+There is no `p_3bet_k` column; the denominator is `p_3bet_opp` and the hole
+is `p_3bet_void`. The hole is small — one hand in nine that held a 3bet could
+not be pinned on a seat — so the lower bound in section 11 is nearly tight and
+voiding is not what is wrong with this stat. Eight events in ten recordings
+is. 3Bet% should not be shown per opponent at this corpus size, and the fix is
+more footage, not more attribution.
+
+### 18.3 Where the sample goes
 
 One reason per seat-row, attributed in the order the code tests them:
 
@@ -1358,7 +1370,7 @@ money gate and the two gates together leave 1405. Fixing reconciliation is
 worth roughly three times fixing the button, and the chip label is the lever
 on both — which is the window-size finding in CLAUDE.md, not a code change.
 
-### 18.3 The PFR repair cost 1.5 points of PFR and most of the money channel
+### 18.4 The PFR repair cost 1.5 points of PFR and most of the money channel
 
 Over the 5266 dealt seat-rows on clean hands:
 

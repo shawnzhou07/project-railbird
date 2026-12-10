@@ -113,6 +113,28 @@ def coverage(conn):
         label = flag if opp.startswith(flag) else f"{flag} /{opp}"
         print(f"{label:21} {d:>6} {pct(d, rows):>10} {n or 0:>7} "
               f"{pct(n or 0, d):>7}")
+    three_bet_void(conn)
+
+
+def three_bet_void(conn):
+    """3Bet% beside the hole in it: `p_3bet_void` says how many 3bets the
+    ladder SAW and could not pin on a seat. The rate is a lower bound and this
+    is the only measure of by how much, so it decides whether 3Bet% is
+    showable at all."""
+    opp, hits, void = conn.execute(
+        "select count(p_3bet_opp), sum(case when p_3bet = 1 then 1 else 0 end),"
+        " sum(case when p_3bet_void = 1 then 1 else 0 end)"
+        " from hand_player_stats s join hands h on h.hand_id = s.hand_id"
+        " where h.validity = 'ok'").fetchone()
+    hands, voided, with3 = conn.execute(
+        "select count(*), sum(hv), sum(case when h3 > 0 then 1 else 0 end) from ("
+        " select max(p_3bet_void) hv, sum(case when p_3bet = 1 then 1 else 0 end) h3"
+        " from hand_player_stats s join hands h on h.hand_id = s.hand_id"
+        " where h.validity = 'ok' group by s.hand_id)").fetchone()
+    print(f"\n  3bet: {hits or 0} attributed over {opp} opportunity rows"
+          f" = {pct(hits or 0, opp)}")
+    print(f"        {void or 0} seat-rows voided, on {voided or 0} hand(s), against"
+          f" {with3 or 0} hand(s) with an attributed 3bet")
 
 
 # ------------------------------------------------------------- 2. null reasons
