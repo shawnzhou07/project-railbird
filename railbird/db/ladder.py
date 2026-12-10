@@ -274,6 +274,40 @@ def flags(hand: m.Hand, order: list[int] | None,
     return out
 
 
+def posted(hand: m.Hand, order: list[int]) -> dict[int, float]:
+    """What each seat was made to put in before the first lap, in big blinds.
+
+    The blinds are derived from the betting order rather than read off the
+    felt: the last two seats to act on the first lap ARE the small and big
+    blind, which is what makes them findable at all.
+    """
+    bb = hand.table.bb or 0
+    out = {s: 0.0 for s in order}
+    if bb:
+        out[order[-2]] = hand.table.sb / bb
+        out[order[-1]] = 1.0
+    return out
+
+
+def replay(hand: m.Hand, order: list[int] | None,
+           lad: dict | None) -> paths.Path | None:
+    """The preflop betting round, replayed, or None.
+
+    Exposed because the POSTFLOP flags need the preflop aggressor and it is
+    the last raiser of this path -- recomputing it from the amounts would be a
+    second answer to a question already answered here.
+    """
+    if order is None or lad is None or not (hand.table.bb or 0):
+        return None
+    totals = {s: t for s, t in lad["totals"].items() if s in set(order)}
+    if len(totals) != len(order):
+        return None
+    levels = paths.seat_levels(hand, posted(hand, order))
+    if levels is None:
+        return None
+    return paths.read(order, posted(hand, order), totals, levels)
+
+
 def _legacy(out: dict[int, dict], hand: m.Hand, order: list[int],
             totals: dict[int, float], posted: dict[int, float]) -> None:
     """The final-totals reading: RFI and 3Bet only, on two hand shapes.

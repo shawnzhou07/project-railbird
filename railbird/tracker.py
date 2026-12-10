@@ -1167,6 +1167,15 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
         # from. See commitments.STACK_FPS.
         fps=fps)
 
+    # The same channel on the streets after preflop. It was preflop-only for
+    # no reason but scope (docs/stats.md 11.2, item 5): the board length gives
+    # the street boundaries, and a postflop street opens with nobody owing
+    # anything, so a fall IS a commitment and no button or position is needed
+    # to read the levels. This is what the ~40 stats blocked on AGGRESSOR were
+    # waiting for -- per-street money names who bet first.
+    hand.street_commitments = commitments_mod.reconstruct_streets(
+        tables, [o.frame for o in g], fps=fps)
+
     for gap in gaps:
         hand.occlusions.append(Occlusion(
             frame_start=gap.frame_start, frame_end=gap.frame_end,

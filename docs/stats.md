@@ -1014,9 +1014,194 @@ parser that records four fields this build does not (`SeatCommitment.basis`,
 outlives the parser that wrote it; a REQUIRED field the artifact lacks still
 raises. Without that, this build could not read its own corpus and nothing
 above could be measured.
+
+The quantity is one subtraction:
+
+    net(seat, hand N) = stack(seat, hand N+1) - stack(seat, hand N)
+
+Both stacks are the hand's own opening consensus (`tracker._opening_stack`),
+and hands at a table session are already in played order, so adjacency in the
+list IS contiguity at the table. `net` is not an approximation of PT3's
+*amount won* — it is that quantity, chips in minus chips out with the blinds
+included, which is also exactly what bb/100 is the mean of. No showdown
+detector, no hole cards, no winner read off the felt.
+
+### 15.1 The blind-phase ambiguity, and why it is not corrected
+
+Hand records begin at the sweep, so a seat's opening run of stack reads can
+fall either side of the blinds going up, per hand and per seat. So every
+`net` carries an offset of up to one big blind plus one ante in either
+direction, and nothing in the record says which.
+
+It is reported rather than corrected, for two reasons:
+
+- **The flags read the SIGN**, and a margin handles a sign honestly: a rise
+  that clears `1 BB + ante + read granularity` is a win whatever the phase.
+  What that costs is the small pots — a walked big blind rises by one small
+  blind, which no margin can separate from a phase shift — and those hands
+  are refused rather than half-attributed.
+- **The offsets telescope.** Summed over a run of paired hands the net is
+  `stack(last) - stack(first)` plus the two end terms, so a mean over a
+  session carries the same one-blind uncertainty a single hand does, divided
+  by the hands in the run. Correcting per hand would need each seat's posted
+  blind, hence its position, hence a corroborated button — throwing away a
+  third of the hands (section 10) to fix an error that cancels.
+
+### 15.2 What it refuses, which is the whole design
+
+A stack that rises looks identical whether it was paid a pot, topped up,
+rebought, or misread. Three checks, all arithmetic over the same hand, and
+`trusted` needs all three:
+
+1. **Every dealt seat's net paired.** A seat missing from the next hand could
+   be the one that won, so one hole refuses the hand.
+2. **The money conserves**: the nets sum inside `[-10% × pot, +margin]`. This
+   is what catches a rebuy — it adds chips the pot never paid out.
+3. **Nobody won more than the pot** read off the felt.
+
+Plus a per-seat veto: where both hands resolved a `player_id` for the chair
+and they disagree, the chair changed hands and the difference is not a pot.
+
+A failed hand scores **nobody** — the same discipline `commitments.trusted`
+applies, and for the same reason: a summed check cannot say which read is
+wrong. The nets are still written to the record either way, with the refusal
+reason, and `render.py` prints both, because a refusal says the stacks did
+not add up and that is a parse worth looking at.
+
+### 15.3 What is still blocked, and what to measure next
+
+`amount_blind` ("Without Blind") needs each seat's posted blind, so it needs
+position and is available on strictly fewer hands than the amount won.
+`Rake`/`MGR` are not rendered anywhere on the felt; the rake is inside every
+net here, as it is in a real win rate, and cannot be separated out.
+
+**Nothing below is measured — there is no footage in this container.** The
+numbers to get first, in order:
+
+- **Attribution coverage**: of clean hands with a successor, how many pass all
+  three checks. Check 1 is the one to watch, since a seat that stands up
+  between hands refuses an otherwise sound hand.
+- **How many hands fail only on the margin**, i.e. have a positive net below
+  it. That is the share of pots too small to attribute, and it should be close
+  to the share of walked and limped blinds.
+- **Agreement with the commitments channel**, which is the only independent
+  witness available: on a hand that ended preflop, the winner's net should
+  equal the dead money plus every other seat's commitment, less rake. That is
+  a real cross-check of pot attribution against preflop money and it needs no
+  ground truth.
+- **bb/100 on the hero**, which is the one number in this project that has an
+  external check: the hero knows what they won.
+
 ---
 
-## 15. The bet-amount check: the span was the bug, and the caption is the noise (2026-12-10)
+## 16. The trajectory landed, and the preflop battery came with it (2026-12-10)
+
+Section 11.1 named the representation as the blocker and it was right. The
+change is small and the consequences are not: `commitments.reconstruct` now
+records each seat's **trajectory** — the levels it passed through and the
+frame it reached each (`model.Step`) — beside the final total it already kept.
+Nothing about the CV, the sampling rate or the pot check moved.
+
+### 16.1 Attribution stopped being a timing guess
+
+`db/paths.py` **replays** the betting round over those trajectories. Walk the
+betting order; at each turn a seat raises if its next level is above the
+standing bet, calls if it matches it, checks if nothing is owed and folds if
+it has no level left. That is the whole module.
+
+What it buys is that the raiser of every rung is named by the **turn order**,
+which is the rules of poker, and not by `settled_frame`, which was measured
+naming the 3bettor right 2 times in 4 (section 11). A caller cannot reach a
+level before the raise that set it exists, so the seat that acts first and
+arrives at 3 opened it and the one that arrives at 3 afterwards called it.
+The frames are still read, but only as a **veto**: a raise credited to a seat
+another seat was seen reaching earlier is refused, which is the signature of
+two of one seat's falls merging between samples.
+
+The replay also has to **close**, and that gate is what makes it usable
+rather than merely plausible — it produces a whole story, so the story is
+checked against two things it claims to explain:
+
+- every level of every seat's trajectory consumed by a decision;
+- every seat's final commitment landed, to within the rung tolerance;
+- the standing bet never going down.
+
+A hand that fails is refused and counted (`path_void`), never guessed at. An
+all-in for less than the standing bet fails it by construction, which is the
+honest answer: the replay cannot represent that seat's money.
+
+### 16.2 What shipped, and what it replaced
+
+Off the replay, all of them previously on the blocked list: **4Bet+, Cold
+Call, Att To Steal, Steal Success, Fold BB to Steal, Fold SB to Steal** and
+**Fold to PF 3Bet**. The last one is worth separating out: it was blocked as
+an *artefact*, not for want of a detector. On the final-totals reading a 3bet
+was only attributable when nobody had matched it, so every hand it could be
+computed from was a hand where everyone folded, and it read 100% by
+construction. The replay attributes a 3bet that was **called** as readily as
+one that was not, which is what removes the survivorship and makes the
+denominator a real one.
+
+It also settled a contradiction already on the page. `_pfr` could credit only
+a seat alone on the top rung, so an opener that got 3bet and called scored
+**PFR 0 while scoring RFI 1**, and a 3bettor whose rung was matched scored a
+3bet without a raise. PFR now consults the replay first; a test pins that the
+three agree.
+
+The final-totals reading stays as the **fallback** for artifacts parsed before
+the trajectory existed, so no rate drops to zero before a re-parse.
+`path_read` counts the seat-hands on the replay, `path_void` the hands it
+refused.
+
+### 16.3 The channel runs on every street now
+
+`commitments.reconstruct_streets` cuts the frames by **board length** — three
+cards is the flop, four the turn, five the river — and runs the same
+arithmetic per street. Postflop it is *simpler* than preflop, not harder: a
+street opens with nobody owing anything, so a stack fall is a commitment
+outright, there is no blind to locate and **no position is needed to read the
+levels**.
+
+The pot check is the one part that differs, and it is the gate to watch. The
+caption is cumulative, so a street reconciles against the **difference**
+between its own opening caption and the next street's (the last street
+observed uses its own largest caption, the same argument `preflop_span` makes
+for a hand that ended preflop). That is a narrower check than the preflop one
+and may well be met on fewer hands.
+
+`db/post.py` then replays each street with the standing bet opening at zero,
+where a BET is a raise over nothing, and ships **CBet, Fold to CBet and Donk**
+for flop, turn and river. The aggressor entering a street is the previous
+street's last raiser, and **carries** when nobody bet — a checked-through flop
+leaves the preflop raiser as the turn's aggressor, which is what players mean
+by a turn cbet. A street the replay refuses drops the aggressor rather than
+carrying it on a guess.
+
+Deliberately not shipped with them: raise-cbet, check-raise, float and the
+aggression ratios. Each needs a CHECK **positively observed**, and a seat that
+was never read looks identical to one that checked — the replay's self-check
+catches that when the money disagrees and cannot when it agrees.
+
+### 16.4 None of this is measured on footage
+
+There is no corpus in the container these were written in. The replay is
+pinned by 32 tests over hand shapes (`tests/test_paths.py`,
+`tests/test_post.py`), and the rates it feeds carry `NOT YET MEASURED ON
+FOOTAGE` on the page itself. The two numbers that would settle it, in order:
+
+1. **How many hands the replay closes on**, against the hands whose
+   commitments reconcile. That is the coverage of the whole preflop battery
+   and `path_void` reports it per hand.
+2. **How many streets reconcile against the caption difference.** The whole
+   postflop family rests on it and it has never been measured, because the
+   channel did not run there until now.
+
+`scripts/flag_census.py` over a `dump_frames.py` cache is the cheap way to
+both, and neither needs a full parse.
+
+---
+
+## 17. The bet-amount check: the span was the bug, and the caption is the noise (2026-12-10)
 
 Section 11.3 named `commitments.trusted` as the accuracy work with the best
 statistics return, because every money-derived stat is gated on it and section
@@ -1025,7 +1210,7 @@ corpus at **369 of 656**. Section 9 concluded the amounts were genuinely wrong
 and the veto was working. That was half right. Two of the three causes are not
 in the pixels at all.
 
-### 15.1 A record does not begin at the deal
+### 17.1 A record does not begin at the deal
 
 `tracker.hand_boundaries` opens a record at the **sweep that ended the hand
 before**, which is the only event on the felt that separates two hands. So the
@@ -1059,7 +1244,7 @@ and the ladder is still right to add each seat's blind back. Where no caption
 lands there, the whole span is kept and the dead money is assumed, exactly as
 before, and the note says which it was.
 
-### 15.2 The caption loses its decimal point, it does not drift
+### 17.2 The caption loses its decimal point, it does not drift
 
 Measured on the real corpus by the pot-shape work: single-raised pots have a
 **median of 16.6 BB and a mean of 277.91**. That is not noise on every read;
@@ -1085,7 +1270,7 @@ changes, each resting on corroboration rather than on a looser tolerance:
 `_eliminate_calls` through at low confidence. It wants the same corroboration,
 and it is not fixed here because no threshold for it has been measured.
 
-### 15.3 The final close asks a caption that cannot answer
+### 17.3 The final close asks a caption that cannot answer
 
 `room` subtracts this street's live bets from a caption that does not contain
 them. At a street transition that is fine — the frame the next street's cards
@@ -1096,7 +1281,7 @@ wrong. The refusal it then prints is section 9's third row, **"calls refused:
 pot cannot cover them", 30 of 68**. A negative room at an unswept close is now
 no witness instead of a refutation, which is what it always was.
 
-### 15.4 What is NOT changed, deliberately
+### 17.4 What is NOT changed, deliberately
 
 `POT_SLACK` stays at 0.6 BB. Section 9's conclusion stands for the remainder —
 19 of the 51 overshoot by more than 4 BB and those are real misreads, which no
@@ -1105,7 +1290,7 @@ the check: the only addition is that the note now names the seat when exactly
 one seat's series needed repairing, which is a lead for a reader and not
 grounds to trust the rest.
 
-### 15.5 How to measure it
+### 17.5 How to measure it
 
 `scripts/eval_commitments.py` runs the channel over a `dump_frames.py` cache
 twice — as it stands, and with `deal_index` disabled, which is the accounting
@@ -1116,7 +1301,7 @@ of ladder rows that carry a flag either way.
     python scripts/dump_frames.py frames out/frame_states.json
     python scripts/eval_commitments.py out/frame_states.json --fps 8
 
-**Every number in 15.1 to 15.3 above is a count from the earlier sections or
+**Every number in 17.1 to 17.3 above is a count from the earlier sections or
 from the pot-shape measurement. Nothing in this section has been scored on
 footage yet** — the container has no frames, and the three changes are each
 capable of moving the rate on their own.

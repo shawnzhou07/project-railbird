@@ -252,6 +252,23 @@ COUNTS_NOTE = ("The counts are what the player was SEEN doing, which is a "
                "bets nor raises, because which one it was is not recorded.")
 
 
+# Carried by the three postflop rates. The street channel's gate is NOT the
+# preflop one and saying so matters: a street reconciles against a DIFFERENCE
+# of two pot captions, which is a narrower check, so these can be available on
+# fewer hands than the preflop family even though they need no blind located.
+STREET_NOTE = (
+    "From the money on this street, replayed. `commitments` now runs on every "
+    "street -- the board length gives the boundaries -- and postflop it is "
+    "simpler than preflop: the street opens with nobody owing anything, so a "
+    "stack fall is a commitment outright and no blind has to be located "
+    "first. The round is then walked turn by turn like the preflop one, where "
+    "a BET is a raise over nothing. The street is read only where its "
+    "commitments reconciled against the difference between its own opening "
+    "pot caption and the next street's, and where the button was "
+    "corroborated -- the postflop order is the ring starting at the small "
+    "blind. NOT YET MEASURED ON FOOTAGE.")
+
+
 def _street_tab(key, label, letter, saw, fold, fold_opp, saw_typical,
                 fold_typical, cbet, extra_blocked=()):
     return {
@@ -267,6 +284,43 @@ def _street_tab(key, label, letter, saw, fold, fold_opp, saw_typical,
                  "It cannot tell a fold from a disconnect or a sit-out, and "
                  "it only counts when the board actually reached the next "
                  "street."),
+            Rate(f"cbet_{key}", cbet, f"s.cbet_{letter}",
+                 f"s.cbet_{letter}_opp", 0.60, STREET_NOTE +
+                 " The previous street's aggressor betting this street "
+                 "first. A street nobody bet leaves the aggressor where it "
+                 "was, so a checked-through flop still leaves the preflop "
+                 "raiser as the turn's aggressor -- the usual convention, "
+                 "and without it the stat would vanish on the hands it is "
+                 "most asked about. A seat that was donked into before its "
+                 "turn gets no opportunity, because what it faced was a bet "
+                 "rather than an open street."),
+            Rate(f"fold_cbet_{key}", f"Fold to {label} CBet",
+                 f"s.fold_cbet_{letter}", f"s.fold_cbet_{letter}_opp", 0.45,
+                 STREET_NOTE +
+                 " Folding to that bet, and only to it: a fold to a donk bet "
+                 "or to a raise of the continuation bet is a different "
+                 "question and would put three decisions in one "
+                 "denominator."),
+            Rate(f"donk_{key}", f"Donk {label}", f"s.donk_{letter}",
+                 f"s.donk_{letter}_opp", 0.08, STREET_NOTE +
+                 " The FIRST seat to act betting into an aggressor still to "
+                 "come. Restricted to the first actor, which is what the "
+                 "stat names -- a later seat leading in a multiway pot is "
+                 "not counted."),
+            Count(f"path_{key}_read", "Seat-hands read from the replay",
+                  f"s.path_{letter}_read",
+                  "How many of the seat-hands above rest on this street's "
+                  "money having reconciled and its betting round having been "
+                  "replayed. The rest of the tab is presence-derived and "
+                  "needs none of that."),
+            Count(f"path_{key}_void", "Streets the replay refused",
+                  f"s.path_{letter}_void",
+                  "Streets whose money reconciled but whose replay would not "
+                  "close -- a fall the betting order cannot explain, chips "
+                  "that do not land, or a bet another seat was seen making "
+                  "first. Refused rather than scored, and the aggressor is "
+                  "not carried past one: who bet last on it is exactly what "
+                  "is unknown."),
             Count(f"cnt_{key}_bet", "Bets seen", f"s.cnt_{letter}_bet"),
             Count(f"cnt_{key}_raise", "Raises seen", f"s.cnt_{letter}_raise"),
             Count(f"cnt_{key}_call", "Calls seen", f"s.cnt_{letter}_call"),
@@ -275,11 +329,16 @@ def _street_tab(key, label, letter, saw, fold, fold_opp, saw_typical,
         ],
         "note": COUNTS_NOTE,
         "blocked": [
-            (cbet, AGGRESSOR),
-            (f"Fold to {label} CBet", AGGRESSOR),
-            (f"Call {label} CBet", AGGRESSOR),
-            (f"Raise {label} CBet", AGGRESSOR),
-            (f"Check Raise {label}", ORDER),
+            # CBet, Fold to CBet and Donk moved out of this list and into the
+            # stats above: what blocked them was per-street money, not a
+            # detector (railbird/db/post.py).
+            (f"Call {label} CBet", "the replay sees the call, and reporting "
+             "it needs its own column pair -- blocked on wiring, not on "
+             "evidence"),
+            (f"Raise {label} CBet", "the replay sees the raise too; same "
+             "wiring, and the denominator wants splitting from Fold to CBet "
+             "rather than sharing it"),
+            (f"Check Raise {label}", CHECKS),
             (f"Bet {label}", CHECKS),
             (f"Fold to {label} Bet", ORDER),
             (f"Call {label} Bet", ORDER),
@@ -538,16 +597,13 @@ def tabs() -> list[dict]:
             "note": COUNTS_NOTE,
         },
         _street_tab("flop", "Flop", "f", "saw_flop", "fold_flop",
-                    "fold_flop_opp", 0.25, 0.35, "CBet Flop",
-                    extra_blocked=[("Donk Flop", AGGRESSOR)]),
+                    "fold_flop_opp", 0.25, 0.35, "CBet Flop"),
         _street_tab("turn", "Turn", "t", "saw_turn", "fold_turn",
                     "fold_turn_opp", 0.15, 0.30, "CBet Turn",
-                    extra_blocked=[("Donk Turn", AGGRESSOR),
-                                   ("Float Turn", AGGRESSOR)]),
+                    extra_blocked=[("Float Turn", AGGRESSOR)]),
         _street_tab("river", "River", "r", "saw_river", "fold_river",
                     "fold_river_opp", 0.10, 0.25, "CBet River",
-                    extra_blocked=[("Donk River", AGGRESSOR),
-                                   ("Float River", AGGRESSOR)]),
+                    extra_blocked=[("Float River", AGGRESSOR)]),
         {
             "key": "showdown", "label": "Showdown",
             "stats": [
