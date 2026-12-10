@@ -1674,6 +1674,31 @@ reading more than the whole pot is a record this channel has misunderstood
 rather than three bad reads. Nothing is a level like any other, so a seat put
 back to zero leaves the hand entirely.
 
+**Declined, with the reason, so it is not proposed again:** voiding a seat's
+commitment when its occupant changes mid-hand, detected from the NAME reads.
+Seat turnover is the mechanism, so it looks like the clean upstream fix, and
+it is not. The caption already answers the question the names would vote on —
+a shove's chips are in the pot and a sit-out's are not, which is exactly the
+test `_cap` makes — so the name would be a weaker second witness to a settled
+question, and on the hands where the caption is unreadable there is no
+arithmetic left for it to veto. The numbers agree: name reads match their
+seat's modal name 78.2% of the time at a 1x capture, and a mid-hand occupant
+change is a one-or-two-frame disagreement inside a span, which is
+indistinguishable from the ordinary character damage.
+
+The better second witness, if the cap leaves a residue, is PRESENCE rather
+than identity: a seat that stood up loses its plate, a seat that shoved keeps
+it, and `has_cards` is judged per frame already. That is a tracker-side
+census over the notes files.
+
+One measured detail that shapes the cap: the bad fall is a single step read
+steadily over a median 44 frames at 96% of the opening stack. It is not a
+glitch frame — the plate genuinely reads the new value for a long time — so
+anything hunting read flicker will miss it, and the capped seat's trajectory
+holds only two levels, nothing and the impossible one. A seat that genuinely
+committed before turning over keeps its real level in that trajectory, which
+is how the pot can still pick it out.
+
 `scripts/overshoot_census.py` tests the whole-stack hypothesis from the artifacts alone: how many
 overshooting hands hold a seat in for its whole opening stack, whether
 dropping exactly one seat's commitment reconciles the hand, whether that is
