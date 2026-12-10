@@ -176,3 +176,30 @@ def test_frames_are_not_all_held_in_memory_before_the_first_result(monkeypatch):
     assert [s.frame_index for s in states] == list(range(60)), \
         "frames must come back in video order whatever the workers do"
     print("frame window             ok (bounded, ordered)")
+
+
+def test_an_artifact_written_by_an_older_parser_still_replays():
+    """Layer 1 is canonical and layer 2 is rebuilt from it, so artifacts are
+    routinely read by code that has moved on. Measured on the real corpus:
+    all ten artifacts refused to load because `Commitments` once carried a
+    `basis` field the model has since dropped -- provenance no flag reads,
+    and re-parsing to recover it would mean re-running the CV over sixty
+    gigabytes of video to learn nothing.
+    """
+    from railbird.model import Hand, TableId
+
+    h = Hand(hand_id="h", video_id="v", table_session_id="s",
+             table=TableId("NLHA", "Purple", "08", 0.25, 0.50, 0.10),
+             frame_start=0, frame_end=9)
+    d = h.to_dict()
+    d["build_version"] = "0.3.1"                     # a writer we do not know
+    d["seats"] = [{"seat": 1, "dealt_in": True, "glare": 0.4}]
+    d["commitments"] = {"trusted": True, "basis": "net",
+                        "seats": [{"seat": 1, "amount": 3.0, "why": "x"}]}
+
+    back = Hand.from_dict(d)
+    assert back.hand_id == "h"
+    assert back.seats[0].seat == 1 and back.seats[0].dealt_in is True
+    assert back.commitments.trusted is True
+    assert back.commitments.seats[0].amount == 3.0
+    assert not hasattr(back, "build_version")

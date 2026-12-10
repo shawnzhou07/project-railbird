@@ -11,7 +11,7 @@ None -- never a plausible-looking guess.
 from __future__ import annotations
 
 import hashlib
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from typing import Any, Literal
 
 SCHEMA_VERSION = 2
@@ -387,31 +387,54 @@ class Hand:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> "Hand":
         d = dict(d)
-        d["table"] = TableId(**d["table"])
-        d["seats"] = [Seat(**s) for s in d.get("seats", [])]
-        d["actions"] = [Action(**a) for a in d.get("actions", [])]
-        d["occlusions"] = [Occlusion(**o) for o in d.get("occlusions", [])]
-        d["evidence"] = [Evidence(**e) for e in d.get("evidence", [])]
+        d["table"] = _fit(TableId, d["table"])
+        d["seats"] = [_fit(Seat, s) for s in d.get("seats", [])]
+        d["actions"] = [_fit(Action, a) for a in d.get("actions", [])]
+        d["occlusions"] = [_fit(Occlusion, o) for o in d.get("occlusions", [])]
+        d["evidence"] = [_fit(Evidence, e) for e in d.get("evidence", [])]
         if d.get("commitments"):
             cm = dict(d["commitments"])
             cm["seats"] = [_seat_commitment(x) for x in cm.get("seats", [])]
-            cm["raisers"] = [RungRaiser(**x) for x in cm.get("raisers", [])]
-            d["commitments"] = Commitments(**cm)
+            cm["raisers"] = [_fit(RungRaiser, x) for x in cm.get("raisers", [])]
+            d["commitments"] = _fit(Commitments, cm)
         else:
             d["commitments"] = None
         if d.get("pot_result"):
             pr = dict(d["pot_result"])
-            pr["nets"] = [SeatNet(**x) for x in pr.get("nets", [])]
-            d["pot_result"] = PotResult(**pr)
+            pr["nets"] = [_fit(SeatNet, x) for x in pr.get("nets", [])]
+            d["pot_result"] = _fit(PotResult, pr)
         else:
             d["pot_result"] = None
-        return cls(**d)
+        return _fit(cls, d)
+
+
+def _fit(cls, d: dict[str, Any]):
+    """Build a record from a dict, ignoring fields this class no longer has.
+
+    Layer 1 is canonical and layer 2 is rebuilt from it, which means artifacts
+    are routinely replayed by code that has moved on since they were written
+    -- that is the whole point of keeping the JSONL. A field the model has
+    since dropped must therefore not refuse the record: measured on the real
+    corpus, every one of the ten artifacts in the data directory failed to
+    load at all because `Commitments` once carried a `basis` the model no
+    longer declares, along with `build_version` and `ingest_version`, none of
+    which any flag reads. A re-parse would have fixed it, at the cost of
+    re-running the CV over sixty gigabytes of video to recover nothing.
+
+    Unknown fields are dropped rather than kept: they are provenance from an
+    older writer, and a reader that cannot name a field cannot use it either.
+    A field that IS declared and missing from the dict still takes the
+    dataclass default, and a REQUIRED field still missing still raises --
+    this loosens the writer's vocabulary, not the record's shape.
+    """
+    names = {f.name for f in fields(cls)}
+    return cls(**{k: v for k, v in d.items() if k in names})
 
 
 def _seat_commitment(d: dict[str, Any]) -> SeatCommitment:
     d = dict(d)
-    d["steps"] = [Step(**x) for x in d.get("steps", [])]
-    return SeatCommitment(**d)
+    d["steps"] = [_fit(Step, x) for x in d.get("steps", [])]
+    return _fit(SeatCommitment, d)
 
 
 def table_session_id(video_id: str, table: TableId, frame_start: int) -> str:
