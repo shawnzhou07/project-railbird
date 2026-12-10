@@ -342,6 +342,32 @@ def _median3(values: list[int]) -> list[int]:
     return out
 
 
+def _lit_series(tables: list[TableState]) -> list[int]:
+    """How many plates are lit per frame, cleaned the two ways it must be.
+
+    A frame that read NOTHING is carried over rather than taken at face
+    value: it has no lit plates because it has no plates, and read literally
+    it is the whole table folding at once. Then a three-frame median, because
+    the dealing animation slides cards over the plates and drops the count for
+    a single frame (8, 3, 9), which otherwise reads as a mass fold followed by
+    a fresh deal.
+    """
+    counted: list[int] = []
+    for t in tables:
+        if t.unread:
+            counted.append(counted[-1] if counted else 0)
+        else:
+            counted.append(sum(1 for st in t.seats if st.has_cards))
+    return _median3(counted)
+
+
+def _deal_indices(lit: list[int]) -> set[int]:
+    """Frames at which cards were dealt: the lit count can only FALL within a
+    hand, because folding is irreversible, so a rise of DEAL_RISE is a deal.
+    """
+    return {i for i in range(1, len(lit)) if lit[i] - lit[i - 1] >= DEAL_RISE}
+
+
 def hand_boundaries(obs: list[Observation], *,
                     fps: float = 1.0) -> list[Boundary]:
     """Frames at which a new hand begins, with the evidence for each.
@@ -435,13 +461,7 @@ def hand_boundaries(obs: list[Observation], *,
     # A frame that read nothing is carried over here too: it has no lit plates
     # because it has no plates, and taken at face value it reads as the whole
     # table folding at once and then being dealt back in.
-    counted: list[int] = []
-    for o in obs:
-        if o.table.unread:
-            counted.append(counted[-1] if counted else 0)
-        else:
-            counted.append(sum(1 for st in o.table.seats if st.has_cards))
-    lit = _median3(counted)
+    lit = _lit_series([o.table for o in obs])
     for i in range(1, len(lit)):
         if lit[i] - lit[i - 1] >= DEAL_RISE:
             reasons[obs[i].frame].append(f"seats dealt in {lit[i - 1]}->{lit[i]}")
@@ -570,10 +590,17 @@ def hand_boundaries(obs: list[Observation], *,
     #   - The later boundary must BE that deal. A button move inside the same
     #     empty felt is a new hand by the one rule the game gives exactly --
     #     the button advances one occupied seat per hand and never stands
-    #     still -- so a boundary is never collapsed into one.
-    #   - Nothing may lie between them: no second deal, and no button move
-    #     anywhere across the span. The pair this exists for share one button,
-    #     which is why the audit flagged them in the first place.
+    #     still -- so a boundary is never collapsed into one. That is also
+    #     what makes a button move ACROSS the span harmless, which a first
+    #     draft got wrong by refusing one: the disc advances for the hand that
+    #     is being dealt, so reading the move at the deal is the button and
+    #     the cards agreeing about the same hand start, not two of them.
+    #     Refusing it left the repair firing only where the disc stayed dark
+    #     through the deal -- on a five-hand span with the move read on time,
+    #     every sliver survived.
+    #   - No second deal may lie between them. This is the whole of the
+    #     chaining bound: an orbit of preflop-only hands is separated by its
+    #     deals and by nothing else.
     run_id: list[int | None] = []
     rid = -1
     for i, n in enumerate(board):
@@ -583,7 +610,7 @@ def hand_boundaries(obs: list[Observation], *,
         if i == 0 or board[i - 1] != 0:
             rid += 1
         run_id.append(rid)
-    deals = {i for i in range(1, len(lit)) if lit[i] - lit[i - 1] >= DEAL_RISE}
+    deals = _deal_indices(lit)
 
     def collapses_into(last_i: int | None, i: int) -> bool:
         """Is boundary `i` the deal of the hand that began at `last_i`?"""
@@ -595,8 +622,7 @@ def hand_boundaries(obs: list[Observation], *,
             return False
         if any(j in deals for j in range(last_i + 1, i)):
             return False
-        seen = {b for b in buttons[last_i:i + 1] if b is not None}
-        return len(seen) <= 1
+        return True
 
     empty = [i for i in range(len(board)) if board[i] == 0]
     frame_at = {o.frame: i for i, o in enumerate(obs)}
@@ -1114,8 +1140,25 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
             frame_start=gap.frame_start, frame_end=gap.frame_end,
             region="actions", cause=gap.reason,
             cost="actions are a lower bound, not a transcript"))
+    # Count the settled buttons from this hand's own DEAL, not from its first
+    # frame. A record begins at the sweep -- that is where hand_boundaries
+    # places it, because a hand begins when the previous hand's board is
+    # swept -- and the disc does not move until the cards go out. So the
+    # opening frames of every record legitimately read the PREVIOUS hand's
+    # button, and counting them made "the button settles in two places" fire
+    # on hands that hold exactly one. Measured on a five-hand synthetic span
+    # with a 2.5s dealing gap: four of five records flagged, every one of
+    # them a single clean hand.
+    #
+    # It does not blunt the rule it guards. A record that really holds two
+    # hands holds two DEALS, so the count still starts at the first of them
+    # and still sees both buttons. Where no deal was observed at all the
+    # whole record is counted, as before -- there is then nothing to say
+    # which reads are stale.
+    deals = sorted(_deal_indices(_lit_series(tables)))
+    from_deal = tables[deals[0]:] if deals else tables
     settled = {b for b in _stable_buttons(
-        [t.dealer_seat for t in tables], _frames(BUTTON_HOLD_S, fps))
+        [t.dealer_seat for t in from_deal], _frames(BUTTON_HOLD_S, fps))
         if b is not None}
     hand.validity, faults = _validity(hand, truncated_start, truncated_end,
                                       buttons=len(settled) or 1,

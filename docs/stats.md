@@ -643,12 +643,47 @@ stops the chaining that kept the rejoin-afterwards version out of the tree:
   outright, a sweep is only the preface to the next one;
 - the later boundary must BE a deal — a button move inside the same empty felt
   is a new hand by the one rule the game gives exactly;
-- nothing may lie between them: no second deal, and no button move anywhere
-  across the span.
+- no second deal may lie between them.
 
 Those matter because an orbit of preflop-only hands sits inside ONE run of
 empty felt — a hand that never sees a flop never puts a card on the felt — so
-the board cannot separate them and the deal and the button must.
+the board cannot separate them and the deals must.
+
+A fourth guard was written and then removed: refusing the collapse if the
+BUTTON moved anywhere across the span. It sounds right and it is wrong, and it
+made the repair fire only where the disc stayed dark right through the deal.
+The disc advances for the hand being dealt, so reading its move at the deal is
+the button and the cards agreeing about one hand start, not two of them. On a
+five-hand synthetic span with the move read on time, every sliver survived.
+
+### The flag it moved to, and the fix for that
+
+Merging the sweep into the hand exposed a second fault, and this one demotes.
+A record now begins at the sweep, where the disc has not moved yet, so its
+opening frames legitimately read the PREVIOUS hand's button — and `_validity`
+counts settled buttons over the whole record, so "the button settles in two
+places" fired on hands holding exactly one. That is a RECORD fault, one of the
+two that take a hand below `ok`, so the repair was trading POSITION flags for
+something worse.
+
+Settled buttons are now counted from the hand's own DEAL. The rule it guards is
+not blunted: a record that really holds two hands holds two deals, so the count
+starts at the first of them and still sees both buttons.
+
+### Measured, on a synthetic span only
+
+Five nine-handed hands, each with a 2.5s dealing gap, at 8 fps. Synthetic, so
+it demonstrates the mechanism and is NOT evidence about the corpus:
+
+                              before   after
+    hand records                  10       6
+    ok                       4 (40%)  4 (67%)
+    records with no action     5          1
+    button audit refuses      8 of 10  0 of 6
+    hands positioned               1       5
+
+The one remaining actionless record is the span's own truncated start, not a
+double fire.
 
 `test_the_sweep_and_the_deal_are_one_boundary_not_two` is the signature above,
 written at 8 fps because at 1 fps the merge window swallows the gap and the bug

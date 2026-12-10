@@ -1051,3 +1051,42 @@ def test_a_static_false_pill_cannot_cost_a_name():
         rows.append(_table(T1, board=FLOP, pot=1.0, dealer=0, seats=[st]))
     hands = build_hands(table_sessions(_states(rows), "vid")[0])
     assert hands[0].seats[0].name_raw == "Tootall69"
+
+
+def test_the_disc_before_the_deal_is_the_last_hand_s_button():
+    """A record begins at the sweep, and the disc does not move until the
+    cards go out, so the opening frames of every record read the PREVIOUS
+    hand's button.
+
+    Counting those made "the button settles in two places" -- the one direct
+    test for two hands in one record -- fire on hands holding exactly one. On
+    a five-hand synthetic span with a 2.5s dealing gap it flagged four of the
+    five, every one a single clean hand, which is a demotion: RECORD is one of
+    the two faults that take a hand below `ok`.
+
+    The rule is not blunted by this. A record that really holds two hands
+    holds two DEALS, so the count starts at the first of them and still sees
+    both buttons -- `test_two_settled_buttons_in_one_record_is_flagged` is
+    that case and has no deal in it at all.
+    """
+    fps = 8.0
+    # A hand runs to the river with the disc at seat 1.
+    rows = [_table(T1, pot=14.0, dealer=1, board=FLOP + ["2d", "9s"],
+                   seats=_lit_seats(9, 2))] * 40
+    # The sweep: that hand's two survivors still lit, and the disc still
+    # reading the seat it sat at for the hand that just finished.
+    rows += [_table(T1, pot=3.3, dealer=1, board=[],
+                    seats=_lit_seats(9, 2))] * 20
+    # The deal, and this hand played out with the disc one seat on.
+    rows += [_table(T1, pot=3.3, dealer=2, board=[],
+                    seats=_lit_seats(9, 9))] * 40
+    rows += [_table(T1, pot=9.0, dealer=2, board=FLOP,
+                    seats=_lit_seats(9, 3))] * 40
+    s = table_sessions(_states(rows), "vid", fps=fps)[0]
+    built = build_hands(s, fps=fps)
+    assert len(built) == 2, [(h.frame_start, h.frame_end) for h in built]
+    hand = built[1]
+    assert hand.button_seat == 2, hand.button_seat
+    assert not [o for o in hand.occlusions
+                if o.cost and "more than one hand" in o.cost], [
+                    o.cost for o in hand.occlusions]
