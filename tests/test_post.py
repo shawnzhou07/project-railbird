@@ -215,15 +215,16 @@ def test_a_donk_opportunity_belongs_to_the_first_actor_only():
 def test_a_street_the_replay_refuses_drops_the_aggressor_rather_than_guessing():
     """Money the betting order cannot explain voids the street, and the next
     street is then not scored at all: who bet last on the refused street is
-    exactly what is unknown."""
-    # Seat 3 and 4 both end on 2.0 but seat 4 was SEEN there first, while the
-    # order makes seat 3 the bettor -- the merged-falls signature.
-    hand, agg = _hand({"flop": {3: [2.0], 4: [2.0]},
+    exactly what is unknown.
+
+    The money here is a second level nobody could have been responding to:
+    seat 3 bets 2.0, the only other seat folds, and seat 3's own trajectory
+    still has 5.0 left in it. One of the two reads is wrong and the betting
+    order cannot say which.
+    """
+    hand, agg = _hand({"flop": {3: [2.0, 5.0]},
                        "turn": {3: [3.0], 4: [3.0]}}, aggressor=3,
                       live={3: True, 4: True})
-    flop = hand.street_commitments[0]
-    by = {s.seat: s for s in flop.seats}
-    by[3].steps[0].frame, by[4].steps[0].frame = 140, 120
     f = post.flags(hand, stats.ring(hand), _Path(agg))
     assert f[3]["path_f_void"] == 1 and f[3]["cbet_f"] is None
     assert f[3]["cbet_t_opp"] is None and f[3]["path_t_read"] == 1
@@ -261,3 +262,20 @@ def test_with_no_preflop_aggressor_there_is_no_continuation_bet():
     assert f[3]["cbet_f_opp"] is None and f[4]["cbet_f_opp"] is None
     assert f[3]["donk_f_opp"] is None       # no aggressor to donk into
     assert f[3]["path_f_read"] == 1
+
+
+def test_the_three_answers_to_a_continuation_bet_share_one_denominator():
+    """Fold, call and raise sum to the opportunity, so a reader can see where
+    the rest of the mass went instead of being shown one share of it."""
+    # Seat 4 is listed first, so it reached 2.5 first: the aggressor bet in
+    # position. Seat 3 acts first in the order and is therefore CHECKING
+    # rather than betting -- the deferral rule in paths._deferring, and the
+    # commonest postflop shape there is.
+    f = _flags({"flop": {4: [2.5], 3: [2.5]}}, aggressor=4,
+               live={3: True, 4: True, 5: True})
+    assert f[3]["call_cbet_f"] == 1 and f[3]["fold_cbet_f"] == 0
+    assert f[5]["fold_cbet_f"] == 1 and f[5]["call_cbet_f"] == 0
+    for seat in (3, 5):
+        row = f[seat]
+        assert (row["fold_cbet_f"] + row["call_cbet_f"]
+                + row["raise_cbet_f"]) == row["fold_cbet_f_opp"]

@@ -176,9 +176,10 @@ def read(order: list[int], posted: dict[int, float], totals: dict[int, float],
         if seat not in live:
             continue
         own = levels.get(seat, [])
-        nxt = own[used[seat]][0] if used[seat] < len(own) else None
+        nxt, at = (own[used[seat]] if used[seat] < len(own) else (None, None))
         before = sum(1 for s in order if entered[s])
-        kind, to = _decide(nxt, facing, committed[seat])
+        kind, to = _decide(nxt, facing, committed[seat],
+                           deferring=_deferring(levels, seat, at))
         if kind is None:
             return None                 # money this seat cannot have put in
         path.decisions.append(Decision(
@@ -205,18 +206,46 @@ def read(order: list[int], posted: dict[int, float], totals: dict[int, float],
     return path if _closes(path, order, live, committed, totals, used, levels) else None
 
 
-def _decide(nxt: float | None, facing: float,
-            committed: float) -> tuple[str | None, float]:
+def _deferring(levels, seat: int, at: int | None) -> bool:
+    """Was somebody else's money on the felt before this seat's next level.
+
+    This is what lets a CHECK be read at all. Postflop a seat asked with
+    nothing owed has two moves that leave identical final amounts: bet now,
+    or check and call the bet that follows. The money cannot separate them --
+    the frames can, and this is the one place they are load-bearing rather
+    than a veto:
+
+        if another seat was already seen putting chips in before this seat
+        reached its next level, this seat was RESPONDING, so its own first
+        turn was a check.
+
+    Without it the commonest postflop shape in poker -- a bet in position,
+    called out of position -- would be credited to the out-of-position seat,
+    contradicted by the frames two steps later, and the street refused. With
+    it the same frames read a check, a bet and a call; a check-raise reads as
+    one too, since the raiser's level is reached after the bettor's.
+    """
+    if at is None:
+        return False
+    return any(f < at for other, own in levels.items() if other != seat
+               for _lv, f in own)
+
+
+def _decide(nxt: float | None, facing: float, committed: float,
+            *, deferring: bool = False) -> tuple[str | None, float]:
     """What a seat with this next level does when asked.
 
-    The four cases are the only four there are, and each is forced:
-    a level above the standing bet is a raise, a level at it is a call, no
-    level left with the bet already matched is a check, and no level left with
-    money owed is a fold. Anything else -- a level BELOW the standing bet and
-    above what this seat has in -- is an all-in for less, which this replay
-    cannot represent and refuses (None).
+    The cases are forced: a level above the standing bet is a raise, a level
+    at it is a call, no level left with the bet already matched is a check,
+    and no level left with money owed is a fold. The one judgement is
+    `deferring` -- see `_deferring` -- which turns a would-be bet into a
+    check where the frames say somebody else moved first. What is left is a
+    level BELOW the standing bet and above what this seat has in: an all-in
+    for less, which this replay cannot represent and refuses (None).
     """
     if nxt is not None and nxt > facing + TOL:
+        if deferring and committed >= facing - TOL:
+            return CHECK, committed     # responding later, not acting now
         return RAISE, nxt
     if nxt is not None and abs(nxt - facing) <= TOL:
         return (CHECK, committed) if abs(committed - facing) <= TOL else (CALL, nxt)

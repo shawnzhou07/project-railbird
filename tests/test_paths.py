@@ -308,3 +308,17 @@ def test_a_raise_the_replay_names_is_a_preflop_raise():
     assert rows[CO]["pfr"] == 1 and rows[CO]["p_3bet"] == 1
     for seat in (MP, BTN, SB, BB):
         assert rows[seat]["pfr"] == 0, seat
+
+
+def test_a_raise_over_a_called_open_is_a_squeeze_and_not_just_a_3bet():
+    """Two players to get through and dead money in the pot: a different
+    decision, so it is counted apart from the 3bet rate rather than inside
+    it. Both are still true of the same raise."""
+    hand = _hand({UTG: [3.0], MP: [3.0], CO: [10.0]})
+    f = _flags(hand)
+    assert f[CO]["squeeze"] == 1 and f[CO]["squeeze_opp"] == 1
+    assert f[CO]["p_3bet"] == 1
+    # MP faced the open with nobody in between, so it had no squeeze spot.
+    assert f[MP]["squeeze_opp"] is None and f[MP]["p_3bet_opp"] == 1
+    # And the seats behind the squeeze are facing two raises, not one.
+    assert f[BTN]["squeeze_opp"] is None and f[BTN]["p_4bet_opp"] == 1

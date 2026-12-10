@@ -144,6 +144,7 @@ FLAGS = ("rfi", "rfi_opp",
          "fold_bb_steal", "fold_bb_steal_opp",
          "fold_sb_steal", "fold_sb_steal_opp",
          "steal_success", "steal_success_opp",
+         "squeeze", "squeeze_opp",
          "path_read", "path_void")
 
 # Flags only the replay can fill, kept as a set so the fallback can state
@@ -152,7 +153,8 @@ PATH_ONLY = ("p_4bet", "p_4bet_opp", "fold_3bet", "fold_3bet_opp",
              "cold_call", "cold_call_opp", "steal_att", "steal_att_opp",
              "fold_bb_steal", "fold_bb_steal_opp",
              "fold_sb_steal", "fold_sb_steal_opp",
-             "steal_success", "steal_success_opp")
+             "steal_success", "steal_success_opp",
+             "squeeze", "squeeze_opp")
 
 
 def _blank(hand: m.Hand) -> dict[int, dict]:
@@ -378,8 +380,20 @@ def _from_path(out: dict[int, dict], order: list[int],
         out[seat]["open_from_timing"] = 0
         out[seat]["p_3bet_void"] = 0
 
+    # How many seats have called since the standing raise was made. A raise
+    # over an open that somebody has already called is a squeeze, which is a
+    # different decision from a plain 3bet -- there is dead money in it and
+    # two players to get through -- so it is counted separately rather than
+    # folded into the 3bet rate.
+    called_since = 0
     for d in path.decisions:
         row = out[d.seat]
+        if d.raises_standing == 1 and called_since:
+            _mark(row, "squeeze", d.kind == paths.RAISE)
+        if d.kind == paths.CALL:
+            called_since += 1
+        elif d.kind == paths.RAISE:
+            called_since = 0
         first_in = (d.turn == 0 and d.raises_standing == 0
                     and d.entered_before == 0 and d.seat != bb_seat)
         if first_in:

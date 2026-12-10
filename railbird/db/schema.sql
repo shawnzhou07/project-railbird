@@ -307,6 +307,10 @@ CREATE TABLE IF NOT EXISTS hand_player_stats (
     fold_bb_steal   INTEGER,  fold_bb_steal_opp INTEGER,
     fold_sb_steal   INTEGER,  fold_sb_steal_opp INTEGER,
     steal_success   INTEGER,  steal_success_opp INTEGER,
+    -- A raise over an open that somebody has already called. A different
+    -- decision from a plain 3bet -- dead money in the pot and two players to
+    -- get through -- so it is counted separately rather than folded in.
+    squeeze         INTEGER,  squeeze_opp     INTEGER,
     path_read       INTEGER,
     path_void       INTEGER,
 
@@ -324,12 +328,21 @@ CREATE TABLE IF NOT EXISTS hand_player_stats (
     -- were refused, per seat-hand.
     cbet_f          INTEGER,  cbet_f_opp      INTEGER,
     fold_cbet_f     INTEGER,  fold_cbet_f_opp INTEGER,
+    -- Call and raise share fold_cbet_f_opp: they are the three
+    -- answers to one question and they sum to the opportunity.
+    call_cbet_f     INTEGER,  raise_cbet_f  INTEGER,
     donk_f          INTEGER,  donk_f_opp      INTEGER,
     cbet_t          INTEGER,  cbet_t_opp      INTEGER,
     fold_cbet_t     INTEGER,  fold_cbet_t_opp INTEGER,
+    -- Call and raise share fold_cbet_t_opp: they are the three
+    -- answers to one question and they sum to the opportunity.
+    call_cbet_t     INTEGER,  raise_cbet_t  INTEGER,
     donk_t          INTEGER,  donk_t_opp      INTEGER,
     cbet_r          INTEGER,  cbet_r_opp      INTEGER,
     fold_cbet_r     INTEGER,  fold_cbet_r_opp INTEGER,
+    -- Call and raise share fold_cbet_r_opp: they are the three
+    -- answers to one question and they sum to the opportunity.
+    call_cbet_r     INTEGER,  raise_cbet_r  INTEGER,
     donk_r          INTEGER,  donk_r_opp      INTEGER,
     path_f_read     INTEGER,  path_f_void     INTEGER,
     path_t_read     INTEGER,  path_t_void     INTEGER,

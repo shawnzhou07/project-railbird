@@ -23,9 +23,10 @@ facing a bet.
 The three shipped here are the ones whose definition needs only the aggressor
 and the order:
 
-    CBet        the previous street's aggressor bets this street first
-    Fold to CBet  a seat folding to that bet
-    Donk        the first seat to act bets into the aggressor instead
+    CBet          the previous street's aggressor bets this street first
+    Fold to CBet  a seat folding to that bet, and Call / Raise beside it --
+                  the three answers to one question, sharing its denominator
+    Donk          the first seat to act bets into the aggressor instead
 
 Deliberately not here yet: raise-cbet, check-raise, float, and the aggression
 ratios. Each one needs a CHECK to be positively observed rather than inferred
@@ -62,6 +63,7 @@ FLAGS = tuple(
     for letter in LETTERS.values()
     for name, suffix in (("cbet", ""), ("cbet", "_opp"),
                          ("fold_cbet", ""), ("fold_cbet", "_opp"),
+                         ("call_cbet", ""), ("raise_cbet", ""),
                          ("donk", ""), ("donk", "_opp"))
 ) + tuple(f"path_{letter}_{k}" for letter in LETTERS.values()
           for k in ("read", "void"))
@@ -169,7 +171,15 @@ def _score(out: dict[int, dict], letter: str, live: list[int],
         # put three decisions in one denominator.
         if (d.raises_standing == 1 and bettor == aggressor
                 and d.seat != aggressor):
+            # Fold, call and raise share one denominator on purpose: they are
+            # the three answers to the same question and they sum to the
+            # opportunity, so a reader can see where the rest of the mass
+            # went instead of being shown one share of it.
             _mark(row, f"fold_cbet_{letter}", d.kind == paths.FOLD)
+            row[f"call_cbet_{letter}"] = int(
+                d.kind == paths.CALL or row.get(f"call_cbet_{letter}") == 1)
+            row[f"raise_cbet_{letter}"] = int(
+                d.kind == paths.RAISE or row.get(f"raise_cbet_{letter}") == 1)
     # Donk: the FIRST seat to act, betting into an aggressor still to come.
     # Restricted to the first actor because that is what the stat names; a
     # later seat betting before the aggressor is a lead in a multiway pot and

@@ -301,6 +301,16 @@ def _street_tab(key, label, letter, saw, fold, fold_opp, saw_typical,
                  "or to a raise of the continuation bet is a different "
                  "question and would put three decisions in one "
                  "denominator."),
+            Rate(f"call_cbet_{key}", f"Call {label} CBet",
+                 f"s.call_cbet_{letter}", f"s.fold_cbet_{letter}_opp", 0.40,
+                 STREET_NOTE +
+                 " Shares its denominator with Fold to CBet and Raise CBet: "
+                 "the three are the answers to one question and they sum to "
+                 "the opportunity, so the rest of the mass is visible rather "
+                 "than implied."),
+            Rate(f"raise_cbet_{key}", f"Raise {label} CBet",
+                 f"s.raise_cbet_{letter}", f"s.fold_cbet_{letter}_opp", 0.10,
+                 STREET_NOTE + " Same denominator as the two above."),
             Rate(f"donk_{key}", f"Donk {label}", f"s.donk_{letter}",
                  f"s.donk_{letter}_opp", 0.08, STREET_NOTE +
                  " The FIRST seat to act betting into an aggressor still to "
@@ -332,12 +342,7 @@ def _street_tab(key, label, letter, saw, fold, fold_opp, saw_typical,
             # CBet, Fold to CBet and Donk moved out of this list and into the
             # stats above: what blocked them was per-street money, not a
             # detector (railbird/db/post.py).
-            (f"Call {label} CBet", "the replay sees the call, and reporting "
-             "it needs its own column pair -- blocked on wiring, not on "
-             "evidence"),
-            (f"Raise {label} CBet", "the replay sees the raise too; same "
-             "wiring, and the denominator wants splitting from Fold to CBet "
-             "rather than sharing it"),
+
             (f"Check Raise {label}", CHECKS),
             (f"Bet {label}", CHECKS),
             (f"Fold to {label} Bet", ORDER),
@@ -504,6 +509,14 @@ def tabs() -> list[dict]:
                      "there and then -- everybody else folding, which the "
                      "replay knows exactly because it knows who was still in "
                      "at the end."),
+                Rate("squeeze", "Squeeze PF", "s.squeeze", "s.squeeze_opp",
+                     0.08, PATH_NOTE +
+                     " A raise over an open that somebody has already "
+                     "called. Kept apart from 3Bet rather than folded into "
+                     "it because it is a different decision: there is dead "
+                     "money in the pot and two players to get through. The "
+                     "opportunity is a turn facing one raise with at least "
+                     "one caller behind it, which the replay knows exactly."),
                 Rate("fold_bb_steal", "Fold BB to Steal", "s.fold_bb_steal",
                      "s.fold_bb_steal_opp", 0.60, PATH_NOTE +
                      " The big blind answering a steal with nobody else in. "
@@ -584,9 +597,7 @@ def tabs() -> list[dict]:
                  "because splitting a rate that already needs ~60 "
                  "opportunities three ways puts every cell under its minimum "
                  "sample"),
-                ("Squeeze PF", "the replay names it (a raise facing one raise "
-                 "and at least one cold caller) and no column exists for it "
-                 "yet. Blocked on wiring, not on evidence"),
+
                 # VP$IP SB is not an order stat at all -- it is VPIP with the
                 # rows restricted to one position, and it was only blocked
                 # because nothing was split by position. It now appears in
