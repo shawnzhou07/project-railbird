@@ -191,7 +191,7 @@ def _series(tables, frames, seat: int) -> list[tuple[int, float]]:
     return out
 
 
-def preflop_span(tables, frames):
+def preflop_span(tables, frames, start: int = 0, base: float = 0.0):
     """The frames before any board card, and the pot target after them.
 
     The target depends on the hand's shape, because the caption is exact only
@@ -201,15 +201,131 @@ def preflop_span(tables, frames):
     one -- but it has no later street to inflate the caption either, so the
     largest caption in the record IS the preflop pot, read at the moment the
     chips were swept to award it.
+
+    `start` drops the frames before this hand's own deal (see `deal_index`).
+    It matters for the second target and not the first: the largest caption in
+    a record that opens on the PREVIOUS hand's sweep is that hand's pot being
+    awarded, which is both larger than anything this hand will hold and no
+    statement about it at all.
+
+    Neither target is one frame's reading, because the caption is OCR and some
+    of it is badly wrong: measured over the corpus, single-raised pots have a
+    median of 16.6 BB and a mean of 277.91, which is a decimal point lost on a
+    few per cent of reads rather than noise on all of them. So each target is
+    corroborated -- see `_flop_target` and `_final_target`.
     """
     pre_t, pre_f = [], []
-    for frame, t in zip(frames, tables):
+    for i, (frame, t) in enumerate(zip(frames[start:], tables[start:]),
+                                   start=start):
         if t.board:
-            return pre_t, pre_f, t.pot, TARGET_FLOP
+            return pre_t, pre_f, _flop_target(tables, i), TARGET_FLOP
         pre_t.append(t)
         pre_f.append(frame)
-    pots = [t.pot for t in tables if t.pot is not None]
-    return pre_t, pre_f, (max(pots) if pots else None), TARGET_FINAL
+    return (pre_t, pre_f,
+            _final_target([t.pot for t in tables[start:] if t.pot is not None],
+                          base),
+            TARGET_FINAL)
+
+
+def _flop_target(tables, flop: int) -> float | None:
+    """The preflop pot, voted over the whole flop street.
+
+    The caption counts chips that have been SWEPT and not those still in front
+    of a player (docs/stats.md section 9), so from the moment the flop lands
+    until the street is swept the caption holds the preflop pot and nothing
+    else -- it is a plateau dozens of frames long, not a single reading. A
+    misread decimal point on one frame loses to the median of the rest.
+    """
+    pots = []
+    for t in tables[flop:]:
+        if len(t.board) > 3:
+            break
+        if t.pot is not None:
+            pots.append(t.pot)
+    return statistics.median(pots) if pots else None
+
+
+def _final_target(pots: list[float], base: float = 0.0,
+                  tol: float = POT_SLACK) -> float | None:
+    """The largest caption a second frame agrees with, above the dead money.
+
+    A hand that ended preflop is checked against its largest caption, which is
+    the pot read in the moment it was swept to be awarded. `max` over single
+    readings is the one place a caption read 10x too high wins outright, so
+    where two frames show the same pot that one is preferred.
+
+    The vote has to be held among the captions showing MORE than the dead
+    money, not among all of them. The dead-money plateau is captioned for the
+    whole street and so is corroborated many times over, while the award is
+    swept and gone in a frame or two -- counting the plateau in would elect it
+    every time and check every hand against the money it started with.
+
+    With no caption above the dead money, nothing voluntary was ever seen in
+    the middle, and the plateau IS the target: a hand folded to the big blind
+    reconciles against it with no commitments at all.
+    """
+    if not pots:
+        return None
+    award = [p for p in pots if p > base + tol]
+    if not award:
+        return max(pots)
+    for v in sorted(award, reverse=True):
+        if sum(1 for w in award if abs(w - v) <= tol) > 1:
+            return v
+    return max(award)
+
+
+def deal_index(tables, dead: float, tol: float = POT_SLACK
+                ) -> tuple[int, float] | None:
+    """Where this hand's own money starts, by the caption, or None.
+
+    A record does not begin at the deal. `tracker.hand_boundaries` opens it at
+    the SWEEP that ended the hand before, because that is the one event on the
+    felt that separates two hands -- so the opening frames belong to the
+    previous hand, and they carry two things into this accounting:
+
+    * the caption still showing the pot being awarded, which for a hand that
+      ends preflop is picked up by `max` as the target to check against;
+    * a stack still falling for chips that went in on the previous street,
+      which lands in this hand's commitment as money it never saw.
+
+    Both inflate the same side of the check, and both are the size of a real
+    bet rather than of OCR noise. docs/stats.md section 9 measured the
+    overshoot at a median of 2.30 BB with a minimum ratio of 1.02x -- small,
+    systematic, and never quite zero, which is the signature of an accounting
+    error rather than of a misread digit.
+
+    The deal is visible in the caption and nowhere else this module can see:
+    the previous pot is awarded, the caption clears, and the blinds and antes
+    go up. That last number is `dead`, which is computed from the table and
+    the dealt ring rather than guessed, so the first caption standing within
+    POT_SLACK of it is this hand's deal.
+
+    Matching `dead` within POT_SLACK is also what keeps the rest of the
+    system's arithmetic true: a caption standing at the dead money means the
+    blinds are already OUT of the stacks at that frame, so the falls measured
+    from here exclude them and `db/stats._ladder` is still right to add each
+    seat's blind back. A caption that disagrees by more than the slack is not
+    accepted as a base for that reason as much as for its own.
+
+    Returns the index and the caption read there -- the READ, not the
+    theoretical dead money, so a seat that posted no ante or a blind that was
+    short is absorbed rather than carried as a 0.3 BB error. Returns None when
+    no caption lands there -- a hand whose captions were all unreadable, or
+    whose dead money never reconciled -- and the caller then keeps the whole
+    span, which is what this module did before.
+    """
+    read = [(i, t.pot) for i, t in enumerate(tables) if t.pot is not None]
+    if not read:
+        return None
+    # Smooth first, so one caption misread low cannot nominate a frame. The
+    # endpoints are left alone by `smooth`, which is right here too: the first
+    # caption is the one most likely to BE the deal.
+    values = smooth([v for _, v in read])
+    for (i, _), v in zip(read, values):
+        if abs(v - dead) <= tol:
+            return i, v
+    return None
 
 
 def reconstruct(tables, frames, *, dealt_in, sb: float, bb: float,
@@ -233,7 +349,22 @@ def reconstruct(tables, frames, *, dealt_in, sb: float, bb: float,
         out.note = "no frames or no known dealt ring"
         return out
 
-    pre_t, pre_f, target, source = preflop_span(tables, frames)
+    out.dead = (sb + bb + len(dealt_in) * (ante or 0.0)) / bb
+
+    pre_t, pre_f, target, source = preflop_span(tables, frames,
+                                                base=out.dead)
+    # Start at this hand's own deal rather than at the previous hand's sweep,
+    # which is where the record opens. Everything before it belongs to the
+    # hand before -- see `deal_index` for the two ways that money gets in.
+    found = deal_index(pre_t, out.dead)
+    base = out.dead
+    if found is not None and len(pre_t) - found[0] >= 2:
+        start, base = found
+        out.pre_deal_frames = start
+        out.deal_frame = pre_f[start]
+        out.pot_base = base
+        pre_t, pre_f, target, source = preflop_span(tables, frames, start,
+                                                    base)
     # Decimate AFTER the span is found, so the pot target still comes from the
     # true first flop frame: that caption is a narrow window, unlike the stacks.
     stride = max(1, round(fps / STACK_FPS)) if fps > 0 else 1
@@ -249,7 +380,6 @@ def reconstruct(tables, frames, *, dealt_in, sb: float, bb: float,
                     "to step")
         return out
 
-    out.dead = (sb + bb + len(dealt_in) * (ante or 0.0)) / bb
     out.pot_target, out.pot_source = target, source
 
     for seat in sorted(dealt_in):
@@ -276,15 +406,76 @@ def reconstruct(tables, frames, *, dealt_in, sb: float, bb: float,
         out.note = "no pot caption anywhere in the record; nothing to check"
         return out
 
-    out.gap = target - (out.dead + out.total)
+    # `base` is what the pot already held when this hand was dealt, read off
+    # the caption where it can be and computed from the table where it cannot.
+    # Both sides of this check then measure the same money: the caption says
+    # how much arrived on the felt after the deal, and the stacks say where it
+    # came from.
+    out.gap = target - (base + out.total)
     out.trusted = abs(out.gap) <= POT_SLACK
     if not out.trusted:
-        out.note = (f"commitments miss the pot by {out.gap:+.2f} BB; one "
-                    f"seat's stack is misread and which one is not knowable")
-        return out
+        slipped = _decimal_slip(target, base + out.total, base)
+        if slipped is None:
+            out.note = (f"commitments miss the pot by {out.gap:+.2f} BB; "
+                        + _implicates(out))
+            return out
+        out.pot_slip = round(target / slipped)
+        out.note = (f"the caption read {target:g} BB, which is {out.pot_slip}x "
+                    f"what the stacks witness; read as {slipped:g} BB, a "
+                    f"decimal point the OCR lost")
+        out.pot_target = target = slipped
+        out.gap = target - (base + out.total)
+        out.trusted = True
 
     _ladder(out)
     return out
+
+
+def _decimal_slip(target: float, witnessed: float, base: float,
+                  tol: float = POT_SLACK) -> float | None:
+    """The caption with its decimal point put back, when that is what it is.
+
+    Measured over the corpus, single-raised pots have a median of 16.6 BB and
+    a mean of 277.91: the caption is not noisy, it occasionally loses the
+    decimal point altogether and reads exactly ten or a hundred times high.
+    The two cases are distinguishable because this module has a second,
+    independent witness to the same money -- the stacks -- and the stacks do
+    not read a caption.
+
+    So the repair is accepted only on agreement: the caption divided by ten
+    must land within POT_SLACK of what the stacks sum to, and must still hold
+    at least the dead money. The competing explanation -- a caption read right
+    and stacks that happen to sum to a tenth of it, to within 0.6 BB -- needs
+    the stacks to be wrong by nine tenths of the pot and then to land on that
+    one number, which is a coincidence rather than a failure mode.
+
+    Hands repaired this way carry `pot_slip`, so a reader can put them back.
+    """
+    for factor in (10.0, 100.0):
+        v = target / factor
+        if v + tol >= base and abs(v - witnessed) <= tol:
+            return v
+    return None
+
+
+def _implicates(out: Commitments) -> str:
+    """Which seat the failed check points at, when it points at one.
+
+    A summed check cannot say which amount is wrong, and that is why nothing
+    is attributed from a hand that fails it. But `repaired` marks the seats
+    whose series contained a rise a stack cannot make, and when exactly one
+    seat carries that mark it is the one candidate the hand offers. Said in
+    the note rather than acted on: it is a lead for a reader, not grounds to
+    trust the rest.
+    """
+    suspect = [s.seat for s in out.seats if s.repaired]
+    if len(suspect) == 1:
+        return (f"seat {suspect[0]} is the only one whose stack series needed "
+                f"repairing, so it is the likeliest wrong amount")
+    if not out.pot_base:
+        return ("the deal is not visible in any caption, so the dead money "
+                "is assumed rather than read")
+    return "one seat's stack is misread and which one is not knowable"
 
 
 def _ladder(out: Commitments) -> None:

@@ -279,3 +279,111 @@ def test_a_sparse_hand_survives_decimation():
                       dealt_in=[1], sb=T.sb, bb=T.bb, ante=T.ante, fps=8.0)
     assert "fewer than two preflop frames" not in r.note
     assert r.amount(1) == pytest.approx(4.0), r.note
+
+
+# ------------------------------------------------- the record starts early
+
+def _frames(rows):
+    """`rows` is a list of (pot, board, {seat: stack}) per frame, in order."""
+    tables = [_table(st, board, pot) for pot, board, st in rows]
+    return C.reconstruct(tables, list(range(1, len(tables) + 1)),
+                         dealt_in=[1, 2, 3], sb=T.sb, bb=T.bb, ante=T.ante)
+
+
+# Three dealt seats: 0.5 + 1 + 3 * 0.2 = 2.1 BB of dead money.
+DEAD3 = 2.1
+
+# Two frames of the PREVIOUS hand -- its pot still captioned, one stack still
+# falling for its river -- then the deal, then an open to 3 that gets called.
+# The money this hand saw is 3 + 3; the money in the span is 1 more.
+OVERLAP = [
+    (20.0, (), {1: 100, 2: 50, 3: 80}),
+    (20.0, (), {1: 100, 2: 50, 3: 80}),
+    (DEAD3, (), {1: 99, 2: 48, 3: 79}),      # <- the deal
+    (DEAD3, (), {1: 99, 2: 48, 3: 76}),
+    (DEAD3, (), {1: 99, 2: 45, 3: 76}),
+]
+
+
+def test_the_frames_before_the_deal_are_not_this_hands_money():
+    """A record opens on the previous hand's sweep, so its front is not ours.
+
+    docs/stats.md section 9: the overshoot is a median 2.30 BB and never
+    below 1.02x the pot -- small, systematic and always in one direction,
+    which is an accounting error and not a misread digit. One previous-hand
+    bet inside the span is exactly that shape.
+    """
+    out = _frames(OVERLAP + [(8.1, FLOP, {1: 99, 2: 45, 3: 76})])
+    assert out.pre_deal_frames == 2
+    assert out.deal_frame == 3
+    assert out.pot_base == DEAD3
+    assert out.trusted, out.note
+    assert out.amount(2) == pytest.approx(3.0)
+    assert out.amount(3) == pytest.approx(3.0)
+    # Seat 1's drop happened before the deal, so it is not a commitment here.
+    assert out.amount(1) is None
+
+
+def test_the_previous_hands_pot_is_not_this_hands_largest_caption():
+    """A hand that ends preflop is checked against the largest caption, and
+    the largest caption in the whole record is the pot being awarded to
+    somebody else as the record opens."""
+    out = _frames(OVERLAP + [(8.1, (), {1: 99, 2: 45, 3: 76})])
+    assert out.pot_source == C.TARGET_FINAL
+    assert out.pot_target == 8.1
+    assert out.trusted, out.note
+
+
+def test_an_invisible_deal_keeps_the_whole_span_and_says_so():
+    """No caption at the dead money is no licence to trim: the span stands as
+    it did, the dead money is assumed, and the note says which."""
+    out = _frames([(None, (), {1: 100, 2: 50, 3: 80}),
+                   (None, (), {1: 99, 2: 48, 3: 76}),
+                   (9.9, FLOP, {1: 99, 2: 48, 3: 76})])
+    assert out.pre_deal_frames == 0
+    assert out.pot_base is None
+    assert not out.trusted
+    assert "assumed rather than read" in out.note
+
+
+def test_a_failed_check_names_the_one_seat_it_can():
+    """The check is a sum and cannot say which amount is wrong -- but when one
+    seat alone needed its series repaired, that seat is the lead."""
+    out = _frames([(DEAD3, (), {1: 99, 2: 48, 3: 79}),
+                   (DEAD3, (), {1: 99, 2: 48, 3: 76}),
+                   (DEAD3, (), {1: 99, 2: 900, 3: 76}),
+                   (DEAD3, (), {1: 99, 2: 40, 3: 76}),
+                   (DEAD3, (), {1: 99, 2: 40, 3: 76}),
+                   (8.1, FLOP, {1: 99, 2: 40, 3: 76})])
+    assert not out.trusted
+    assert "seat 2" in out.note
+
+
+def test_a_caption_that_lost_its_decimal_point_is_read_back():
+    """Single-raised pots: median 16.6 BB, mean 277.91. The caption does not
+    drift, it occasionally reads exactly 10x high -- and the stacks, which are
+    a separate channel on the same money, are what say which it was."""
+    out = _frames(OVERLAP + [(81.0, FLOP, {1: 99, 2: 45, 3: 76})])
+    assert out.pot_slip == 10
+    assert out.pot_target == pytest.approx(8.1)
+    assert out.trusted
+    assert "decimal point" in out.note
+
+
+def test_a_caption_nothing_corroborates_is_not_repaired_into_agreement():
+    """The repair rests on the stacks agreeing with the tenth. Where they do
+    not, the hand is refused -- the caption is not divided until it fits."""
+    out = _frames(OVERLAP + [(140.0, FLOP, {1: 99, 2: 45, 3: 76})])
+    assert out.pot_slip is None
+    assert not out.trusted
+
+
+def test_the_award_caption_is_voted_on_not_maxed():
+    """A hand that ended preflop: two frames read 8.1 and one reads 81, so the
+    corroborated reading wins and the hand still reconciles."""
+    out = _frames(OVERLAP + [(8.1, (), {1: 99, 2: 45, 3: 76}),
+                             (81.0, (), {1: 99, 2: 45, 3: 76}),
+                             (8.1, (), {1: 99, 2: 45, 3: 76})])
+    assert out.pot_target == pytest.approx(8.1)
+    assert out.pot_slip is None
+    assert out.trusted

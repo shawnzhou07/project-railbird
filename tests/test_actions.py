@@ -797,3 +797,20 @@ def test_chips_read_off_a_folded_seat_match_nobody():
     assert sum("after folding" in g.reason for g in gaps) == 1, \
         [g.reason for g in gaps]
     print("chips after a fold       ok (in the pot, matched by nobody)")
+
+
+def test_an_unswept_caption_refuses_nothing_because_it_was_not_asked():
+    """The final close fires on the last frame of the record, where nothing has
+    been swept -- so the caption is short of this street's chips by exactly the
+    amount the accounting subtracts, and `room` comes out negative on hands
+    where no amount is wrong at all.
+
+    docs/stats.md section 9 counts that refusal on 30 of 68 clean hands. A
+    caption that cannot see the money is no witness; it is not a refutation.
+    """
+    rows = [[_seat(1), _seat(3, committed=3.0), _seat(5)]] * 4
+    acts, gaps = _run(rows, pot_per_row={i: 2.1 for i in range(4)},
+                      button_seat=1, dealt_in=[1, 3, 5], closed=True)
+    assert not any("the pot cannot cover" in g.reason for g in gaps), \
+        [g.reason for g in gaps]
+    print("unswept close            ok (no witness, no refusal)")
