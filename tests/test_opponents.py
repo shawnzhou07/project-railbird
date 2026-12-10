@@ -393,8 +393,14 @@ def test_every_rate_is_a_value_with_the_counts_behind_it(tmp_path):
             assert b["reason"] and "label" in b
             assert set(b) == {"label", "reason"}, "a blocked stat grew a value"
     labels = {b["label"] for tab in st["tabs"] for b in tab["blocked"]}
-    assert "3Bet Preflop" in labels and "CBet Flop" in labels
+    assert "4Bet+ Preflop" in labels and "CBet Flop" in labels
     assert any("Win %" == x for x in labels), "money stats must stay blocked"
+    # 3Bet Preflop came OFF that list (railbird/db/ladder.py) and must arrive
+    # with the count that says how many 3bets it could not attribute -- the
+    # rate is a lower bound and that number is the size of the gap.
+    assert "3Bet Preflop" not in labels
+    assert "Fold to PF 3Bet" in labels, "it would read 100% on every hand"
+    assert flat["p_3bet"]["n"] is not None and "p_3bet_void" in flat
 
     # The exclusions travel with the numbers, and the lower bound is stated
     # rather than left for the reader to discover.
