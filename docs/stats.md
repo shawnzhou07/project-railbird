@@ -665,7 +665,10 @@ detector:
 - **The numerator needs attribution, and exactly one rung supplies it.** The
   commitments are each seat's FINAL preflop total, so a rung whose raiser
   moved up off it is simply gone. Only the top rung is sound: nobody matched
-  it, so nobody called it, so whoever is on it raised it.
+  it, so nobody called it, so whoever is on it raised it. The levels are
+  rebuilt from TOTAL commitments (`db/stats._ladder`) rather than taken from
+  `commitments.raises`, which counts levels in stack falls and so puts a big
+  blind that called an open on a rung of its own.
 
 `Fold to PF 3Bet` was built, measured against its own definition, and
 deliberately not shipped: a 3bet is attributable only when its rung is

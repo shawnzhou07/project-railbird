@@ -19,7 +19,6 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from railbird import commitments as cm
 from railbird.db import ladder, stats
 from railbird.model import Commitments, Hand, Seat, SeatCommitment, TableId
 
@@ -33,19 +32,18 @@ ORDER = [3, 4, 5, 6, 7, 8, 0, 1, 2]     # UTG .. CO, BTN, SB, BB
 
 
 def _money(amounts, *, frames=None, trusted=True):
-    """Commitments as the stack channel would hand them over.
+    """Commitments as the stack channel hands them over: falls and frames.
 
-    The rungs, the raise count and each rung's raiser are filled by the real
-    `commitments._ladder`, not by hand: the whole point of these flags is what
-    that attribution will and will not claim.
+    `commitments._ladder` is deliberately NOT run over these. Its rungs are
+    built from stack falls, which splits a blind onto a level of its own, and
+    ladder.py rebuilds the levels from totals for exactly that reason -- so a
+    fixture that pre-filled them would be testing the wrong ladder.
     """
     frames = frames or {}
-    c = Commitments(
+    return Commitments(
         seats=[SeatCommitment(seat=s, amount=a, settled_frame=frames.get(s))
                for s, a in amounts.items()],
         trusted=trusted)
-    cm._ladder(c)
-    return c
 
 
 def _hand(amounts, *, button=BUTTON, frames=None, trusted=True, dealt=SEATS):
@@ -56,15 +54,29 @@ def _hand(amounts, *, button=BUTTON, frames=None, trusted=True, dealt=SEATS):
 
 
 def _flags(hand):
-    """The order comes from stats, which is the only thing ladder.py takes
-    from outside the money channel."""
-    return ladder.flags(hand, stats.action_order(hand))
+    """Both inputs come from stats.py: the betting order and the ladder of
+    TOTAL commitments, blinds added back."""
+    pos = stats.positions(hand)
+    return ladder.flags(hand, stats.action_order(hand),
+                        stats._ladder(hand, pos))
+
+
+def _rungs(hand):
+    """How many voluntary rungs ladder.py reads in a hand, over totals."""
+    lad = stats._ladder(hand, stats.positions(hand))
+    return len(ladder._voluntary(lad["totals"]))
 
 
 def _blinds(extra=None):
-    """Everyone folded, blinds posted. 0.5 and 1.0 big blinds."""
+    """Everyone folded and the blinds posted, as the stack channel sees it.
+
+    These are stack FALLS over the preflop span, not totals: the blinds are
+    already up when the span opens, so a blind that folds falls zero and a big
+    blind that calls an open to 2.5 falls 1.5. `stats._ladder` adds the posted
+    blind back, and every rule in ladder.py works on the total -- which is the
+    whole reason these fixtures look lopsided.
+    """
     out = {s: 0.0 for s in SEATS}
-    out[1], out[2] = 0.5, 1.0
     out.update(extra or {})
     return out
 
@@ -110,8 +122,8 @@ def test_the_3bet_denominator_holds_the_seats_that_folded_to_the_open():
     passed on a 3bet whether or not a single action of theirs was witnessed,
     and the small blind -- who folded with nothing in -- is in that count.
     """
-    f = _flags(_hand(_blinds({3: 3.0, 2: 10.0}),
-                           frames={3: 10, 2: 20}))
+    # Seat 2 is the big blind, so a 3bet to 10 is a fall of 9.
+    f = _flags(_hand(_blinds({3: 3.0, 2: 9.0}), frames={3: 10, 2: 20}))
     assert f[2]["p_3bet"] == 1                   # the big blind 3bet it
     for s in (4, 5, 6, 7, 8, 0, 1):
         assert (f[s]["p_3bet"], f[s]["p_3bet_opp"]) == (0, 1)
@@ -121,7 +133,7 @@ def test_the_3bet_denominator_holds_the_seats_that_folded_to_the_open():
 
 
 def test_one_raise_is_a_zero_for_the_audience_not_an_absence():
-    f = _flags(_hand(_blinds({7: 2.5, 2: 2.5}), frames={7: 10, 2: 20}))
+    f = _flags(_hand(_blinds({7: 2.5, 2: 1.5}), frames={7: 10, 2: 20}))
     assert (f[0]["p_3bet"], f[0]["p_3bet_opp"]) == (0, 1)
     assert (f[1]["p_3bet"], f[1]["p_3bet_opp"]) == (0, 1)
 
@@ -135,8 +147,7 @@ def test_a_called_open_is_placed_by_timing_and_says_so():
     and every seat-hand resting on it is marked, so the page can say how much
     of the number it is holding up.
     """
-    h = _hand(_blinds({7: 2.5, 2: 2.5}), frames={7: 10, 2: 20})
-    assert h.commitments.raisers[0].basis == cm.AGGRESSOR_EARLIEST
+    h = _hand(_blinds({7: 2.5, 2: 1.5}), frames={7: 10, 2: 20})
     f = _flags(h)
     assert (f[7]["rfi"], f[7]["rfi_opp"]) == (1, 1)
     assert f[7]["open_from_timing"] == 1
@@ -158,7 +169,7 @@ def test_a_3bettor_that_cannot_be_named_voids_the_hand_and_says_so():
     """
     h = _hand(_blinds({3: 3.0, 8: 10.0, 5: 10.0}),
               frames={3: 10, 8: 20, 5: 25})
-    assert h.commitments.raises == 2
+    assert _rungs(h) == 2
     f = _flags(h)
     assert all(f[s]["p_3bet"] is None and f[s]["p_3bet_opp"] is None
                for s in SEATS)
@@ -203,7 +214,7 @@ def test_a_raiser_that_moved_up_a_rung_reads_as_a_limped_pot():
     gate can refuse -- see the note in battery.py.
     """
     h = _hand(_blinds({3: 10.0, 6: 10.0}), frames={3: 25, 6: 20})
-    assert h.commitments.raises == 1
+    assert _rungs(h) == 1
     f = _flags(h)
     assert (f[3]["rfi"], f[3]["rfi_opp"]) == (0, 1)   # read as the limper
     assert f[6]["rfi_opp"] is None                   # raised over a limper
@@ -229,7 +240,7 @@ def test_a_4bet_is_refused_outright():
     to. Refused rather than approximated."""
     h = _hand(_blinds({3: 3.0, 5: 10.0, 8: 28.0}),
               frames={3: 10, 5: 20, 8: 30})
-    assert h.commitments.raises == 3
+    assert _rungs(h) == 3
     f = _flags(h)
     assert all(v is None for r in f.values() for v in r.values())
 

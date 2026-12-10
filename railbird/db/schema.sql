@@ -247,6 +247,28 @@ CREATE TABLE IF NOT EXISTS hand_player_stats (
     -- reading of the same hand. See railbird/commitments.py.
     committed_pf    REAL,
 
+    -- Entered the pot for exactly one big blind: a voluntary call of the
+    -- blind and nothing more. Read from the TOTAL preflop commitment (stack
+    -- channel plus the blind this seat posted), so it needs neither action
+    -- order nor attribution -- the smallest legal open is two big blinds.
+    -- NULL for the two blinds, who cannot limp, and on any hand whose
+    -- commitments did not reconcile or whose button was not corroborated.
+    limp            INTEGER,  limp_opp        INTEGER,
+
+    -- Gate B derived, like the fold flags below: dealt in, and gone before
+    -- the flop came down. The opportunity needs the board to have REACHED a
+    -- flop, or a hand that ended preflop would score its whole field as
+    -- having folded it.
+    fold_pf         INTEGER,  fold_pf_opp     INTEGER,
+
+    -- A blind that did not match a preflop raise. Blinds only: whether a seat
+    -- FACED a raise is an order question anywhere else, but the blinds act
+    -- after every other seat in the first round, so a rung above the big
+    -- blind existed by the time they were asked -- unless the blind put it
+    -- there itself, which is excluded. Read off the money, not presence, so
+    -- it survives a hand that ended before a flop.
+    fold_pf_raise   INTEGER,  fold_pf_raise_opp INTEGER,
+
     -- Preflop ladder, from the same money channel plus the rules of betting
     -- order. Filled only where the commitments reconciled with the pot, the
     -- button was corroborated, and the hand is one of the two shapes whose

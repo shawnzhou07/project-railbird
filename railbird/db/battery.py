@@ -268,16 +268,51 @@ def tabs() -> list[dict]:
                      "ALONE on a betting rung, which a caller cannot be -- a "
                      "caller shares the rung with whoever it called. The rung "
                      "rule only ever adds a raise, never denies one."),
+                Rate("limp", "Limp PF", "s.limp", "s.limp_opp", 0.12,
+                     "Entered the pot for exactly one big blind. Neither "
+                     "order nor attribution is needed for this one: the "
+                     "smallest legal open is two big blinds, so a non-blind "
+                     "whose whole preflop commitment is one big blind called "
+                     "it. The denominator is every non-blind seat dealt in on "
+                     "a hand whose commitments reconciled with the pot and "
+                     "whose button was corroborated -- NOT only the hands "
+                     "nobody raised, which would be a denominator chosen by "
+                     "what happened after the limp."),
+                Rate("fold_pf", "Fold Preflop", "s.fold_pf", "s.fold_pf_opp",
+                     0.72,
+                     "DERIVED FROM PRESENCE: dealt in, and gone before the "
+                     "flop came down. It cannot tell a fold from a "
+                     "disconnect or a sit-out, and it only counts on hands "
+                     "that reached a flop -- a hand that ended preflop would "
+                     "otherwise score its whole field as folding. Not the "
+                     "complement of VPIP and worth reading beside it: a big "
+                     "blind who checks a limped pot has VPIP 0 and folded "
+                     "nothing, and this witness is the board rather than a "
+                     "badge."),
+                Rate("fold_pf_raise", "Fold blind to a PF raise",
+                     "s.fold_pf_raise", "s.fold_pf_raise_opp", 0.60,
+                     "The two BLINDS only, and the reason is what makes it "
+                     "computable: whether a seat faced a raise is an order "
+                     "question everywhere else, but the blinds act after "
+                     "every other seat in the first round, so a raise was "
+                     "already standing when they were asked -- unless the "
+                     "blind made it itself, which is excluded by the rung "
+                     "rule PFR uses. The fold is read off the money (short "
+                     "of the top rung, so they did not continue), which also "
+                     "counts an all-in for less than the standing bet as a "
+                     "fold."),
                 Rate("rfi", "RFI", "s.rfi", "s.rfi_opp", 0.22, LADDER_NOTE +
                      " Raised with nobody in the pot ahead of them. The "
                      "opportunity is readable off the amounts: a seat acting "
-                     "ahead of the opener cannot have called a raise that had "
-                     "not happened, so any chips in front of it are a limp, "
-                     "and a limp closes the first-in window. SELECTION "
-                     "CAUTION, not yet measured: an open that gets called "
-                     "shares its rung and so drops out of this denominator, "
-                     "while an open nobody called stays in -- so these hands "
-                     "lean towards pots that went uncalled."),
+                     "ahead of the opener cannot have cold-called a raise "
+                     "that had not happened yet, so any chips in front of it "
+                     "got there by limping, and a limp closes the first-in "
+                     "window. KNOWN UNDERCOUNT, not yet measured: an opener "
+                     "that gets 3bet and calls leaves the same amounts as a "
+                     "limper that called a raise, and the limped reading is "
+                     "the one taken -- so a raise first in is scored 0 on "
+                     "those hands. It is the one wrong answer in this family "
+                     "rather than an absent one."),
                 Rate("p_3bet", "3Bet Preflop", "s.p_3bet", "s.p_3bet_opp",
                      0.07, LADDER_NOTE +
                      " The denominator is the open's whole audience, which is "
@@ -327,7 +362,6 @@ def tabs() -> list[dict]:
                 ("Fold to PF 3Bet", FOLD_TO_3BET),
                 ("4Bet+ Preflop", ATTRIBUTION),
                 ("Cold Call PF", ORDER),
-                ("Limp PF", ORDER),
                 ("Att To Steal", ORDER),
                 ("Fold SB to Steal", ORDER),
                 ("Fold BB to Steal", ORDER),
@@ -360,6 +394,14 @@ def tabs() -> list[dict]:
                      "Went to showdown, of the flops seen. Presence only, and "
                      "with WTSD the single most informative stat available "
                      "without action order."),
+                Rate("saw_showdown", "Saw Showdown %", "s.saw_showdown",
+                     "s.vpip_opp", 0.12,
+                     "Held cards at the end, over every hand dealt -- WTSD's "
+                     "numerator against the wider denominator. Presence "
+                     "only, and free beside WTSD: the two differ in what "
+                     "they are a judgement about, since a player who folds "
+                     "most hands preflop and never folds after the flop has "
+                     "a low number here and a high WTSD."),
                 Count("cnt_showdown", "Showdowns seen", "s.saw_showdown",
                       "Held cards at the end of a hand that reached the "
                       "river."),

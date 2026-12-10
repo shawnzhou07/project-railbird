@@ -265,3 +265,126 @@ def test_a_button_its_neighbours_contradict_positions_nobody():
     # ...but the hand still reports its own betting.
     rows = _by_seat(h)
     assert rows[1]["vpip_opp"] == 1, rows[1]
+
+
+# ------------------------------------------------- the stack-ladder flags
+#
+# Every flag below reads the TOTAL preflop commitment, which is the stack
+# channel's amount plus the blind the seat posted -- see stats._ladder for why
+# those are not the same number and what it cost when they were conflated.
+
+from railbird import commitments as C   # noqa: E402  (grouped with its tests)
+
+# Seats 2(BTN) 4(SB) 5(BB) 7 0, as in the position test above. One big blind
+# is $0.50 against a $0.25 small blind, so the small blind posts 0.5 BB.
+RING = (2, 4, 5, 7, 0)
+
+
+def _ladder_hand(amounts, *, button=2, board=(), trusted=True, seats=RING,
+                 saw_flop=None):
+    """A hand whose stack channel reported `amounts` (seat -> BB fallen)."""
+    hand = _hand([_seat(n, saw_flop=saw_flop) for n in seats],
+                 button=button, board=board)
+    hand.commitments = C.Commitments(
+        seats=[C.SeatCommitment(seat=s, amount=a) for s, a in amounts.items()],
+        trusted=trusted)
+    return _by_seat(hand)
+
+
+def test_a_non_blind_in_for_one_big_blind_limped():
+    """The smallest legal open is two big blinds, so one big blind is a call
+    of it -- no action order and no attribution needed."""
+    rows = _ladder_hand({7: 1.0, 2: 1.0, 4: 0.5})
+    assert (rows[7]["limp"], rows[7]["limp_opp"]) == (1, 1)
+    assert (rows[2]["limp"], rows[2]["limp_opp"]) == (1, 1)
+    assert (rows[0]["limp"], rows[0]["limp_opp"]) == (0, 1), "folded, not limped"
+    # The blinds cannot limp: posting is not voluntary, and the small blind
+    # completing to one big blind is a different decision at a different
+    # price. Note seat 4 DID put 0.5 in and is still not a limp.
+    assert rows[4]["limp"] is None and rows[4]["limp_opp"] is None
+    assert rows[5]["limp"] is None and rows[5]["limp_opp"] is None
+
+
+def test_a_limp_stays_a_limp_when_someone_raises_behind_it():
+    """The denominator must not be chosen by what happened after the limp."""
+    rows = _ladder_hand({7: 1.0, 2: 3.0, 5: 2.0})
+    assert rows[7]["limp"] == 1
+    assert rows[2]["limp"] == 0, "3 BB in is not a limp"
+
+
+def test_a_blind_short_of_the_top_rung_folded_to_the_raise():
+    """The blinds act after every other seat in the first round, so a rung
+    above the big blind was already standing when they were asked."""
+    rows = _ladder_hand({7: 1.0, 2: 3.0, 5: 2.0})
+    # Big blind fell 2 on top of the 1 it posted: it matched the 3 and stayed.
+    assert (rows[5]["fold_pf_raise"], rows[5]["fold_pf_raise_opp"]) == (0, 1)
+    # Small blind is in for its 0.5 and nothing more.
+    assert (rows[4]["fold_pf_raise"], rows[4]["fold_pf_raise_opp"]) == (1, 1)
+    # Everyone else needs the order of the round to say whether they faced it.
+    assert rows[7]["fold_pf_raise_opp"] is None
+    assert rows[2]["fold_pf_raise_opp"] is None
+
+
+def test_the_blind_that_made_the_only_raise_never_faced_one():
+    rows = _ladder_hand({4: 2.5})          # small blind alone, to 3 BB total
+    assert rows[4]["fold_pf_raise_opp"] is None, "it raised; nobody raised it"
+    assert rows[5]["fold_pf_raise"] == 1, "big blind is in for 1 against 3"
+
+
+def test_an_unraised_pot_offers_no_fold_to_a_raise():
+    rows = _ladder_hand({7: 1.0, 4: 0.5})
+    assert all(rows[s]["fold_pf_raise_opp"] is None for s in RING)
+
+
+def test_a_big_blind_calling_an_open_is_not_a_raise():
+    """The regression that `_ladder` exists for.
+
+    A big blind calling an open to 3 falls 2, which sits on a rung of its own
+    once the posted blind is left out -- and a rung of its own is what the PFR
+    rung rule reads as a raise. In TOTAL commitments it shares the 3 with the
+    opener, which is what it did.
+    """
+    rows = _ladder_hand({2: 3.0, 5: 2.0})
+    assert (rows[5]["pfr"], rows[5]["pfr_from_money"]) == (0, 0)
+    # Nor is the opener recovered: it shares the rung with the seat that
+    # called it, and which of them got there first is the attribution this
+    # project does not trust (see battery.ATTRIBUTION).
+    assert rows[2]["pfr"] == 0
+
+
+def test_a_seat_alone_above_the_blind_still_raises():
+    """The rung rule is not lost in the repair -- only the blinds move."""
+    rows = _ladder_hand({2: 6.0, 7: 3.0})
+    assert (rows[2]["pfr"], rows[2]["pfr_from_money"]) == (1, 1)
+    assert (rows[7]["pfr"], rows[7]["pfr_from_money"]) == (1, 1)
+
+
+def test_no_corroborated_button_means_no_ladder_flag_at_all():
+    """Totals need the blinds located, which needs the position. A hand whose
+    button its neighbours did not corroborate gets NULL, not a guess."""
+    rows = _ladder_hand({2: 3.0, 5: 2.0}, button=None)
+    for s in RING:
+        assert rows[s]["limp"] is None
+        assert rows[s]["fold_pf_raise"] is None
+        assert rows[s]["pfr_from_money"] == 0
+
+
+def test_an_untrusted_ladder_says_nothing_about_limps_either():
+    rows = _ladder_hand({7: 1.0}, trusted=False)
+    assert rows[7]["limp"] is None and rows[7]["limp_opp"] is None
+
+
+# ------------------------------------------------------ folded preflop
+
+def test_folded_preflop_is_presence_against_a_board_that_arrived():
+    rows = _ladder_hand({}, board=("Ah", "Kd", "7c"), saw_flop=False)
+    assert (rows[7]["fold_pf"], rows[7]["fold_pf_opp"]) == (1, 1)
+    rows = _ladder_hand({}, board=("Ah", "Kd", "7c"), saw_flop=True)
+    assert (rows[7]["fold_pf"], rows[7]["fold_pf_opp"]) == (0, 1)
+
+
+def test_a_hand_that_ended_preflop_folded_nobody():
+    """Without a flop there is no evidence of a fold, and scoring the whole
+    field as having folded is the bias the opportunity gate exists for."""
+    rows = _ladder_hand({}, board=(), saw_flop=None)
+    assert rows[7]["fold_pf"] is None and rows[7]["fold_pf_opp"] is None

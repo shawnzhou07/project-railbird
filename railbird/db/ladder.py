@@ -7,6 +7,16 @@ that and reconciles it against an independently-read pot caption
 (railbird/commitments.py) -- it is knowing WHOSE each raise was, and only when
 a rung is shared.
 
+The amounts are TOTAL commitments, not stack falls
+--------------------------------------------------
+Everything here reads `db/stats._ladder`, which adds back the blind each seat
+posted: the stack channel measures a commitment as a FALL in the stack and the
+blinds are already up when the preflop span opens, so a big blind calling an
+open to 3 falls only 2. Working in falls puts that seat on a rung of its own,
+and a rung of its own is what every rule below reads as a raise. Totals need
+the blinds located, which needs the position -- which these flags need anyway
+for the betting order.
+
 Only the TOP rung can name its raiser
 -------------------------------------
 The commitments are each seat's FINAL preflop total, so the ladder only shows
@@ -25,14 +35,18 @@ not this change's to make and it only ever over-counts PFR, never the
 opportunity.)
 
 On the top rung the same reasoning is sound in reverse -- nobody matched it,
-so nobody called it, so whoever is there raised it. `commitments._who_raised`
-reports which of the two bases it used:
+so nobody called it, so whoever is there raised it. Which leaves two bases for
+naming a raiser, and they are not the same kind of claim:
 
-    sole      one seat on the rung. A rule of poker, as certain as the
+    alone     one seat on the rung. A rule of poker, as certain as the
               amounts behind it.
-    earliest  several matched and this one's stack moved first. Timing, and
+    earliest  several matched and this one's stack settled first. Timing, and
               weak: measured against the badge channel it names the opener
               right 11 times in 13 and the 3bettor 2 times in 4.
+
+(`commitments._who_raised` draws the same distinction, but over the stack
+falls and so over the wrong rungs for the blinds; the levels are rebuilt from
+totals here instead.)
 
 Which gives exactly two shapes of hand that can be read, and no others:
 
@@ -104,71 +118,113 @@ def _blank(hand: m.Hand) -> dict[int, dict]:
     return {s.seat: {k: None for k in FLAGS} for s in hand.seats}
 
 
-def _raisers(c: m.Commitments) -> tuple[int | None, bool, int | None]:
-    """(opener, opener rests on timing, 3bettor) for the two readable shapes.
+def _voluntary(totals: dict[int, float]) -> list[list[float]]:
+    """The commitment levels above one big blind, lowest first.
+
+    Rebuilt from TOTAL commitments rather than taken from
+    `commitments.raises`, which counts levels in stack falls and so splits a
+    blind off onto a level of its own.
+    """
+    return [lv for lv in cm.rungs(sorted(totals.values()))
+            if lv[0] > 1.0 + TOL]
+
+
+def _on(totals: dict[int, float], level: list[float]) -> list[int]:
+    return [s for s, t in totals.items()
+            if any(abs(t - v) <= 1e-9 for v in level)]
+
+
+def _raiser(hand: m.Hand, seats: list[int]) -> tuple[int | None, bool]:
+    """Who put a rung up, and whether that rests on timing.
+
+    One seat on the rung is a rule. Several, and the only separator is which
+    stack settled first -- `settled_frame`, the same basis
+    `commitments._who_raised` uses, and two seats settling in one frame
+    returns nobody rather than picking.
+    """
+    if len(seats) == 1:
+        return seats[0], False
+    c = hand.commitments
+    stamped = [(x.settled_frame, x.seat) for x in (c.seats if c else [])
+               if x.seat in seats and x.settled_frame is not None]
+    if not stamped:
+        return None, False
+    first = min(f for f, _ in stamped)
+    earliest = [s for f, s in stamped if f == first]
+    if len(earliest) != 1:
+        return None, False
+    return earliest[0], True
+
+
+def _read_ladder(hand: m.Hand, totals: dict[int, float]
+                 ) -> tuple[int | None, bool, int | None, int]:
+    """(opener, opener rests on timing, 3bettor, voluntary rungs).
 
     See the module docstring: everything below the top rung is unreadable, so
-    a hand is read only where the top rung is the open, or where it is an
-    unshared 3bet that pins the opener to the rung beneath it.
+    a hand is read only where the top rung IS the open, or where it is an
+    unshared 3bet, which pins the opener to the rung beneath it.
     """
-    if not c.raisers:
-        return None, False, None
-    top = c.raisers[-1]
-    on_top = sum(1 for s in c.seats if abs(s.amount - top.amount) <= TOL)
-    if c.raises == 1:
-        return top.seat, top.basis != cm.AGGRESSOR_SOLE, None
-    if c.raises == 2 and on_top == 1 and top.seat is not None:
-        op = c.raisers[0]
-        return op.seat, op.basis != cm.AGGRESSOR_SOLE, top.seat
-    return None, False, None
+    above = _voluntary(totals)
+    n = len(above)
+    if n == 1:
+        seat, timed = _raiser(hand, _on(totals, above[0]))
+        return seat, timed, None, n
+    if n == 2:
+        top = _on(totals, above[1])
+        if len(top) == 1:
+            seat, timed = _raiser(hand, _on(totals, above[0]))
+            return seat, timed, top[0], n
+    return None, False, None, n
 
 
-def flags(hand: m.Hand, order: list[int] | None) -> dict[int, dict]:
+def flags(hand: m.Hand, order: list[int] | None,
+          lad: dict | None) -> dict[int, dict]:
     """Ladder flags per seat. Pure; every value is 1, 0 or None.
 
-    `order` is the preflop betting order from `db/stats.action_order`, passed
-    in rather than imported: it is the one input here that does not come from
-    the money channel, and stats.py already has it.
+    `order` is the preflop betting order and `lad` the total-commitment ladder,
+    both from `db/stats` -- passed in rather than imported, since stats.py has
+    them already and they are what the rest of the flag row is built on too.
 
     None everywhere unless all of these hold, and none can stand in for
     another:
 
       * the betting order is known, which needs a button its neighbouring
         hands corroborate (`db/stats.ring`);
-      * the per-seat commitments reconciled with the pot caption, since a
-        summed check that fails cannot say which seat is wrong;
+      * the commitments reconciled with the pot caption, since a summed check
+        that fails cannot say which seat is wrong (`db/stats._ladder`);
       * the hand holds at most two voluntary rungs -- see the module
         docstring on the third lap.
     """
     out = _blank(hand)
-    c = hand.commitments
-    if order is None or c is None or not c.trusted or c.raises > 2:
+    if order is None or lad is None:
         return out
     bb = hand.table.bb or 0
     if not bb:
         return out
+    totals = {s: t for s, t in lad["totals"].items() if s in set(order)}
+    if len(totals) != len(order):
+        return out
 
-    amount = {s: (c.amount(s) or 0.0) for s in order}
-    # What each seat was made to post, in big blinds, so that money in by
-    # choice can be told from money in the blind. The antes are not here:
-    # they live in `commitments.dead`, not in a seat's commitment.
+    opener, by_timing, three, raises = _read_ladder(hand, totals)
+    if raises > 2:
+        return out
+
+    # What each seat was made to post, so that money in by choice can be told
+    # from money in the blind. The totals include it; the antes do not appear
+    # at all, since they are `commitments.dead` rather than anyone's
+    # commitment.
     posted = {s: 0.0 for s in order}
     posted[order[-2]] = hand.table.sb / bb
     posted[order[-1]] = 1.0
-    entered = {s: amount[s] > posted[s] + TOL for s in order}
+    entered = {s: totals[s] > posted[s] + TOL for s in order}
 
-    opener, by_timing, three = _raisers(c)
+    _rfi(out, order, entered, opener, raises)
+    _three_bet(out, order, entered, opener, three, raises)
 
-    _rfi(out, order, entered, opener, c.raises)
-    _three_bet(out, order, entered, opener, three, c.raises)
-
-    # A 3bet the rules could not pin on anyone. Carried on every seat of the
-    # hand, the voided ones included, because its whole job is to say how big
-    # the hole in that rate is.
     # Nothing could be read of this hand's ladder beyond the fact that a
     # 3bet is in it. Carried on every seat, because its whole job is to say
     # how big the hole in the rate beside it is.
-    void = int(c.raises == 2 and three is None)
+    void = int(raises == 2 and three is None)
     marked = [k for k in FLAGS if k not in ("p_3bet_void", "open_from_timing")]
     for seat in order:
         out[seat]["p_3bet_void"] = void
