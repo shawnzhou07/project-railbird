@@ -122,6 +122,17 @@ SMOOTH_WIDTH = 3
 # further will not quietly degrade it again.
 STACK_FPS = 2.0
 
+# Street names, in order, keyed by how many board cards are showing. The
+# board length IS the street boundary -- that is the whole reason the channel
+# can run postflop without any new detector.
+BY_BOARD = {0: "preflop", 3: "flop", 4: "turn", 5: "river"}
+STREETS = ("preflop", "flop", "turn", "river")
+
+TARGET_OPENS = ("the caption on the next street's first frame, less this "
+                "street's own opening caption")
+TARGET_LAST = ("the largest caption on this street, less its opening caption "
+               "(no later street inflates it)")
+
 TARGET_FLOP = "caption on the first frame showing a flop"
 TARGET_FINAL = "the hand's largest caption (it ended preflop)"
 
@@ -392,3 +403,140 @@ def _who_raised(out: Commitments, level: list[float]
             f"{len(earliest)} seats reached the top rung in the same sampled "
             f"frame; who raised it is not observed")
     return earliest[0].seat, AGGRESSOR_EARLIEST, ""
+
+
+# --------------------------------------------------------------- postflop
+
+def street_spans(tables, frames) -> list[tuple[str, list, list]]:
+    """The frames of each street, cut by how many board cards are showing.
+
+    The board length is the street boundary and needs no detector: three cards
+    is the flop, four the turn, five the river. A span is CONTIGUOUS -- the
+    first run of frames at that board length -- so a record whose board read
+    flickers back to three cards after the turn ends the flop span at the
+    turn rather than stitching the two together, which would put turn money
+    on the flop.
+
+    This is why the channel was preflop-only for no reason but scope
+    (docs/stats.md 11.2, item 5): `preflop_span` stops at the first board
+    card, and everything after it is the same arithmetic over a later slice.
+    """
+    out: list[tuple[str, list, list]] = []
+    cur: str | None = None
+    for frame, t in zip(frames, tables):
+        street = BY_BOARD.get(len(t.board))
+        if street is None:
+            continue
+        if street != cur:
+            if out and any(s == street for s, _, _ in out):
+                break           # the board went backwards; stop rather than stitch
+            out.append((street, [], []))
+            cur = street
+        out[-1][1].append(t)
+        out[-1][2].append(frame)
+    return out
+
+
+def _opening_caption(tables) -> float | None:
+    """The pot as it read on this street's first frames.
+
+    Exact where it is taken: the caption is read just after the previous
+    street was swept into the pot, which is the same moment `preflop_span`
+    takes its flop target at.
+    """
+    for t in tables:
+        if t.pot is not None:
+            return t.pot
+    return None
+
+
+def reconstruct_streets(tables, frames, *, fps: float = STACK_FPS
+                        ) -> list[Commitments]:
+    """Per-street commitments for every street after preflop.
+
+    The same arithmetic as `reconstruct` over a later slice of frames, with
+    three differences, each forced by the street rather than chosen:
+
+    * **No dead money and no blinds.** A postflop street opens with nobody
+      owing anything, so a seat's fall IS its commitment and the levels need
+      no position to be read. That makes this channel available on hands
+      whose button was never corroborated, which the preflop ladder is not.
+    * **The pot target is a DIFFERENCE of captions.** The caption is
+      cumulative, so what this street put in is the next street's opening
+      caption less this one's. The last street observed has no next street,
+      so its own largest caption stands in -- there is no later street to
+      inflate it, which is the same argument `preflop_span` makes for a hand
+      that ended preflop.
+    * **The ring is whoever is still here**, which the caller reads off
+      `has_cards`, not off the deal.
+
+    Returns one `Commitments` per street, in order, each carrying `street`.
+    Unreconciled streets are returned too, with `trusted` False: a street
+    that was looked at and did not add up is a different fact from a street
+    that was never reached.
+    """
+    spans = [x for x in street_spans(tables, frames) if x[0] != "preflop"]
+    out: list[Commitments] = []
+    for i, (street, st, sf) in enumerate(spans):
+        opening = _opening_caption(st)
+        if i + 1 < len(spans):
+            nxt = _opening_caption(spans[i + 1][1])
+            target, source = nxt, TARGET_OPENS
+        else:
+            pots = [t.pot for t in st if t.pot is not None]
+            target, source = (max(pots) if pots else None), TARGET_LAST
+        c = _street(st, sf, fps=fps)
+        c.street = street
+        if target is not None and opening is not None:
+            c.pot_target = round(target - opening, 4)
+            c.pot_source = source
+            c.gap = c.pot_target - c.total
+            c.trusted = abs(c.gap) <= POT_SLACK
+            if not c.trusted:
+                c.note = (f"the {street} commitments miss the caption by "
+                          f"{c.gap:+.2f} BB; one seat's stack is misread and "
+                          f"which one is not knowable")
+        else:
+            c.note = "no pot caption bounding this street; nothing to check"
+        out.append(c)
+    return out
+
+
+def _street(tables, frames, *, fps: float) -> Commitments:
+    """One street's per-seat falls and trajectories, with no pot check.
+
+    Every seat with a stack read is included rather than a named ring: who
+    was still in is a question about cards, not about money, and the caller
+    knows the answer. A seat that put nothing in contributes nothing and is
+    left out the same way it is preflop.
+    """
+    out = Commitments()
+    if len(tables) < 2:
+        out.note = "fewer than two frames on this street; a stack cannot step"
+        return out
+    stride = max(1, round(fps / STACK_FPS)) if fps > 0 else 1
+    if stride > 1 and len(tables) >= 2:
+        keep = sorted(set(range(0, len(tables), stride)) | {len(tables) - 1})
+        tables = [tables[i] for i in keep]
+        frames = [frames[i] for i in keep]
+    seats = sorted({s.seat for t in tables for s in t.seats
+                    if s.stack is not None})
+    for seat in seats:
+        raw = _series(tables, frames, seat)
+        if len(raw) < 2:
+            continue
+        values = [v for _, v in raw]
+        dirty = any(b > a + RUNG_TOL for a, b in zip(values, values[1:]))
+        smoothed = smooth(values)
+        pairs = [(raw[i][0], smoothed[i]) for i in monotone_keep(smoothed)]
+        if len(pairs) < 2:
+            continue
+        amount = pairs[0][1] - pairs[-1][1]
+        if amount <= RUNG_TOL:
+            continue
+        steps = trajectory(pairs)
+        out.seats.append(SeatCommitment(
+            seat=seat, amount=amount,
+            settled_frame=steps[-1].frame if steps else raw[-1][0],
+            frames_read=len(raw), repaired=dirty, steps=steps))
+    return out

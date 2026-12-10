@@ -284,6 +284,11 @@ class Commitments:
     aggressor_seat: int | None = None
     aggressor_basis: str | None = None
     raisers: list[RungRaiser] = field(default_factory=list)
+    # Which betting round this is. "preflop" for the one that hangs off
+    # `Hand.commitments`; the later streets live in `Hand.street_commitments`
+    # and carry their own name, because what reconciles them is a DIFFERENCE
+    # of pot captions rather than the caption itself.
+    street: str = "preflop"
     note: str = ""
 
     @property
@@ -378,6 +383,12 @@ class Hand:
     # same distinction `commitments` draws between "could not run" and "ran
     # and the money refused the answer".
     pot_result: PotResult | None = None
+    # The same money channel on the streets after preflop, one entry per
+    # street reached, in order. Empty where the hand ended preflop or the
+    # record was parsed before the channel ran postflop. These need no button
+    # and no position: a postflop street opens with nobody owing anything, so
+    # a seat's stack fall IS its commitment.
+    street_commitments: list[Commitments] = field(default_factory=list)
     parser_version: str | None = None
     schema_version: int = SCHEMA_VERSION
 
@@ -392,6 +403,8 @@ class Hand:
         d["actions"] = [_fit(Action, a) for a in d.get("actions", [])]
         d["occlusions"] = [_fit(Occlusion, o) for o in d.get("occlusions", [])]
         d["evidence"] = [_fit(Evidence, e) for e in d.get("evidence", [])]
+        d["street_commitments"] = [_commitments(x)
+                                   for x in d.get("street_commitments", [])]
         if d.get("commitments"):
             cm = dict(d["commitments"])
             cm["seats"] = [_seat_commitment(x) for x in cm.get("seats", [])]
@@ -429,6 +442,14 @@ def _fit(cls, d: dict[str, Any]):
     """
     names = {f.name for f in fields(cls)}
     return cls(**{k: v for k, v in d.items() if k in names})
+
+
+def _commitments(d: dict[str, Any]) -> Commitments:
+    """One street's commitments, tolerantly, like the preflop ones above."""
+    d = dict(d)
+    d["seats"] = [_seat_commitment(x) for x in d.get("seats", [])]
+    d["raisers"] = [_fit(RungRaiser, x) for x in d.get("raisers", [])]
+    return _fit(Commitments, d)
 
 
 def _seat_commitment(d: dict[str, Any]) -> SeatCommitment:

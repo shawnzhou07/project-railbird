@@ -310,6 +310,31 @@ CREATE TABLE IF NOT EXISTS hand_player_stats (
     path_read       INTEGER,
     path_void       INTEGER,
 
+    -- Postflop, from the SAME replay run on each street's own money
+    -- (railbird/db/post.py). The board length gives the street boundaries and
+    -- a postflop street opens with nobody owing anything, so a stack fall is
+    -- a commitment outright -- no blind to locate, no position needed to read
+    -- the levels. What the street still needs is the previous street's
+    -- aggressor, which is the last raiser of the previous replay.
+    --
+    -- A street is read only where its commitments reconciled against the
+    -- DIFFERENCE of two pot captions (this street's opening caption and the
+    -- next one's), which is a narrower check than the preflop one.
+    -- path_<x>_read / path_<x>_void say which streets were read and which
+    -- were refused, per seat-hand.
+    cbet_f          INTEGER,  cbet_f_opp      INTEGER,
+    fold_cbet_f     INTEGER,  fold_cbet_f_opp INTEGER,
+    donk_f          INTEGER,  donk_f_opp      INTEGER,
+    cbet_t          INTEGER,  cbet_t_opp      INTEGER,
+    fold_cbet_t     INTEGER,  fold_cbet_t_opp INTEGER,
+    donk_t          INTEGER,  donk_t_opp      INTEGER,
+    cbet_r          INTEGER,  cbet_r_opp      INTEGER,
+    fold_cbet_r     INTEGER,  fold_cbet_r_opp INTEGER,
+    donk_r          INTEGER,  donk_r_opp      INTEGER,
+    path_f_read     INTEGER,  path_f_void     INTEGER,
+    path_t_read     INTEGER,  path_t_void     INTEGER,
+    path_r_read     INTEGER,  path_r_void     INTEGER,
+
     -- Gate B derived: "in on this street, gone by the next". Labelled as
     -- presence-derived wherever shown -- it cannot tell a fold from a
     -- disconnect or a sit-out.
