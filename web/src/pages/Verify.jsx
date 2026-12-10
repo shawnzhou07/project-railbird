@@ -122,6 +122,7 @@ function HandForm({ videoId, handId, nextId, onDone, onPick }) {
       board: (base.board || []).join(' '),
       actions: (base.actions || []).map((a) => ({ ...a })),
       names: { ...(data.truth?.names || {}) },
+      unsure: new Set(data.truth?.unsure || []),
     })
     setSaved(null)
     setFailed(null)
@@ -159,6 +160,7 @@ function HandForm({ videoId, handId, nextId, onDone, onPick }) {
           label: form.names[a.seat] || labels[a.seat] || null,
         })),
         names: form.names,
+        unsure: [...form.unsure],
       })
       setSaved(r)
       onDone()
@@ -216,10 +218,13 @@ function HandForm({ videoId, handId, nextId, onDone, onPick }) {
           <h3>Names</h3>
           <p className="note">Type a seat's name only where the read is
           wrong. A field you leave empty records no claim, so saving a hand
-          untouched never turns an OCR read into truth.</p>
+          untouched never turns an OCR read into truth. Tick
+          <em> can't tell</em> where you cannot read the plate either — that
+          seat is then left out of scoring for this hand instead of counting
+          against the parse.</p>
           <table className="grid">
             <thead><tr><th>seat</th><th>read</th><th className="num">conf</th>
-              <th>actually</th></tr></thead>
+              <th>actually</th><th>can't tell</th></tr></thead>
             <tbody>
               {hand.seats.map((s) => (
                 <tr key={s.seat}>
@@ -235,6 +240,16 @@ function HandForm({ videoId, handId, nextId, onDone, onPick }) {
                     onChange={(e) => set({
                       names: { ...form.names, [s.seat]: e.target.value },
                     })} /></td>
+                  {/* A reviewer who cannot read a plate either must not be
+                      made to guess: this excludes the seat from scoring for
+                      this hand rather than counting the parse wrong. */}
+                  <td><input type="checkbox" className="check"
+                    checked={form.unsure.has(s.seat)}
+                    onChange={(e) => {
+                      const u = new Set(form.unsure)
+                      e.target.checked ? u.add(s.seat) : u.delete(s.seat)
+                      set({ unsure: u })
+                    }} /></td>
                 </tr>
               ))}
             </tbody>

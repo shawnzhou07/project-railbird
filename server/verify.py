@@ -105,6 +105,7 @@ def _truth_view(t: truth.TruthHand) -> dict:
                      "amount": a.amount, "label": a.label}
                     for a in t.actions],
         "names": {str(k): v for k, v in sorted(t.names.items())},
+        "unsure": sorted(t.unsure),
     }
 
 
@@ -142,9 +143,18 @@ def _from_body(body: dict, fallback: truth.TruthHand) -> truth.TruthHand:
             names[int(seat)] = name
         except (TypeError, ValueError):
             raise HTTPException(400, f"bad seat {seat!r}") from None
+    unsure = set()
+    for seat in body.get("unsure") or []:
+        try:
+            unsure.add(int(seat))
+        except (TypeError, ValueError):
+            raise HTTPException(400, f"bad seat {seat!r}") from None
+    # A seat cannot be both named and unreadable. The name wins: typing one is
+    # a deliberate act and leaving a checkbox on is not.
+    unsure -= set(names)
     return truth.TruthHand(pool=fallback.pool, table_no=fallback.table_no,
                            t_ms=fallback.t_ms, board=[str(c) for c in board],
-                           actions=actions, names=names)
+                           actions=actions, names=names, unsure=unsure)
 
 
 def build(paths, session_lookup):
@@ -185,6 +195,7 @@ def build(paths, session_lookup):
                 "n_seats": len(h.seats),
                 "checked": checked is not None,
                 "corrections": 0 if checked is None else len(checked.names),
+                "unsure": 0 if checked is None else len(checked.unsure),
             })
         # A label whose hand the current parse no longer produces. Shown
         # rather than dropped: it means a boundary moved under the ground
