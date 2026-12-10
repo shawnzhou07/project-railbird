@@ -1428,12 +1428,23 @@ def _validity(hand: Hand, truncated_start: bool, truncated_end: bool,
     # the same `trusted`. Demoting it put those hands behind `validity = 'ok'`
     # and threw away the stats the money channel was built to supply.
     #
-    # `trusted` is the right gate and not a softening of the rule. It is not a
-    # confidence score: the summed per-seat commitments either agree with a
-    # pot caption read from different pixels or they do not. A two-frame
-    # fragment does not pass that by accident.
+    # `trusted` ALONE WOULD NOT DO, and it is worth saying why, because it
+    # reads like enough. It means the summed commitments agree with a pot
+    # caption read from different pixels -- but a record that opens on a fresh
+    # pot and witnesses nothing agrees TRIVIALLY: every commitment is zero,
+    # the caption shows the dead money, and the sum reconciles. That is
+    # precisely the sliver this rule is the detector for, so gating on
+    # `trusted` by itself would have hidden exactly the records it must keep
+    # visible, in the one fault in `_validity` that fires on a record having
+    # witnessed nothing at all.
+    #
+    # So the money channel has to have seen money MOVE, not merely add up:
+    # some seat above one big blind, which is `raises`. Below that the
+    # channel cannot tell a blind from a limp (see commitments._ladder), so
+    # it is not a witness to anything there and the record stays demoted.
     witnessed = [a for a in hand.actions if a.kind not in ("post", "ante")]
-    money = hand.commitments is not None and hand.commitments.trusted
+    c = hand.commitments
+    money = c is not None and c.trusted and c.raises > 0
     if hand.seats and not witnessed and not money:
         faults.append((INCOMPLETE,
                        "no action of any kind was observed, so this record "

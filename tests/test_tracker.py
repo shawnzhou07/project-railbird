@@ -1192,14 +1192,20 @@ def test_the_money_channel_can_witness_a_hand_the_badges_missed():
                     actions=[], board=[], commitments=commitments)
 
     money = Commitments(seats=[SeatCommitment(seat=1, amount=3.0, rung=1)],
-                        trusted=True)
+                        trusted=True, raises=1)
     v, faults = _validity(a_hand(money), False, False)
     assert v == "ok", (v, faults)
     assert not [f for f in faults if "no action of any kind" in f[1]], faults
 
     untrusted = Commitments(seats=[SeatCommitment(seat=1, amount=3.0)],
                             trusted=False)
-    for c in (None, untrusted):
+    # The sliver, and the reason `trusted` alone is not the gate: a record
+    # that opens on a fresh pot reconciles trivially -- nobody has committed
+    # anything and the caption shows the dead money -- so it would have been
+    # promoted to `ok` while being the very thing this fault detects.
+    fresh = Commitments(seats=[SeatCommitment(seat=1, amount=0.0)],
+                        trusted=True, raises=0)
+    for c in (None, untrusted, fresh):
         v, faults = _validity(a_hand(c), False, False)
         assert v == "partial", (c, v, faults)
         assert [(f[0], f[2]) for f in faults
