@@ -781,10 +781,11 @@ steal family, all from footage already parsed.
    aggressor, which is what the ~40 stats blocked on AGGRESSOR and ORDER are
    waiting for, and bets and calls from money rather than from a badge that
    is unreadable 60% of the time.
-6. **Key the battery on the hero as well as on a player_id.** It is reachable
-   only at `/api/opponents/{player_id}` today, so hero stats exist only when
-   identity resolution has resolved the hero's own name plate, and they move
-   if that read drifts. `hands.hero_seat` needs no registry at all.
+6. **Key the battery on the hero as well as on a player_id.**
+   SHIPPED 2026-12-10 -- see section 19. It was reachable only at
+   `/api/opponents/{player_id}`, so hero stats existed only when identity
+   resolution had resolved the hero's own name plate, and they moved when that
+   read drifted. `hands.hero_seat` needs no registry at all.
 
 ### 11.3 Where accuracy work buys the most statistics
 
@@ -1456,3 +1457,66 @@ said the same thing and there was simply no corroborated button to place the
 blinds. That is the coverage price `_pfr` says it is paying, and it is most of
 the channel. PFR is now 14.3% and 98% witnessed; it was 15.8% with a known
 false-positive class in the commonest preflop spot there is.
+
+---
+
+## 19. My own stats, keyed on the seat rather than on an identity (2026-12-10)
+
+Item 6 of 11.2, and the last one on that list that was pure wiring. The whole
+battery existed and was reachable at `/api/opponents/{player_id}` alone, so
+the user's own numbers were a special case of an OPPONENT:
+
+- They went dark with `--no-link`, along with every other page behind the
+  registry seam, even though nothing about the hero needs resolution.
+- They rested on OCR of the user's own 30px name plate, which is the one read
+  in the whole chain that has a free alternative.
+- They MOVED. A `player_id` is derived from the cluster, so ingesting another
+  recording re-resolves the corpus, mints new ids and abandons the old ones
+  (CLAUDE.md, Player identity resolution) — the page was at a different URL
+  after every ingest, and a bookmark went 404.
+
+`hands.hero_seat` has none of those properties. GG renders the hero's own name
+in orange, so the seat is found by colour and voted on across the frames of the
+hand (`tracker._hero_seat`, 60/60 on the true hero against 1-11 for three
+neighbours), and joining `hand_player_stats` on it names the subject with no
+string read and nothing clustered. It is the only per-player subject in the
+project that is not an inference about identity.
+
+### 19.1 One battery, two subjects
+
+`battery.player_battery` is now a caller of `battery._battery(subject, args)`,
+and `battery.hero_battery` is the other one. The subject is a SQL predicate
+over `s` (the flag table) and `h` (hands) and nothing else differs: same
+`validity = 'ok'`, same `vpip_opp = 1`, same single table size, same rates,
+same notes, same positional split. `tests/test_hero.py` asserts the two routes
+return identical `(k, n)` for every stat in the battery when identity is on,
+because the moment they diverge the two pages stop being comparable and the
+one that is wrong is unknowable.
+
+`db/hero.py` adds what `queries.player_stats` adds for an opponent — the
+denominators and the exclusions — and imports nothing behind the seam. It is
+the second module after `potshape.py` to be outside it, and for the same
+reason: no name is read, so nothing can be misread.
+
+### 19.2 The exclusion that is new here
+
+An opponent's rows are set aside for not being dealt in. The hero's are set
+aside for the hero seat never being established — no seat won a majority of
+its own reads — and those hands are counted in `excluded.no_hero` rather than
+attributed to a guess. Most of them are already outside the clean set, because
+a hand with no hero seat is flagged `incomplete` by `tracker` for exactly that
+reason (unless the table session had no hero seated at all, which is the
+watching-a-table case that rule exists to tolerate).
+
+`/api/hero?video_id=...` takes a recording, which the opponent page has no
+equivalent of: the hero is the one player whose every hand belongs to the
+person reading the page, so "how did I play in this session" is a question
+worth asking. The web page is `/me`.
+
+### 19.3 Measuring it
+
+`scripts/hero_census.py` prints the coverage, the headline rates and — the
+number that says what this was worth — how many distinct `player_id`s carry
+the hero's seat in the current database. One means the old route would have
+found the same hands; two or more means the hero's own statistics were split
+across that many pages; none means they did not exist.
