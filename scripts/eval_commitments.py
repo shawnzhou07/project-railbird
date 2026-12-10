@@ -89,12 +89,15 @@ def report(name, hands):
                  statistics.median([abs(g) for g in gaps]),
                  sum(1 for g in gaps if g < -C.POT_SLACK),
                  sum(1 for g in gaps if g > C.POT_SLACK)))
-    trimmed = [h.commitments.pre_deal_frames for h in testable
-               if h.commitments is not None]
-    if trimmed:
-        print("  deal located on %d/%d, frames dropped before it: median %g, max %g"
-              % (sum(1 for t in trimmed if t), len(trimmed),
-                 statistics.median(trimmed), max(trimmed)))
+    if testable:
+        located = [h for h in testable
+                   if h.commitments.deal_frame is not None]
+        dropped = [h.commitments.pre_deal_frames for h in located]
+        print("  deal located on %d/%d, and %d of those had frames before it "
+              "(median %g, max %g)"
+              % (len(located), len(testable), sum(1 for d in dropped if d),
+                 statistics.median(dropped) if dropped else 0,
+                 max(dropped) if dropped else 0))
     print("  repaired: %d by dropping an uncorroborated opening read, "
           "%d by putting a decimal point back"
           % (sum(1 for h in testable if h.commitments.opening_repaired
