@@ -271,6 +271,51 @@ class Commitments:
         return None
 
 @dataclass
+class SeatNet:
+    """One seat's chips in minus chips out over a hand, in big blinds.
+
+    The change in its opening stack between this hand and the next one at the
+    same table. This is PT3's `amount won` -- net, blinds included -- not the
+    pot and not a share of it. `confidence` is the weaker of the two stack
+    reads it is a difference of.
+    """
+
+    seat: int
+    net: float
+    confidence: float | None = None
+
+
+@dataclass
+class PotResult:
+    """Who the money says won this hand. See railbird/pots.py.
+
+    `trusted` is the only thing a caller should gate on, and it means the
+    same as `Commitments.trusted` does: the nets conserve against an
+    independently-read pot caption. When they do not, one stack read is wrong
+    and nothing says which, so the hand names no winner at all rather than a
+    probable one.
+
+    `margin_bb` is how large a rise had to be for its sign to be beyond the
+    blind-phase ambiguity -- a hand whose whole pot is smaller than that
+    cannot be attributed and is refused, which is why a walked blind never
+    appears here.
+    """
+
+    nets: list[SeatNet] = field(default_factory=list)
+    winner_seats: list[int] = field(default_factory=list)
+    margin_bb: float = 0.0
+    unreadable_seats: list[int] = field(default_factory=list)
+    trusted: bool = False
+    basis: str = ""
+
+    def net(self, seat: int) -> float | None:
+        for n in self.nets:
+            if n.seat == seat:
+                return n.net
+        return None
+
+
+@dataclass
 class Hand:
     hand_id: str
     video_id: str
@@ -301,6 +346,12 @@ class Hand:
     # refused the answer, which is a different thing and worth keeping: it
     # says the hand was looked at and the money did not add up.
     commitments: Commitments | None = None
+    # Who won, from the next hand's stacks (railbird/pots.py). None on the
+    # last hand of a table session, which has no successor to be paid in, and
+    # present but `trusted` False where the stacks did not conserve -- the
+    # same distinction `commitments` draws between "could not run" and "ran
+    # and the money refused the answer".
+    pot_result: PotResult | None = None
     parser_version: str | None = None
     schema_version: int = SCHEMA_VERSION
 
@@ -322,6 +373,12 @@ class Hand:
             d["commitments"] = Commitments(**cm)
         else:
             d["commitments"] = None
+        if d.get("pot_result"):
+            pr = dict(d["pot_result"])
+            pr["nets"] = [SeatNet(**x) for x in pr.get("nets", [])]
+            d["pot_result"] = PotResult(**pr)
+        else:
+            d["pot_result"] = None
         return cls(**d)
 
 

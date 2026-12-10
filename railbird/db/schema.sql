@@ -307,9 +307,24 @@ CREATE TABLE IF NOT EXISTS hand_player_stats (
     cnt_t_bet INTEGER, cnt_t_raise INTEGER, cnt_t_call INTEGER, cnt_t_fold INTEGER, cnt_t_check INTEGER,
     cnt_r_bet INTEGER, cnt_r_raise INTEGER, cnt_r_call INTEGER, cnt_r_fold INTEGER, cnt_r_check INTEGER,
 
-    -- Gate C. Always NULL: there is no pot attribution anywhere in this
-    -- system and no detector for one. Here so the absence is visible.
+    -- Gate C, from the stacks at the next hand's deal: the change in this
+    -- seat's opening stack between this hand and the next one at the table
+    -- IS the amount won, net and blinds included (railbird/pots.py). NULL
+    -- unless every dealt seat's net paired across the boundary and the nets
+    -- conserved against the pot caption, since a summed check cannot say
+    -- which read is wrong. won_hand is the SIGN of that net, and a rise must
+    -- clear a one-big-blind blind-phase margin, so a pot smaller than the
+    -- margin is refused for the whole hand rather than scored as a loss.
+    won_hand        INTEGER,  won_hand_opp    INTEGER,
+    -- The same flag against PT3's narrower denominators: of the showdowns
+    -- seen, and of the flops seen. NULL where that presence was not
+    -- observed, never 0.
+    won_sd          INTEGER,  won_sd_opp      INTEGER,
+    won_wsf         INTEGER,  won_wsf_opp     INTEGER,
     amount_won      REAL,
+    -- Still NULL. The blind this seat posted needs its position, so it is
+    -- available on strictly fewer hands than amount_won; the rake is not
+    -- rendered anywhere on the felt.
     amount_blind    REAL,
     rake            REAL,
 

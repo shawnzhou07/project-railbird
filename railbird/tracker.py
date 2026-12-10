@@ -35,6 +35,7 @@ from dataclasses import dataclass, field
 from .frame import FrameState, TableState
 from . import actions as actions_mod
 from . import commitments as commitments_mod
+from . import pots as pots_mod
 from .frame import MAX_HOLE_CARDS
 from .model import Hand, Occlusion, Seat, TableId, hand_id, table_session_id
 
@@ -743,6 +744,11 @@ def build_hands(session: TableSession, *,
         for i, g in enumerate(groups)
     ]
     _audit_buttons(hands)
+    # Who won each hand, from the stack every seat shows at the NEXT hand's
+    # deal. It has to happen here rather than in `_hand`, because a hand's
+    # own frames cannot show the pot being paid out -- the chips arrive after
+    # the sweep, in the record that follows. See railbird/pots.py.
+    pots_mod.attribute(hands)
     return hands
 
 

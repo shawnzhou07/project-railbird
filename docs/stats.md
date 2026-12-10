@@ -769,6 +769,7 @@ steal family, all from footage already parsed.
    ladder stat is running on roughly two thirds of the sample it should have.
    Already diagnosed down to the signature to hunt.
 4. **Pot attribution from stack deltas across the hand boundary** (Gate C).
+   SHIPPED 2026-12-10 -- see section 13.
    Stacks are read per seat per frame and consecutive hands at a table are
    already paired, so the seat whose stack rises at the boundary is the
    winner. This is the whole money family — Win %, W$SD, W$WSF, bb/100 —
@@ -853,3 +854,90 @@ prints the census per hand — validity, the faults by what they break, records
 that witnessed no action, and how many hands get positioned. Boundaries and the
 name vote are both tracker-side, so two revisions compare in seconds on the
 same frames. `scripts/eval_seats.py` is the per-seat read evaluation.
+
+---
+
+## 13. Gate C is shipped, from the stacks rather than from a showdown (2026-12-10)
+
+`railbird/pots.py` attributes the pot, and **Win %, W$SD, W$WSF and bb/100
+are live**. Section 11.2 ranked this fourth and called it "pot attribution
+from stack deltas across the hand boundary"; the ranking was right that it
+needs no new CV, and section 5.8's listing of the whole money family as
+uncosted is now stale.
+
+The quantity is one subtraction:
+
+    net(seat, hand N) = stack(seat, hand N+1) - stack(seat, hand N)
+
+Both stacks are the hand's own opening consensus (`tracker._opening_stack`),
+and hands at a table session are already in played order, so adjacency in the
+list IS contiguity at the table. `net` is not an approximation of PT3's
+*amount won* — it is that quantity, chips in minus chips out with the blinds
+included, which is also exactly what bb/100 is the mean of. No showdown
+detector, no hole cards, no winner read off the felt.
+
+### 13.1 The blind-phase ambiguity, and why it is not corrected
+
+Hand records begin at the sweep, so a seat's opening run of stack reads can
+fall either side of the blinds going up, per hand and per seat. So every
+`net` carries an offset of up to one big blind plus one ante in either
+direction, and nothing in the record says which.
+
+It is reported rather than corrected, for two reasons:
+
+- **The flags read the SIGN**, and a margin handles a sign honestly: a rise
+  that clears `1 BB + ante + read granularity` is a win whatever the phase.
+  What that costs is the small pots — a walked big blind rises by one small
+  blind, which no margin can separate from a phase shift — and those hands
+  are refused rather than half-attributed.
+- **The offsets telescope.** Summed over a run of paired hands the net is
+  `stack(last) - stack(first)` plus the two end terms, so a mean over a
+  session carries the same one-blind uncertainty a single hand does, divided
+  by the hands in the run. Correcting per hand would need each seat's posted
+  blind, hence its position, hence a corroborated button — throwing away a
+  third of the hands (section 10) to fix an error that cancels.
+
+### 13.2 What it refuses, which is the whole design
+
+A stack that rises looks identical whether it was paid a pot, topped up,
+rebought, or misread. Three checks, all arithmetic over the same hand, and
+`trusted` needs all three:
+
+1. **Every dealt seat's net paired.** A seat missing from the next hand could
+   be the one that won, so one hole refuses the hand.
+2. **The money conserves**: the nets sum inside `[-10% × pot, +margin]`. This
+   is what catches a rebuy — it adds chips the pot never paid out.
+3. **Nobody won more than the pot** read off the felt.
+
+Plus a per-seat veto: where both hands resolved a `player_id` for the chair
+and they disagree, the chair changed hands and the difference is not a pot.
+
+A failed hand scores **nobody** — the same discipline `commitments.trusted`
+applies, and for the same reason: a summed check cannot say which read is
+wrong. The nets are still written to the record either way, with the refusal
+reason, and `render.py` prints both, because a refusal says the stacks did
+not add up and that is a parse worth looking at.
+
+### 13.3 What is still blocked, and what to measure next
+
+`amount_blind` ("Without Blind") needs each seat's posted blind, so it needs
+position and is available on strictly fewer hands than the amount won.
+`Rake`/`MGR` are not rendered anywhere on the felt; the rake is inside every
+net here, as it is in a real win rate, and cannot be separated out.
+
+**Nothing below is measured — there is no footage in this container.** The
+numbers to get first, in order:
+
+- **Attribution coverage**: of clean hands with a successor, how many pass all
+  three checks. Check 1 is the one to watch, since a seat that stands up
+  between hands refuses an otherwise sound hand.
+- **How many hands fail only on the margin**, i.e. have a positive net below
+  it. That is the share of pots too small to attribute, and it should be close
+  to the share of walked and limped blinds.
+- **Agreement with the commitments channel**, which is the only independent
+  witness available: on a hand that ended preflop, the winner's net should
+  equal the dead money plus every other seat's commitment, less rake. That is
+  a real cross-check of pot attribution against preflop money and it needs no
+  ground truth.
+- **bb/100 on the hero**, which is the one number in this project that has an
+  external check: the hero knows what they won.

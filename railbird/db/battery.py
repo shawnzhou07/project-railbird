@@ -87,6 +87,47 @@ class Count:
                 "n": None, "value": None, "readable": True, "unobserved": 0}
 
 
+class Mean:
+    """The mean of a per-hand quantity, not a proportion.
+
+    bb/100 is the only stat in the battery that is not `did / could have`,
+    and it needs its own minimum sample for a reason worth stating on the
+    page rather than hiding in a constant: a win rate's spread is enormous
+    next to its size. At a per-hand standard deviation of `sd` big blinds,
+    a +/-`half_width` bb/100 interval needs n = (1.96 sd / (half_width/100))^2
+    hands, which for any realistic pair of numbers is tens of thousands --
+    far past anything this corpus will hold. The number is still worth
+    showing, because the SUM is exact arithmetic over what the stacks said;
+    what the sample does not support is reading it as a win rate.
+    """
+
+    kind = "mean"
+
+    def __init__(self, key, label, col, *, scale=1.0, sd=0.0, half_width=0.0,
+                 note=""):
+        self.key, self.label, self.col = key, label, col
+        self.scale, self.note = scale, note
+        self.sd, self.half_width = sd, half_width
+        self.min_n = (math.ceil((1.96 * sd / (half_width / scale)) ** 2)
+                      if sd and half_width and scale else 0)
+
+    def select(self) -> str:
+        return (f"SUM({self.col}) AS {self.key}_k,"
+                f"COUNT({self.col}) AS {self.key}_n")
+
+    def read(self, row) -> dict:
+        k, n = row[f"{self.key}_k"], row[f"{self.key}_n"] or 0
+        return {
+            "key": self.key, "label": self.label, "kind": "mean",
+            "note": self.note,
+            "k": None if k is None else round(k, 2), "n": n,
+            "value": None if not n else round(self.scale * k / n, 1),
+            "min_n": self.min_n,
+            "readable": n >= self.min_n,
+            "unobserved": 0,
+        }
+
+
 ORDER = ("needs the ORDER of actions within a street, which this parser does "
          "not witness for every hand")
 AGGRESSOR = ("needs to know who made the last bet on the previous street, "
@@ -144,6 +185,27 @@ LADDER_NOTE = (
     "basis names the 3bettor right 2 times in 4. So these cover the hands "
     "that reconcile AND have a corroborated button AND no 4bet, which is a "
     "subset nobody has counted yet.")
+
+# Carried by every stat that comes off the stack deltas (railbird/pots.py).
+POT_NOTE = (
+    "From the stacks, not from a showdown: the change in this seat's opening "
+    "stack between this hand and the next one at the table is what the hand "
+    "paid it. Counted only on hands where EVERY dealt seat's stack paired "
+    "across the boundary and the nets conserved against the pot caption less "
+    "a rake bound -- a summed check cannot say which read is wrong, so a hand "
+    "that fails it scores nobody. A win must also clear a one-big-blind "
+    "margin, because a stack read can fall either side of the blinds going "
+    "up, so pots smaller than that margin -- a walked big blind -- are "
+    "refused rather than guessed.")
+
+BLIND_POSTED = (
+    "the net already includes the blinds, so adding them back needs the blind "
+    "each seat POSTED, which needs its position and so a corroborated button "
+    "-- strictly fewer hands than the amount won itself is available on")
+
+RAKE = ("the rake is not rendered anywhere on the felt. It is inside every "
+        "net here, as it is in a real win rate, but it cannot be separated "
+        "out or reported on its own")
 
 # Computable, and an artefact rather than a statistic -- which is a different
 # reason from everything else on the blocked list and worth stating as such.
@@ -402,24 +464,54 @@ def tabs() -> list[dict]:
                      "they are a judgement about, since a player who folds "
                      "most hands preflop and never folds after the flop has "
                      "a low number here and a high WTSD."),
+                Rate("won_hand", "Win %", "s.won_hand", "s.won_hand_opp",
+                     0.15, POT_NOTE +
+                     " Over every hand dealt, so it is the share of hands "
+                     "this player took the pot in and not a showdown "
+                     "statistic."),
+                Rate("won_sd", "W$SD", "s.won_sd", "s.won_sd_opp", 0.52,
+                     POT_NOTE +
+                     " Of the showdowns SEEN, which is PT3's denominator. "
+                     "The showdown half is presence, like WTSD above: held "
+                     "cards at the end of a hand that reached the river."),
+                Rate("won_wsf", "W$WSF", "s.won_wsf", "s.won_wsf_opp", 0.45,
+                     POT_NOTE +
+                     " Of the FLOPS seen -- won money having seen a flop, "
+                     "whether it got to a showdown or not."),
+                Mean("bb_100", "bb/100", "s.amount_won",
+                     scale=100, sd=12.0, half_width=10.0,
+                     note=POT_NOTE +
+                     " Big blinds won per 100 hands: the mean of the "
+                     "per-hand net, times 100. The net is chips in minus "
+                     "chips out INCLUDING the blinds posted, which is what "
+                     "PT3 calls amount won. The blind-phase uncertainty on "
+                     "each hand's net is one big blind in either direction, "
+                     "but it largely telescopes across consecutive hands -- "
+                     "the sum over a paired run is the first and last stack "
+                     "and nothing in between -- so it costs this mean about "
+                     "one big blind per unbroken run, not per hand. The "
+                     "sample is the real problem: a win rate needs tens of "
+                     "thousands of hands before its interval is narrower "
+                     "than the number itself."),
                 Count("cnt_showdown", "Showdowns seen", "s.saw_showdown",
                       "Held cards at the end of a hand that reached the "
                       "river."),
             ],
             "blocked": [
-                ("W$SD", MONEY),
-                ("W$WSF", MONEY),
-                ("Win %", MONEY),
-                ("Amount Won / $ per hand / bb per 100", MONEY),
-                ("Rake / MGR", MONEY),
+                ("Without Blind", BLIND_POSTED),
+                ("Rake / MGR", RAKE),
             ],
             "note": (
-                "Everything in the money family is blocked on the same "
-                "missing thing: the pot attributed to a player. "
-                "`hands.pot` is the pot SIZE read off the felt, not who won "
-                "it, and there is no showdown-winner detector and no "
-                "stack-delta-across-the-boundary read. Nothing here can be "
-                "approximated from what exists."),
+                "The money family is no longer blocked, and what unblocked "
+                "it was not a showdown detector. Stacks are read per seat "
+                "per frame and consecutive hands at a table are already "
+                "paired, so the change in a seat's opening stack from one "
+                "hand to the next IS the amount it won. What that costs is "
+                "in the note on each stat: a one-big-blind ambiguity about "
+                "whether a stack was read before or after the blinds went "
+                "up, which puts any pot smaller than a big blind out of "
+                "reach, and a conservation check that refuses the whole "
+                "hand when the nets do not add up to the pot less rake."),
         },
     ]
 

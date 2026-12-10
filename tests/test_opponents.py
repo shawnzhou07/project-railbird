@@ -376,6 +376,17 @@ def test_every_rate_is_a_value_with_the_counts_behind_it(tmp_path):
         if r["kind"] == "count":
             assert r["n"] is None and r["value"] is None
             continue
+        if r["kind"] == "mean":
+            # bb/100 is the only item that is not `did / could have`: k is
+            # big blinds won, n is hands attributed, and k is signed and
+            # unbounded against n. The shared rule it must still obey is the
+            # minimum sample, since a win rate needs a vast one.
+            assert r["readable"] is (r["n"] >= r["min_n"])
+            if r["n"]:
+                assert r["value"] == round(100 * r["k"] / r["n"], 1)
+            else:
+                assert r["value"] is None
+            continue
         assert r["k"] <= r["n"], f"{key} numerator exceeds denominator"
         assert r["readable"] is (r["n"] >= r["min_n"])
         if r["n"]:
@@ -394,7 +405,11 @@ def test_every_rate_is_a_value_with_the_counts_behind_it(tmp_path):
             assert set(b) == {"label", "reason"}, "a blocked stat grew a value"
     labels = {b["label"] for tab in st["tabs"] for b in tab["blocked"]}
     assert "4Bet+ Preflop" in labels and "CBet Flop" in labels
-    assert any("Win %" == x for x in labels), "money stats must stay blocked"
+    # Win % is no longer blocked -- it comes off the stack deltas across the
+    # hand boundary (railbird/pots.py). What stays blocked is the rake, which
+    # is nowhere on the felt, and the blind added back, which needs position.
+    assert "Win %" not in labels
+    assert any(x.startswith("Rake") for x in labels)
     # 3Bet Preflop came OFF that list (railbird/db/ladder.py) and must arrive
     # with the count that says how many 3bets it could not attribute -- the
     # rate is a lower bound and that number is the size of the gap.

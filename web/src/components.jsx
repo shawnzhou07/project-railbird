@@ -118,6 +118,31 @@ export function PosCell({ stat }) {
 
 export function StatCell({ stat }) {
   if (stat.kind === 'count') return <span className="strong">{stat.k}</span>
+  // A mean, not a proportion: bb/100 is signed, needs a decimal, and its
+  // sample line counts hands rather than opportunities. The same minimum-
+  // sample rule applies and will not be met -- see Mean in db/battery.py.
+  if (stat.kind === 'mean') {
+    if (!stat.n) {
+      return (
+        <>
+          <span className="dim">—</span>
+          <div className="sub-line dim">no hands attributed</div>
+        </>
+      )
+    }
+    return (
+      <>
+        <span className={stat.readable ? 'strong' : 'dim'}>
+          {stat.value > 0 ? '+' : ''}{stat.value.toFixed(1)}
+        </span>
+        {' '}
+        <span className="dim">({stat.n} hands, {stat.k > 0 ? '+' : ''}{stat.k} bb)</span>
+        {!stat.readable && (
+          <div className="sub-line dim">too few — {stat.min_n} needed</div>
+        )}
+      </>
+    )
+  }
   if (!stat.n) {
     return (
       <>
