@@ -114,7 +114,7 @@ def compare(th: T.TruthHand, hand: Hand) -> list[Finding]:
     for street in T.STREETS:
         want = [a for a in th.actions if a.street == street]
         got = [a for a in (hand.actions or []) if a.street == street]
-        out.extend(_street(street, want, got))
+        out.extend(_street(street, want, got, th.unsure))
     return out
 
 
@@ -142,6 +142,12 @@ def _names(th: T.TruthHand, hand: Hand) -> list[Finding]:
     action lines are decoration the writer round-trips, and a reviewer who
     did not correct a seat has not endorsed what the parse read there. Using
     the comments would turn the parse's own output into its own ground truth.
+
+    A typed name is scored even for a seat also marked `unsure`: the
+    checkbox says "I could not read this seat", and typing a name anyway
+    overrides it. If this is ever extended to check the parse against the
+    `# label` decoration, that extension MUST skip `th.unsure`, or a seat
+    the reviewer explicitly could not read scores WRONG against the parse.
     """
     out = []
     for seat, name in sorted(th.names.items()):
@@ -155,9 +161,20 @@ def _names(th: T.TruthHand, hand: Hand) -> list[Finding]:
     return out
 
 
-def _street(street: str, want: list[T.TruthAction], got) -> list[Finding]:
+def _street(street: str, want: list[T.TruthAction], got,
+            unsure: set[int] | None = None) -> list[Finding]:
+    """A seat written `unsure` is skipped, not scored.
+
+    `unsure sN` says the reviewer could not make that seat out. Scoring it
+    would read silence in the truth as a denial, so the parse's actions for
+    that seat would come back WRONG against a label that claims nothing --
+    exactly inverting what the field is for.
+    """
     out: list[Finding] = []
+    skip = unsure or set()
     for seat in sorted({a.seat for a in want} | {a.seat for a in got}):
+        if seat in skip:
+            continue
         mine = [a for a in want if a.seat == seat]
         theirs = [a for a in got if a.seat == seat]
         for i in range(max(len(mine), len(theirs))):

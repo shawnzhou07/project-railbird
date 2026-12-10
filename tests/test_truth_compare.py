@@ -32,12 +32,12 @@ def _hand(actions=(), board=(), names=None, t_start_ms=1_385_500):
                  for i, (st, se, k, a) in enumerate(actions)])
 
 
-def _truth(actions=(), board=(), names=None, t_ms=1_385_500):
+def _truth(actions=(), board=(), names=None, t_ms=1_385_500, unsure=()):
     return T.TruthHand(
         pool="Purple", table_no="10", t_ms=t_ms, board=list(board),
         actions=[T.TruthAction(street=st, seat=se, kind=k, amount=a)
                  for st, se, k, a in actions],
-        names=dict(names or {}))
+        names=dict(names or {}), unsure=set(unsure))
 
 
 def test_an_action_the_parse_never_saw_is_missing_and_not_wrong():
@@ -143,3 +143,24 @@ def test_the_report_counts_the_three_verdicts_apart_and_returns_only_wrong():
     text, wrong = TC.report(tf, [hand])
     assert wrong == 1, text
     assert "agreed  1" in text and "missing 1" in text and "WRONG   1" in text
+
+
+def test_a_seat_the_reviewer_could_not_read_is_skipped_not_scored_wrong():
+    """`unsure sN` means "I could not make this seat out", so the label
+    claims nothing about it. Scoring it would read that silence as a denial
+    and report the parse's actions as WRONG against nobody's word."""
+    tf = T.TruthFile("v", [_truth([("preflop", 7, "raise", 3.0)],
+                                  unsure=[3])])
+    hand = _hand([("preflop", 7, "raise", 3.0),
+                  ("preflop", 3, "call", 3.0)])
+    text, wrong = TC.report(tf, [hand])
+    assert wrong == 0, text
+    assert "s3" not in text
+
+
+def test_a_typed_name_still_scores_for_a_seat_also_marked_unsure():
+    """The checkbox is overridden by actually typing a name."""
+    tf = T.TruthFile("v", [_truth(names={4: "SlyShark_188"}, unsure=[4])])
+    hand = _hand(names={4: "SIyShark_l88"})
+    findings = TC.compare(tf.hands[0], hand)
+    assert [f.verdict for f in findings] == [TC.WRONG]
