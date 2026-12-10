@@ -20,7 +20,7 @@ import { Failed, Loading, Pill, SessionName } from '../components.jsx'
 const STREETS = ['preflop', 'flop', 'turn', 'river']
 const KINDS = ['post', 'ante', 'fold', 'check', 'call', 'bet', 'raise', 'allin']
 
-export default function Review() {
+export default function Verify() {
   const { id } = useParams()
   const [params, setParams] = useSearchParams()
   const handId = params.get('hand')
