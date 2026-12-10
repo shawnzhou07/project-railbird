@@ -932,3 +932,161 @@ def test_consecutive_hands_audit_each_others_buttons():
     # With no neighbour to ask, there is nothing to say.
     assert flagged([h(7)]) == []
     print("button audit             ok (blame localised to the odd hand)")
+
+
+def test_the_sweep_and_the_deal_are_one_boundary_not_two():
+    """The dealing gap is not a hand.
+
+    Two signals fire on the same hand start a couple of seconds apart -- the
+    board is swept, and then the cards go out -- and both were kept, so the
+    gap between them became a record of its own. docs/stats.md section 10 has
+    the signature, read at the ingest rate of 8 fps:
+
+        FLAG btn=1 vote=0.77 n= 13 partial dur= 2.1s board=0   <- a sliver
+        FLAG btn=1 vote=1.00 n=488 ok      dur=60.9s board=5   <- the hand
+
+    It cost TWO hands each time, which is why 19 of the 24 hands the positions
+    audit refused arrived in pairs: the sliver witnessed no action, and the
+    real hand sat next to a record holding the SAME button, which the rules
+    forbid -- the button advances one occupied seat per hand.
+
+    MERGE_S cannot reach it. The gap runs 2.1s against a 2.0s window, so it
+    very nearly worked, which is why this is written at 8 fps: at 1 fps the
+    merge window swallows the gap and the bug cannot be reproduced at all.
+    """
+    fps = 8.0
+    # Hand one runs to the river with two players left. Its board is swept,
+    # and the cards for hand two go out 20 frames (2.5s) later. The button is
+    # dark through the deal and reads as the old seat throughout, exactly as
+    # the signature above has it.
+    rows = [_table(T1, pot=9.9, dealer=1, board=FLOP + ["2d", "9s"],
+                   seats=_lit_seats(9, 2))] * 40
+    rows += [_table(T1, pot=3.3, dealer=1, board=[],
+                    seats=_lit_seats(9, 2))] * 20
+    rows += [_table(T1, pot=3.3, dealer=1, board=[],
+                    seats=_lit_seats(9, 9))] * 60
+    rows += [_table(T1, pot=6.0, dealer=1, board=FLOP,
+                    seats=_lit_seats(9, 9))] * 60
+    s = table_sessions(_states(rows), "vid", fps=fps)[0]
+    bounds = hand_boundaries(s.observations, fps=fps)
+    assert len(bounds) == 1, [(b.frame, b.reasons) for b in bounds]
+    assert bounds[0].frame == 41, [(b.frame, b.reasons) for b in bounds]
+    # The deal is kept as evidence for the one boundary, not thrown away.
+    assert any("seats dealt in" in r for r in bounds[0].reasons), bounds[0].reasons
+
+    built = build_hands(s, fps=fps)
+    assert len(built) == 2, [(h.frame_start, h.frame_end, len(h.board))
+                             for h in built]
+    # The surviving record starts at the SWEEP and owns its whole preflop.
+    assert built[1].frame_start == 41, [h.frame_start for h in built]
+    assert built[1].board == FLOP, built[1].board
+    # And it is no longer a pair of records sharing one button, which is the
+    # fault the audit was reporting.
+    assert [h.button_seat for h in built] == [1, 1]
+    assert not [o for o in built[1].occlusions
+                if o.cost and "more than one hand" in o.cost]
+    print("sweep and deal           ok (the dealing gap is not a hand)")
+
+
+def test_two_preflop_only_hands_inside_one_empty_run_stay_two_hands():
+    """The guard on the rule above, and the reason the rejoin-afterwards
+    version of it was kept out of the tree: it can CHAIN.
+
+    A hand that never sees a flop never puts a card on the felt, so a whole
+    orbit of them sits inside ONE run of empty felt and the board cannot
+    separate them. Two things do, and either is enough: the deal, which
+    happens once per hand, and the button, which advances one occupied seat
+    per hand and never stands still.
+    """
+    def deal_and_fold(dealer):
+        rows = [_table(T1, pot=3.3, dealer=dealer, board=[],
+                       seats=_lit_seats(9, 9))] * 4
+        rows += [_table(T1, pot=3.3, dealer=dealer, board=[],
+                        seats=_lit_seats(9, 2))] * 4
+        return rows
+
+    rows = deal_and_fold(1) + deal_and_fold(2) + deal_and_fold(3)
+    s = table_sessions(_states(rows), "vid")[0]
+    bounds = hand_boundaries(s.observations)
+    assert [b.frame for b in bounds] == [9, 17], [(b.frame, b.reasons)
+                                                  for b in bounds]
+    print("preflop-only orbit       ok (one empty run, three hands)")
+
+
+def test_a_badge_whose_word_was_unreadable_still_blocks_the_name():
+    """A pill is painted over the name plate whether or not its text reads.
+
+    The exclusion above asked `action is None`, which is whether the badge
+    was LEGIBLE. The two channels are far apart -- the fuzzy matcher reads a
+    word off 60.7% of badge reads, and the colour survives the rounded border
+    that ruins the text -- so around two in five badge-up frames were voting
+    on the name while a badge sat across it.
+    """
+    from railbird.seats import CLASS_FOLD
+
+    rows = []
+    for f in range(12):
+        st = _seat(0, "Zayveapoker_777" if f < 3 else "Zayveapoker_/77",
+                   100.0, hero=True)
+        if f >= 3:
+            # The pill is up and its colour read; its word did not.
+            st.action_class = CLASS_FOLD
+        rows.append(_table(T1, board=FLOP, pot=1.0, dealer=0, seats=[st]))
+    hands = build_hands(table_sessions(_states(rows), "vid")[0])
+    seat = hands[0].seats[0]
+    assert seat.name_raw == "Zayveapoker_777", seat.name_raw
+
+
+def test_a_static_false_pill_cannot_cost_a_name():
+    """The widening above is safe before it is measured because it cannot lose
+    a name: a flag or avatar ring mistaken for a pill is STATIC, so it is up
+    in every frame, every read is excluded, and the fallback gives back
+    exactly the vote taken today."""
+    from railbird.seats import CLASS_FOLD
+
+    rows = []
+    for _ in range(6):
+        st = _seat(0, "Tootall69", 50.0, hero=True)
+        st.action_class = CLASS_FOLD
+        rows.append(_table(T1, board=FLOP, pot=1.0, dealer=0, seats=[st]))
+    hands = build_hands(table_sessions(_states(rows), "vid")[0])
+    assert hands[0].seats[0].name_raw == "Tootall69"
+
+
+def test_the_disc_before_the_deal_is_the_last_hand_s_button():
+    """A record begins at the sweep, and the disc does not move until the
+    cards go out, so the opening frames of every record read the PREVIOUS
+    hand's button.
+
+    Counting those made "the button settles in two places" -- the one direct
+    test for two hands in one record -- fire on hands holding exactly one. On
+    a five-hand synthetic span with a 2.5s dealing gap it flagged four of the
+    five, every one a single clean hand, which is a demotion: RECORD is one of
+    the two faults that take a hand below `ok`.
+
+    The rule is not blunted by this. A record that really holds two hands
+    holds two DEALS, so the count starts at the first of them and still sees
+    both buttons -- `test_two_settled_buttons_in_one_record_is_flagged` is
+    that case and has no deal in it at all.
+    """
+    fps = 8.0
+    # A hand runs to the river with the disc at seat 1.
+    rows = [_table(T1, pot=14.0, dealer=1, board=FLOP + ["2d", "9s"],
+                   seats=_lit_seats(9, 2))] * 40
+    # The sweep: that hand's two survivors still lit, and the disc still
+    # reading the seat it sat at for the hand that just finished.
+    rows += [_table(T1, pot=3.3, dealer=1, board=[],
+                    seats=_lit_seats(9, 2))] * 20
+    # The deal, and this hand played out with the disc one seat on.
+    rows += [_table(T1, pot=3.3, dealer=2, board=[],
+                    seats=_lit_seats(9, 9))] * 40
+    rows += [_table(T1, pot=9.0, dealer=2, board=FLOP,
+                    seats=_lit_seats(9, 3))] * 40
+    s = table_sessions(_states(rows), "vid", fps=fps)[0]
+    built = build_hands(s, fps=fps)
+    assert len(built) == 2, [(h.frame_start, h.frame_end) for h in built]
+    hand = built[1]
+    assert hand.button_seat == 2, hand.button_seat
+    assert not [o for o in hand.occlusions
+                if o.cost and "more than one hand" in o.cost], [
+                    o.cost for o in hand.occlusions]

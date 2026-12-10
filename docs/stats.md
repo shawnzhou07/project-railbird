@@ -624,28 +624,81 @@ moving real hands' buttons to make room for the slivers. The lesson is cheap to
 state and was expensive to learn: every visible metric improving is not
 evidence, and here the independent witness was one query away.
 
-### Why no fix is shipped yet
+### The fix, and where it went
 
-The obvious rule — two adjacent records with the same steady button are one
-hand, so rejoin them — is sound in principle and was implemented and measured.
-Two reasons it is not in the tree:
+Shipped in `hand_boundaries`, as section 10 said it should be: it stops the
+second fire rather than stitching the output back together afterwards.
 
-- It needs a guard for the occluded move. The button is dark exactly when it
-  moves, so a real new hand's opening frames can still read the old button.
-  Requiring that neither record watched a move of its own handles that, and
-  `test_a_suppressed_boundary_is_moved_to_the_sweep_not_discarded` is the case
-  that proves the guard is needed.
-- It can CHAIN, and that is the blocker. If the disc detector ever locks onto a
-  static false positive, every hand in that stretch has a steady identical
-  button and the merge eats the whole session. No bound on that was found that
-  did not come down to an arbitrary duration threshold, and the rejoin alters
-  hand boundaries, which every downstream number rests on.
+The rule is that **one run of empty felt holds at most one deal, so it holds at
+most one boundary**. The sweep and the deal are two detections of the same hand
+start; no poker is played between them, so a hand that began at the sweep
+cannot begin again at the deal, and the later boundary collapses into the
+earlier one. `MERGE_S` could not express it — the gap measures 2.1s against a
+2.0s window, so it very nearly worked, which is worse than not working.
 
-So the fix belongs in `hand_boundaries` — stopping the second fire — rather
-than in stitching its output back together afterwards. The signature to hunt is
-a deal detected within a few seconds of a previous one with no intervening
-board change.
+Three guards, each a rule rather than a threshold, and together they are what
+stops the chaining that kept the rejoin-afterwards version out of the tree:
 
+- the earlier boundary must not itself be a deal — a deal starts a hand
+  outright, a sweep is only the preface to the next one;
+- the later boundary must BE a deal — a button move inside the same empty felt
+  is a new hand by the one rule the game gives exactly;
+- no second deal may lie between them.
+
+Those matter because an orbit of preflop-only hands sits inside ONE run of
+empty felt — a hand that never sees a flop never puts a card on the felt — so
+the board cannot separate them and the deals must.
+
+A fourth guard was written and then removed: refusing the collapse if the
+BUTTON moved anywhere across the span. It sounds right and it is wrong, and it
+made the repair fire only where the disc stayed dark right through the deal.
+The disc advances for the hand being dealt, so reading its move at the deal is
+the button and the cards agreeing about one hand start, not two of them. On a
+five-hand synthetic span with the move read on time, every sliver survived.
+
+### The flag it moved to, and the fix for that
+
+Merging the sweep into the hand exposed a second fault, and this one demotes.
+A record now begins at the sweep, where the disc has not moved yet, so its
+opening frames legitimately read the PREVIOUS hand's button — and `_validity`
+counts settled buttons over the whole record, so "the button settles in two
+places" fired on hands holding exactly one. That is a RECORD fault, one of the
+two that take a hand below `ok`, so the repair was trading POSITION flags for
+something worse.
+
+Settled buttons are now counted from the hand's own DEAL. The rule it guards is
+not blunted: a record that really holds two hands holds two deals, so the count
+starts at the first of them and still sees both buttons.
+
+### Measured, on a synthetic span only
+
+Five nine-handed hands, each with a 2.5s dealing gap, at 8 fps. Synthetic, so
+it demonstrates the mechanism and is NOT evidence about the corpus:
+
+                              before   after
+    hand records                  10       6
+    ok                       4 (40%)  4 (67%)
+    records with no action     5          1
+    button audit refuses      8 of 10  0 of 6
+    hands positioned               1       5
+
+The one remaining actionless record is the span's own truncated start, not a
+double fire.
+
+`test_the_sweep_and_the_deal_are_one_boundary_not_two` is the signature above,
+written at 8 fps because at 1 fps the merge window swallows the gap and the bug
+cannot be reproduced at all.
+`test_two_preflop_only_hands_inside_one_empty_run_stay_two_hands` is the guard.
+
+**Not yet measured on footage.** The whole of this section is a count over two
+recordings, and nothing here re-counts it: the expected move is the one the
+rejoin version scored (audit flags 24 → 6, positioned hands 44 → 62, Gate A
+33 → 41), and the lesson at the top of this section is that every visible
+metric improving is not evidence. `scripts/flag_census.py` re-runs the tracker
+over a frame-state cache and prints the census this change should move — hands
+witnessing no action, the faults by what they break, and how many hands get
+positioned — so two revisions can be compared on the same frames in seconds
+rather than a full parse.
 
 ---
 
@@ -745,3 +798,58 @@ with the best stats return. The two leads already written down:
   live bet (section 9, last note);
 - 18 of those 51 hands overshoot by LESS than the hand's own dead money, which
   points at the accounting rather than at the pixels.
+
+---
+
+## 12. Table chrome in the name reads: what still gets in (2026-12-10)
+
+An audit of the name path, not a measurement — there is no footage in this
+session's container, so every rate below is one the repo already recorded.
+Ranked by how much of the identity error each can account for.
+
+**1. The pill over the plate, when its word did not read.** The name band runs
+1.75 to 0.10 stack-heights above the stack line and the badge band runs 4.2 to
+1.2, so they OVERLAP: a pill sits in the top third of the name crop. The pill's
+own text is light and desaturated, so the opponent name mask (V ≥ 90, S ≤ 40)
+keeps it, and `_name_ink` takes every row with ink between the located
+columns — so OCR gets badge and name together. `tracker` already drops those
+frames from the name vote, but it asked `action is None`, which is whether the
+pill was LEGIBLE rather than whether it was there. The fuzzy matcher reads a
+word off 60.7% of badge reads, so roughly two in five badge-up frames were
+voting. Now widened to the colour channel as well. Expected to move the 65.1%
+disagreement rate badge-up reads show against their own seat's modal name;
+**not yet measured.**
+
+**2. The border, when a space sits inside it.** `strip_name_border` made one
+pass, which stops at the first character outside the set, so `| [Lady1103] |`
+came back carrying its brackets. Now stripped to a fixpoint. The set is
+unchanged — usernames really do carry punctuation (`Tony @_@`, `DaLang@888&`),
+and a blanket strip of non-alphanumerics would corrupt genuine names to tidy up
+an artefact.
+
+**3. A trailing token the strip has no grounds to touch.** `\ DuzyAleWariat R`
+resolved to `DuzyAleWariat R` and became that player's display name over 26
+reads. The leading `\` goes; the trailing ` R` is not in the border set and
+cannot be, because it is indistinguishable from a username. The signal that
+would settle it is corpus-level rather than per-read: **chrome recurs across
+players and a name's own punctuation does not**, so an affix appearing on the
+reads of several resolved identities is chrome. That wants the two-video corpus
+and the hero's known name as ground truth; it is not buildable from a single
+read.
+
+**4. The hero's own plate is the worst seat, and its mask excludes nothing.**
+Opponent names are gated on desaturation, which is what trims the flag and the
+seat badge; the hero is gated on orange, which is a colour the chrome shares.
+`HERO_NAME_W_MAX` sits at 0.80 because 0.50 threw the name itself away at 1x,
+and at 0.95 "an opponent's name bled in from the next plate". 143 of 157 hero
+names read correctly there, so ~9% are wrong — the highest rate of any seat,
+and the hero is the seat every hero-only stat rests on. What would settle it:
+per-seat name error against the hero's known name, split by capture scale.
+
+### How to measure any of this
+
+`scripts/flag_census.py` re-runs the tracker over a `dump_frames.py` cache and
+prints the census per hand — validity, the faults by what they break, records
+that witnessed no action, and how many hands get positioned. Boundaries and the
+name vote are both tracker-side, so two revisions compare in seconds on the
+same frames. `scripts/eval_seats.py` is the per-seat read evaluation.

@@ -342,6 +342,32 @@ def _median3(values: list[int]) -> list[int]:
     return out
 
 
+def _lit_series(tables: list[TableState]) -> list[int]:
+    """How many plates are lit per frame, cleaned the two ways it must be.
+
+    A frame that read NOTHING is carried over rather than taken at face
+    value: it has no lit plates because it has no plates, and read literally
+    it is the whole table folding at once. Then a three-frame median, because
+    the dealing animation slides cards over the plates and drops the count for
+    a single frame (8, 3, 9), which otherwise reads as a mass fold followed by
+    a fresh deal.
+    """
+    counted: list[int] = []
+    for t in tables:
+        if t.unread:
+            counted.append(counted[-1] if counted else 0)
+        else:
+            counted.append(sum(1 for st in t.seats if st.has_cards))
+    return _median3(counted)
+
+
+def _deal_indices(lit: list[int]) -> set[int]:
+    """Frames at which cards were dealt: the lit count can only FALL within a
+    hand, because folding is irreversible, so a rise of DEAL_RISE is a deal.
+    """
+    return {i for i in range(1, len(lit)) if lit[i] - lit[i - 1] >= DEAL_RISE}
+
+
 def hand_boundaries(obs: list[Observation], *,
                     fps: float = 1.0) -> list[Boundary]:
     """Frames at which a new hand begins, with the evidence for each.
@@ -435,13 +461,7 @@ def hand_boundaries(obs: list[Observation], *,
     # A frame that read nothing is carried over here too: it has no lit plates
     # because it has no plates, and taken at face value it reads as the whole
     # table folding at once and then being dealt back in.
-    counted: list[int] = []
-    for o in obs:
-        if o.table.unread:
-            counted.append(counted[-1] if counted else 0)
-        else:
-            counted.append(sum(1 for st in o.table.seats if st.has_cards))
-    lit = _median3(counted)
+    lit = _lit_series([o.table for o in obs])
     for i in range(1, len(lit)):
         if lit[i] - lit[i - 1] >= DEAL_RISE:
             reasons[obs[i].frame].append(f"seats dealt in {lit[i - 1]}->{lit[i]}")
@@ -538,27 +558,103 @@ def hand_boundaries(obs: list[Observation], *,
     # _validity catches that from the hand itself -- the button settled in
     # two places -- which is a better place for it than bookkeeping carried
     # out of here.
+    # ONE RUN OF EMPTY FELT HOLDS AT MOST ONE DEAL, so it holds at most one
+    # boundary. This is the other half of the slide, and without it the slide
+    # bought a new fault: the sweep and the deal are two detections of the
+    # same hand start, a second or two apart, and both were kept. The dealing
+    # gap became a record of its own -- the signature, read at 8 fps
+    # (docs/stats.md section 10):
+    #
+    #     FLAG btn=1 vote=0.77 n= 13 partial dur= 2.1s board=0   <- a sliver
+    #     FLAG btn=1 vote=1.00 n=488 ok      dur=60.9s board=5   <- the hand
+    #
+    # 19 of the 24 hands the positions audit refused at 8 fps were pairs like
+    # this, and BOTH members are flagged -- the sliver because it witnessed no
+    # action, the real hand because its neighbour holds the same button, which
+    # the rules forbid. So one spurious boundary costs two hands.
+    #
+    # The repair is a rule, not a tolerance: between the sweep and the deal no
+    # poker is played, so a hand that began at the sweep cannot begin again at
+    # the deal. MERGE_S cannot express it -- the gap measures 1.6s against a
+    # 2.0s window, so it very nearly worked, which is worse than not working.
+    #
+    # THREE GUARDS, and each one is a rule rather than a threshold. They are
+    # what keeps this from CHAINING, which is what kept the rejoin-afterwards
+    # version of this repair out of the tree: an orbit of preflop-only hands
+    # sits inside ONE run of empty felt, because a hand that never sees a flop
+    # never puts a card on the felt, so the board cannot separate them.
+    #
+    #   - The earlier boundary must not itself be a deal. A deal starts a hand
+    #     outright; a sweep is only the preface to the next one. So a sweep
+    #     collapses forward into a deal and a deal never does.
+    #   - The later boundary must BE that deal. A button move inside the same
+    #     empty felt is a new hand by the one rule the game gives exactly --
+    #     the button advances one occupied seat per hand and never stands
+    #     still -- so a boundary is never collapsed into one. That is also
+    #     what makes a button move ACROSS the span harmless, which a first
+    #     draft got wrong by refusing one: the disc advances for the hand that
+    #     is being dealt, so reading the move at the deal is the button and
+    #     the cards agreeing about the same hand start, not two of them.
+    #     Refusing it left the repair firing only where the disc stayed dark
+    #     through the deal -- on a five-hand span with the move read on time,
+    #     every sliver survived.
+    #   - No second deal may lie between them. This is the whole of the
+    #     chaining bound: an orbit of preflop-only hands is separated by its
+    #     deals and by nothing else.
+    run_id: list[int | None] = []
+    rid = -1
+    for i, n in enumerate(board):
+        if n != 0:
+            run_id.append(None)
+            continue
+        if i == 0 or board[i - 1] != 0:
+            rid += 1
+        run_id.append(rid)
+    deals = _deal_indices(lit)
+
+    def collapses_into(last_i: int | None, i: int) -> bool:
+        """Is boundary `i` the deal of the hand that began at `last_i`?"""
+        if last_i is None or last_i >= i:
+            return False
+        if last_i in deals or i not in deals:
+            return False
+        if run_id[i] is None or run_id[i] != run_id[last_i]:
+            return False
+        if any(j in deals for j in range(last_i + 1, i)):
+            return False
+        return True
+
     empty = [i for i in range(len(board)) if board[i] == 0]
     frame_at = {o.frame: i for i, o in enumerate(obs)}
     placed: dict[int, list[str]] = {}
     for f in sorted(reasons):
         i = frame_at[f]
         if board[i] == 0:
-            placed.setdefault(f, []).extend(reasons[f])
+            at, note = i, ""
+        else:
+            # The collapse happens HERE rather than over the finished list,
+            # because a boundary that is going to be collapsed must not become
+            # the floor a later candidate slides back to. It was: the deal
+            # collapsed into the sweep, the late button move still slid to the
+            # frame after the deal, and the sliver came back one frame shorter.
+            floor = max((frame_at[g] for g in placed), default=-1)
+            back = [j for j in empty if floor < j < i]
+            if not back:
+                continue
+            # Walk to the start of that contiguous empty run: the sweep
+            # itself, not the last moment before the next flop.
+            at = back[-1]
+            while at - 1 > floor and board[at - 1] == 0:
+                at -= 1
+            note = f" (seen at frame {f}, placed on the last empty felt)"
+        last_i = max((frame_at[g] for g in placed), default=None)
+        if collapses_into(last_i, at):
+            placed[obs[last_i].frame].extend(
+                r + f" (seen at frame {f}, the same empty felt as the hand's"
+                f" own sweep)" for r in reasons[f])
             continue
-        floor = max((frame_at[g] for g in placed), default=-1)
-        back = [j for j in empty if floor < j < i]
-        if not back:
-            continue
-        # Walk to the start of that contiguous empty run: the sweep itself,
-        # not the last moment before the next flop.
-        start_i = back[-1]
-        while start_i - 1 > floor and board[start_i - 1] == 0:
-            start_i -= 1
-        slid = obs[start_i].frame
-        placed.setdefault(slid, []).extend(
-            r + f" (seen at frame {f}, placed on the last empty felt)"
-            for r in reasons[f])
+        placed.setdefault(obs[at].frame, []).extend(
+            r + note for r in reasons[f])
     found = [Boundary(f, placed[f]) for f in sorted(placed)]
 
     merged: list[Boundary] = []
@@ -895,7 +991,26 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
         #
         # Falls back to every read when a badge was up for the whole hand,
         # since a noisy name beats no name at all.
-        clean = [r for r in reads if r.action is None]
+        #
+        # The BADGE'S COLOUR counts as a badge being up, not just a badge
+        # whose word was read. This said `r.action is None`, which asks
+        # whether the pill was legible rather than whether it was there --
+        # and the pill is painted over the plate either way. The two channels
+        # are far apart: the fuzzy matcher reads a word off 60.7% of badge
+        # reads, so around two in five badge-up frames were passing as clean
+        # witnesses for the name. seats.py keeps `action_class` separately for
+        # exactly this reason -- GG's pill colour survives the rounded border
+        # that ruins its text.
+        #
+        # Widening it cannot cost a name outright, which is what makes it
+        # safe to do before it is measured on footage. A false pill -- an
+        # avatar ring or a country flag in the same band, and 37 of those
+        # reached the badge matcher in one sample -- is STATIC, so it is up in
+        # every frame of the hand, every read is excluded, and the fallback
+        # returns exactly the vote taken today. A real pill is transient, so
+        # the clean minority survives to win the vote.
+        clean = [r for r in reads
+                 if r.action is None and r.action_class is None]
         name, agree = _modal([r.name for r in (clean or reads)])
         # The starting stack is the one worth recording, since everything
         # after it is mid-action -- but read it from the opening run rather
@@ -1025,8 +1140,25 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
             frame_start=gap.frame_start, frame_end=gap.frame_end,
             region="actions", cause=gap.reason,
             cost="actions are a lower bound, not a transcript"))
+    # Count the settled buttons from this hand's own DEAL, not from its first
+    # frame. A record begins at the sweep -- that is where hand_boundaries
+    # places it, because a hand begins when the previous hand's board is
+    # swept -- and the disc does not move until the cards go out. So the
+    # opening frames of every record legitimately read the PREVIOUS hand's
+    # button, and counting them made "the button settles in two places" fire
+    # on hands that hold exactly one. Measured on a five-hand synthetic span
+    # with a 2.5s dealing gap: four of five records flagged, every one of
+    # them a single clean hand.
+    #
+    # It does not blunt the rule it guards. A record that really holds two
+    # hands holds two DEALS, so the count still starts at the first of them
+    # and still sees both buttons. Where no deal was observed at all the
+    # whole record is counted, as before -- there is then nothing to say
+    # which reads are stale.
+    deals = sorted(_deal_indices(_lit_series(tables)))
+    from_deal = tables[deals[0]:] if deals else tables
     settled = {b for b in _stable_buttons(
-        [t.dealer_seat for t in tables], _frames(BUTTON_HOLD_S, fps))
+        [t.dealer_seat for t in from_deal], _frames(BUTTON_HOLD_S, fps))
         if b is not None}
     hand.validity, faults = _validity(hand, truncated_start, truncated_end,
                                       buttons=len(settled) or 1,

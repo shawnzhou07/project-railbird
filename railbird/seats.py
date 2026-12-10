@@ -709,8 +709,21 @@ NAME_BORDER = "|\\/{}[]"
 
 
 def strip_name_border(text: str) -> str:
-    """Drop plate-border glyphs from the ends of an OCR'd seat name."""
-    return text.strip().strip(NAME_BORDER).strip()
+    """Drop plate-border glyphs from the ends of an OCR'd seat name.
+
+    Alternating, because the border is not one glyph. A single pass stops at
+    the first character outside the set, so a space BETWEEN two border glyphs
+    sealed the rest in: "| [Lady1103] |" came back as "[Lady1103]", which
+    resolves as a player of its own and splits that opponent's hands in two.
+    Stripping and trimming to a fixpoint costs nothing and cannot reach a
+    character the single pass would have kept, because the set is unchanged --
+    the ends are still the only place it looks, and still only these glyphs.
+    """
+    prev = None
+    while prev != text:
+        prev = text
+        text = text.strip().strip(NAME_BORDER)
+    return text
 
 
 def read_seats(frame: np.ndarray, window: TableWindow) -> list[SeatRead]:
