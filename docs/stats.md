@@ -1708,3 +1708,100 @@ number that says what this was worth — how many distinct `player_id`s carry
 the hero's seat in the current database. One means the old route would have
 found the same hands; two or more means the hero's own statistics were split
 across that many pages; none means they did not exist.
+
+---
+
+## 20. Check Raise and Float were never blocked on seeing a check (2026-12-10)
+
+`db/post.py` shipped CBet, Fold to CBet and Donk and listed raise-cbet,
+check-raise, float and the aggression ratios as still blocked, on one stated
+reason: each needs a CHECK to be **positively observed** rather than inferred
+from "no money and nothing owed", and a seat that was simply never read looks
+identical to one that checked.
+
+That reason does not survive how `post.flags` assembles a street, and the
+argument matters enough to write down, because two stats now rest on it.
+
+### 20.1 Why a check inside a closed street is witnessed
+
+Three independent things have to hold before a seat gets a decision at all:
+
+1. **Presence.** The walk is `live`, which is the seats whose plate was SEEN
+   holding cards on this street (`saw_flop` / `saw_turn` / `saw_river`). A
+   seat whose presence is unknown is not in the replay, and a seat with money
+   but no presence voids the street outright -- that check was already there.
+2. **The money closed.** A street is read only where `commitments.trusted`,
+   i.e. where the seats' falls reconciled against the DIFFERENCE of this
+   street's opening pot caption and the next one's. A seat whose bet was
+   missed cannot pass this: the arithmetic would not add up.
+3. **The story closed.** `paths._closes` refuses any replay that leaves a live
+   seat short of the final bet, or leaves a level unconsumed, or places a chip
+   the totals do not have.
+
+So a CHECK in a closed, trusted street belongs to a seat that was watched
+holding cards while the money says it put nothing in. That is an observation,
+not an inference.
+
+### 20.2 The one check that genuinely cannot be seen, and who still needs it
+
+On a street **nobody bet**, the final level is zero and nothing is left owing,
+so (3) has nothing to bite on and a seat that checked is indistinguishable
+from one whose stack was never read. That case is real and it is not papered
+over.
+
+It is also not needed by either stat shipped here. A check-raise requires a
+bet by definition. A float requires the floater's own bet. Both live entirely
+inside the case the replay can close.
+
+What does need the unseeable check is the aggression **frequency** (AFq),
+which counts checks in its denominator across every street including the ones
+nobody bet. AFq stays blocked, and now for a reason narrower and truer than
+the one it carried. AF -- (bets + raises) / calls -- never needed a check at
+all; it is blocked for a different reason (`COUNTS_BIAS`) and is untouched.
+
+### 20.3 What shipped
+
+`checkraise_f/t/r` with `_opp` beside each. The opportunity is a seat whose
+first turn on the street was a CHECK with `raises_standing == 0`, which then
+got a later turn facing a bet; the numerator is a raise at that turn. Fold and
+call sit in the same denominator, as with the cbet family: three answers to
+one question that sum to the opportunity.
+
+`float_t`, `float_r` with `_opp`. Stated exactly, because "float" is used
+loosely: the seat CALLED a bet on the previous street, and on this one it is
+asked with nobody having bet yet, **after** the seat whose bet it called has
+already acted. A seat asked at `raises_standing == 0` is facing nothing, so
+everyone ahead of it checked, the previous bettor among them -- that is what
+makes it a float and not a lead-out. A seat asked BEFORE that bettor is
+betting into it, and gets no opportunity rather than a loosely scored one.
+**The denominator is therefore narrower than PT3's**, which does not ask who
+checked first, and the rate is not comparable with a PT3 float. There is no
+`float_f`: no street precedes the flop whose bet could have been called.
+
+### 20.4 The false fold, found on the way and closed
+
+A seat whose stack was never read has an EMPTY trajectory, so facing a bet
+`_decide` folds it -- and `_closes` is satisfied, because a fold explains
+every missing chip. It is the mirror of the false check and the self-check
+cannot see it, since the story it produces is internally consistent.
+
+Presence is the independent witness. `post._folded_a_survivor` refuses a
+street whose replay folded a seat the NEXT street still shows holding cards.
+This is a REFUSAL, not a repair: the two channels disagree and there is no way
+to say which is wrong, so the street scores nobody and its `path_<x>_void`
+records it.
+
+It also means "folded the flop" and "seen holding cards on the turn" is not a
+state a fixture may assert, which is why `tests/test_post._hand` now takes the
+last street a seat was seen on rather than one flag for all three.
+
+### 20.5 Not measured
+
+Synthetic tests only -- six new cases in `tests/test_post.py` covering the
+check-raise, the check-call that shares its denominator, the checked-through
+street that yields no opportunity, the float, the lead-out that is not one,
+and the false fold. What is unknown is coverage: how often a street is trusted
+AND replays AND contains a bet, which is the conjunction both stats need.
+`scripts/flag_census.py` over the stored `out/*.notes.jsonl.gz` would answer
+it, and it was not run because the corpus is on the user's machine and a
+re-parse of all 23 recordings was occupying it.

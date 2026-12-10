@@ -1,4 +1,4 @@
-"""Postflop flags: continuation bets, folds to them, and donk bets.
+"""Postflop flags: continuation bets, folds to them, donks, check-raises, floats.
 
 The ~40 stats battery.py listed as blocked on AGGRESSOR were all waiting on
 the same two missing things, and neither was a detector:
@@ -28,11 +28,31 @@ and the order:
                   the three answers to one question, sharing its denominator
     Donk          the first seat to act bets into the aggressor instead
 
-Deliberately not here yet: raise-cbet, check-raise, float, and the aggression
-ratios. Each one needs a CHECK to be positively observed rather than inferred
-from "no money and nothing owed", and a seat that was simply never read looks
-identical to one that checked. The replay's self-check catches that when the
-money disagrees and cannot when the money agrees, so those stay blocked.
+    Check-Raise   checked with nobody having bet, then faced a bet and
+                  raised it -- fold and call on the same denominator
+    Float T/R     called a bet last street, then bet this one after the seat
+                  whose bet it called had already acted, and so had checked
+
+The last two were on the blocked list for needing a CHECK to be positively
+observed rather than inferred from "no money and nothing owed", since a seat
+that was never read looks identical to one that checked. That reason does not
+hold for them, and the argument is in `_check_raise`: the walk contains only
+seats whose plate was SEEN holding cards on this street, the street is read
+only where its money reconciled against two pot captions, and `_closes`
+refuses any story leaving a live seat short of the final bet. Both stats
+require a bet on the street by definition, so neither ever rests on the one
+check that cannot be seen -- a check on a street NOBODY bet, where the final
+level is zero and the self-check has nothing to bite on.
+
+The aggression FREQUENCIES do rest on exactly that check, and stay blocked.
+AF, (bets + raises) / calls, does not -- it is on the blocked list for a
+different reason (COUNTS_BIAS) and is not touched here.
+
+One false reading the self-check cannot see on its own, now closed: a seat
+whose stack was never read has an empty trajectory, so facing a bet the
+replay FOLDS it, and every chip is then accounted for. Presence is the
+independent witness -- `_folded_a_survivor` refuses a street whose replay
+folded a seat the NEXT street still shows holding cards.
 
 THE CARRY RULE, stated because it is a choice
 ---------------------------------------------
@@ -64,9 +84,12 @@ FLAGS = tuple(
     for name, suffix in (("cbet", ""), ("cbet", "_opp"),
                          ("fold_cbet", ""), ("fold_cbet", "_opp"),
                          ("call_cbet", ""), ("raise_cbet", ""),
-                         ("donk", ""), ("donk", "_opp"))
-) + tuple(f"path_{letter}_{k}" for letter in LETTERS.values()
-          for k in ("read", "void"))
+                         ("donk", ""), ("donk", "_opp"),
+                         ("checkraise", ""), ("checkraise", "_opp"))
+) + tuple(f"float_{letter}{suffix}" for letter in ("t", "r")
+          for suffix in ("", "_opp")) + tuple(
+    f"path_{letter}_{k}" for letter in LETTERS.values()
+    for k in ("read", "void"))
 
 
 def _blank(hand: m.Hand) -> dict[int, dict]:
@@ -93,6 +116,10 @@ def flags(hand: m.Hand, ring: list[int] | None,
     # Small blind first, button last -- the postflop order is the ring rotated
     # by one, which is the whole difference from the preflop lap.
     base = ring[1:] + ring[:1]
+    # The previous street's replay, for the float -- None where that street
+    # was never read, which withholds the float rather than guessing at what
+    # the seat did last street.
+    prev: paths.Path | None = None
 
     for street in ("flop", "turn", "river"):
         c = _street(hand, street)
@@ -116,22 +143,47 @@ def flags(hand: m.Hand, ring: list[int] | None,
         if not totals:
             continue
         path = paths.read(live, {s: 0.0 for s in live}, totals, levels)
+        if path is not None and _folded_a_survivor(hand, street, live, path):
+            # A seat with no money and nothing owed reads as a CHECK; with
+            # money owed it reads as a FOLD. So a seat whose stack was never
+            # read is quietly folded by the replay, and `_closes` is happy
+            # because a fold explains everything. The presence channel is the
+            # independent witness: if the next street still shows that seat
+            # holding cards, the replay's story is wrong, and the street is
+            # refused rather than scored on a fold nobody saw.
+            path = None
         if path is None:
             for seat in live:
                 out[seat][f"path_{letter}_void"] = 1
             # The aggressor cannot be carried through a street that was not
-            # read: whoever bet last on it is exactly what is unknown.
+            # read: whoever bet last on it is exactly what is unknown. Nor can
+            # the float, which asks what this seat did on the street before.
             aggressor = None
+            prev = None
             continue
         for seat in live:
             out[seat][f"path_{letter}_read"] = 1
             out[seat][f"path_{letter}_void"] = 0
-        _score(out, letter, live, path, aggressor)
+        _score(out, letter, live, path, aggressor, prev)
+        prev = path
         # Carry: the last raiser of this street, or the standing aggressor
         # where nobody bet. See the module docstring.
         if path.raisers:
             aggressor = path.raisers[-1]
     return out
+
+
+NEXT = {"flop": "turn", "turn": "river"}
+
+
+def _folded_a_survivor(hand: m.Hand, street: str, live: list[int],
+                       path: paths.Path) -> bool:
+    """Did the replay fold a seat the next street still saw holding cards."""
+    after = NEXT.get(street)
+    if after is None:
+        return False
+    out = set(live) - set(path.live)
+    return any(_saw(hand, seat, after) is True for seat in out)
 
 
 def _street(hand: m.Hand, street: str):
@@ -149,7 +201,8 @@ def _saw(hand: m.Hand, seat: int, street: str) -> bool | None:
 
 
 def _score(out: dict[int, dict], letter: str, live: list[int],
-           path: paths.Path, aggressor: int | None) -> None:
+           path: paths.Path, aggressor: int | None,
+           prev: paths.Path | None = None) -> None:
     """The three flags, each one decision's shape.
 
     Nothing here is a heuristic. A continuation bet is the aggressor's first
@@ -188,6 +241,91 @@ def _score(out: dict[int, dict], letter: str, live: list[int],
             and first.seat != aggressor and aggressor in live
             and first.raises_standing == 0):
         _mark(out[first.seat], f"donk_{letter}", first.kind == paths.RAISE)
+
+    _check_raise(out, letter, path)
+    if letter in ("t", "r") and prev is not None:
+        _float(out, letter, path, prev)
+
+
+def _check_raise(out: dict[int, dict], letter: str, path: paths.Path) -> None:
+    """Checked, then faced a bet, then put it up.
+
+    This and the float were listed as blocked because they need a CHECK to be
+    POSITIVELY observed rather than read off "no money and nothing owed", and
+    a seat that was simply never read looks the same. That reason does not
+    survive contact with how `flags` assembles a street, and the argument is
+    worth writing down because the two stats rest entirely on it:
+
+      * the seats in the replay are `live`, which is the seats whose plate was
+        SEEN holding cards on this street -- a seat whose presence is unknown
+        is not in the walk at all, and a seat with money but no presence voids
+        the street outright;
+      * the street is read only where `commitments.trusted`, i.e. where the
+        seats' falls reconciled against the difference of two pot captions, so
+        a seat whose bet was missed cannot pass -- the money would not add up;
+      * `_closes` then refuses any replay leaving a live seat short of the
+        final bet.
+
+    So a CHECK inside a closed, trusted street belongs to a seat that was seen
+    holding cards while the money says it put nothing in. That is a witnessed
+    check. What is NOT witnessed is a check on a street NOBODY bet: there the
+    final level is zero, nothing is left owing, and the self-check has nothing
+    to bite on -- which is why the aggression FREQUENCIES stay blocked while
+    these two ship. A check-raise needs a bet by definition, so it never
+    depends on the case that cannot be seen.
+
+    Fold and call sit beside the raise on one denominator, as with the cbet:
+    they are the three answers to the same question.
+    """
+    for seat in {d.seat for d in path.decisions}:
+        mine = path.by_seat(seat)
+        if not mine or mine[0].kind != paths.CHECK:
+            continue
+        if mine[0].raises_standing != 0:
+            continue                     # checked behind a bet is not a check
+        later = [d for d in mine[1:] if d.raises_standing >= 1]
+        if not later:
+            continue                     # checked and the street ended there
+        d = later[0]
+        row = out[seat]
+        _mark(row, f"checkraise_{letter}", d.kind == paths.RAISE)
+
+
+def _float(out: dict[int, dict], letter: str, path: paths.Path,
+           prev: paths.Path) -> None:
+    """Called last street's bet, then bet this one once its bettor checked.
+
+    Stated exactly, because "float" is used loosely: the seat CALLED a bet on
+    the previous street, and on this one it is asked with nobody having bet
+    yet, after the seat whose bet it called has already acted. That last
+    clause is what makes it a float and not a lead -- a seat asked at
+    `raises_standing == 0` is facing nothing, so every seat that acted ahead of
+    it this street checked, the previous street's bettor among them.
+
+    A seat asked BEFORE that bettor is betting into it, which is the lead-out
+    this stat is not about; no opportunity is recorded there, rather than one
+    scored loosely. The denominator is therefore smaller than PT3's, which
+    does not ask who checked first, and the number is not comparable with it.
+    """
+    if not prev.raisers:
+        return
+    for seat in {d.seat for d in path.decisions}:
+        called = [d for d in prev.by_seat(seat)
+                  if d.kind == paths.CALL and d.raises_standing >= 1]
+        if not called:
+            continue
+        bettor = prev.raisers[0]
+        if bettor == seat:
+            continue
+        # By POSITION in the round, not by value: two of a seat's turns can
+        # compare equal as dataclasses, so `index` would find the wrong one.
+        at = next((i for i, d in enumerate(path.decisions)
+                   if d.seat == seat and d.raises_standing == 0), None)
+        if at is None:
+            continue
+        if bettor not in {d.seat for d in path.decisions[:at]}:
+            continue
+        _mark(out[seat], f"float_{letter}", path.decisions[at].kind == paths.RAISE)
 
 
 def _mark(row: dict, key: str, did: bool) -> None:

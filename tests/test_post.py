@@ -121,8 +121,21 @@ def _hand(street_paths, *, aggressor, live=None, boards=None):
     be tested without a preflop hand attached.
     """
     live = live or {s: True for s in SEATS}
-    seats = [Seat(seat=s, dealt_in=True, saw_flop=live.get(s),
-                  saw_turn=live.get(s), saw_river=live.get(s))
+    # A value may be True (seen on every street), False/None, or the NAME of
+    # the last street the seat was seen on. The last form exists because
+    # "folded the flop" and "seen holding cards on the turn" is not a state
+    # the felt can be in, and db/post now refuses a street whose replay folds
+    # a seat the next street still shows -- see _folded_a_survivor.
+    order = ("flop", "turn", "river")
+
+    def saw(seat, street):
+        v = live.get(seat)
+        if isinstance(v, str):
+            return order.index(street) <= order.index(v)
+        return v
+
+    seats = [Seat(seat=s, dealt_in=True, saw_flop=saw(s, "flop"),
+                  saw_turn=saw(s, "turn"), saw_river=saw(s, "river"))
              for s in SEATS]
     cs = []
     for street, by_seat in street_paths.items():
@@ -177,7 +190,8 @@ def test_checking_the_flop_as_the_aggressor_is_the_opportunity_declined():
 
 
 def test_folding_to_the_continuation_bet_is_scored_to_the_folder():
-    f = _flags({"flop": {3: [2.5]}}, aggressor=3, live={3: True, 4: True})
+    f = _flags({"flop": {3: [2.5]}}, aggressor=3,
+               live={3: True, 4: "flop"})
     assert f[4]["fold_cbet_f"] == 1
     assert f[3]["fold_cbet_f_opp"] is None      # the bettor faced nothing
 
@@ -196,7 +210,7 @@ def test_the_aggressor_moves_to_whoever_bet_last():
     """Seat 3 acts first postflop and bets into the preflop raiser, which is
     a donk; the turn's aggressor is then seat 3, not the preflop raiser."""
     f = _flags({"flop": {3: [2.0], 4: [2.0]}, "turn": {3: [3.0]}},
-               aggressor=4, live={3: True, 4: True})
+               aggressor=4, live={3: True, 4: "turn"})
     assert f[3]["donk_f"] == 1 and f[3]["donk_f_opp"] == 1
     # The aggressor was donked into before its turn, so it had no open street
     # to continue on.
@@ -290,7 +304,7 @@ def test_the_three_answers_to_a_continuation_bet_share_one_denominator():
     # rather than betting -- the deferral rule in paths._deferring, and the
     # commonest postflop shape there is.
     f = _flags({"flop": {4: [2.5], 3: [2.5]}}, aggressor=4,
-               live={3: True, 4: True, 5: True})
+               live={3: True, 4: True, 5: "flop"})
     assert f[3]["call_cbet_f"] == 1 and f[3]["fold_cbet_f"] == 0
     assert f[5]["fold_cbet_f"] == 1 and f[5]["call_cbet_f"] == 0
     for seat in (3, 5):
@@ -298,3 +312,87 @@ def test_the_three_answers_to_a_continuation_bet_share_one_denominator():
         assert (row["fold_cbet_f"] + row["call_cbet_f"]
                 + row["raise_cbet_f"]) == row["fold_cbet_f_opp"]
 
+
+
+# ------------------------------------------- checks that ARE witnessed
+
+def test_a_check_then_a_raise_is_a_check_raise():
+    """The stat that was listed as blocked on seeing a check.
+
+    It is not blocked, and the reason is the assembly rather than a detector:
+    the seats in the replay are the ones whose plate was SEEN holding cards on
+    this street, the street is read only where its money reconciled against
+    two pot captions, and the replay refuses any story that leaves a live seat
+    short of the final bet. So a check inside a closed street belongs to a
+    seat that was watched putting nothing in.
+
+    Seat 3 checks, seat 4 bets 3, seat 3 makes it 9, seat 4 calls.
+    """
+    f = _flags({"flop": {3: [9.0], 4: [3.0, 9.0]}}, aggressor=None,
+               live={3: True, 4: True})
+    assert f[3]["checkraise_f"] == 1 and f[3]["checkraise_f_opp"] == 1
+    # The bettor's own first turn was a bet, so it is not in the denominator.
+    assert f[4]["checkraise_f_opp"] is None, f[4]["checkraise_f_opp"]
+    print("check-raise              ok (witnessed, not inferred)")
+
+
+def test_a_check_then_a_call_is_the_same_opportunity_answered_differently():
+    f = _flags({"flop": {4: [3.0], 3: [3.0]}}, aggressor=None,
+               live={3: True, 4: True})
+    assert f[3]["checkraise_f_opp"] == 1, f[3]
+    assert f[3]["checkraise_f"] == 0, f[3]
+    print("check-call               ok (in the denominator, not the numerator)")
+
+
+def test_a_street_nobody_bet_gives_no_check_raise_opportunity():
+    """The one check that genuinely cannot be seen, and the line this draws.
+
+    On a street nobody bet, the final level is zero and nothing is left owing,
+    so the replay's self-check has nothing to bite on and a seat that checked
+    is indistinguishable from one whose stack was never read. No opportunity
+    is recorded, which is also why the aggression FREQUENCIES stay blocked --
+    they would count exactly this check.
+    """
+    f = _flags({"flop": {3: [], 4: []}}, aggressor=None,
+               live={3: True, 4: True})
+    assert f[3]["checkraise_f_opp"] is None, f[3]["checkraise_f_opp"]
+    assert f[3]["path_f_read"] == 1, f[3]["path_f_read"]
+    print("checked through          ok (no opportunity, and said so)")
+
+
+def test_calling_the_flop_then_betting_the_checked_turn_is_a_float():
+    """Seat 3 bets the flop, seat 4 calls; seat 3 checks the turn and seat 4
+    bets it. The check is the previous bettor's, on a street that someone bet,
+    which is the case the replay can close."""
+    f = _flags({"flop": {3: [3.0], 4: [3.0]},
+                "turn": {4: [4.0]}}, aggressor=None,
+               live={3: "turn", 4: True})
+    assert f[4]["float_t"] == 1 and f[4]["float_t_opp"] == 1, f[4]
+    print("float                    ok (called, then bet the check)")
+
+
+def test_betting_before_the_previous_bettor_has_acted_is_not_a_float():
+    """A float attacks a check. Seat 4 bets the flop and seat 3 calls, then
+    seat 3 is first to act on the turn and bets into seat 4 -- that is a
+    lead-out, and it gets no opportunity rather than a loose one."""
+    f = _flags({"flop": {4: [3.0], 3: [3.0]},
+                "turn": {3: [4.0]}}, aggressor=None,
+               live={3: True, 4: True})
+    assert f[3]["float_t_opp"] is None, f[3]["float_t_opp"]
+    print("lead-out                 ok (not counted as a float)")
+
+
+def test_a_replay_that_folds_a_seat_the_next_street_still_sees_is_refused():
+    """The false fold, and the independent witness that catches it.
+
+    A seat whose stack was never read has an empty trajectory, so facing a bet
+    the replay folds it -- and the self-check is satisfied, because a fold
+    explains every missing chip. Presence is the one channel that can
+    contradict that: seat 4 is shown still holding cards on the turn, so the
+    flop's story cannot be right and the street is refused rather than scored.
+    """
+    f = _flags({"flop": {3: [3.0]}, "turn": {3: [2.0], 4: [2.0]}},
+               aggressor=3, live={3: True, 4: True})
+    assert f[4]["path_f_void"] == 1, f[4]
+    assert f[4]["cbet_f_opp"] is None and f[4]["fold_cbet_f"] is None, f[4]
+    print("false fold               ok (presence refuses the street)")

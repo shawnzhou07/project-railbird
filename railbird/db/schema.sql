@@ -332,18 +332,36 @@ CREATE TABLE IF NOT EXISTS hand_player_stats (
     -- answers to one question and they sum to the opportunity.
     call_cbet_f     INTEGER,  raise_cbet_f  INTEGER,
     donk_f          INTEGER,  donk_f_opp      INTEGER,
+    -- Checked with nobody having bet, then faced a bet. checkraise_<x> is 1
+    -- where the answer was a raise; the fold and the call live in the same
+    -- denominator as the three cbet answers do. A check inside a closed,
+    -- TRUSTED street is witnessed and not inferred -- the seats in the walk
+    -- are the ones whose plate was seen holding cards, and the money
+    -- reconciled -- which is why this is no longer blocked while the
+    -- aggression FREQUENCIES, which need a check on a street nobody bet,
+    -- still are. db/post._check_raise carries the argument.
+    checkraise_f    INTEGER,  checkraise_f_opp INTEGER,
     cbet_t          INTEGER,  cbet_t_opp      INTEGER,
     fold_cbet_t     INTEGER,  fold_cbet_t_opp INTEGER,
     -- Call and raise share fold_cbet_t_opp: they are the three
     -- answers to one question and they sum to the opportunity.
     call_cbet_t     INTEGER,  raise_cbet_t  INTEGER,
     donk_t          INTEGER,  donk_t_opp      INTEGER,
+    checkraise_t    INTEGER,  checkraise_t_opp INTEGER,
     cbet_r          INTEGER,  cbet_r_opp      INTEGER,
     fold_cbet_r     INTEGER,  fold_cbet_r_opp INTEGER,
     -- Call and raise share fold_cbet_r_opp: they are the three
     -- answers to one question and they sum to the opportunity.
     call_cbet_r     INTEGER,  raise_cbet_r  INTEGER,
     donk_r          INTEGER,  donk_r_opp      INTEGER,
+    checkraise_r    INTEGER,  checkraise_r_opp INTEGER,
+    -- Called last street's bet, then bet this one after its bettor checked.
+    -- Turn and river only: there is no street before the flop whose bet
+    -- could have been called. The denominator requires the previous bettor to
+    -- have acted FIRST this street, so it is narrower than PT3's float and
+    -- the rate is not comparable with it. See db/post._float.
+    float_t         INTEGER,  float_t_opp     INTEGER,
+    float_r         INTEGER,  float_r_opp     INTEGER,
     path_f_read     INTEGER,  path_f_void     INTEGER,
     path_t_read     INTEGER,  path_t_void     INTEGER,
     path_r_read     INTEGER,  path_r_void     INTEGER,

@@ -273,7 +273,7 @@ STREET_NOTE = (
 
 
 def _street_tab(key, label, letter, saw, fold, fold_opp, saw_typical,
-                fold_typical, cbet, extra_blocked=()):
+                fold_typical, cbet, extra_blocked=(), float_stat=False):
     return {
         "key": key, "label": label,
         "stats": [
@@ -320,6 +320,29 @@ def _street_tab(key, label, letter, saw, fold, fold_opp, saw_typical,
                  "come. Restricted to the first actor, which is what the "
                  "stat names -- a later seat leading in a multiway pot is "
                  "not counted."),
+            Rate(f"checkraise_{key}", f"Check Raise {label}",
+                 f"s.checkraise_{letter}", f"s.checkraise_{letter}_opp", 0.09,
+                 STREET_NOTE +
+                 " Checked with nobody having bet, then faced a bet, then "
+                 "put it up. The check here is WITNESSED and not inferred: "
+                 "the seats in the replay are the ones whose plate was seen "
+                 "holding cards on this street, the street's money had to "
+                 "reconcile against two pot captions to be read at all, and "
+                 "the replay refuses any story leaving a live seat short of "
+                 "the final bet. A check-raise needs a bet by definition, so "
+                 "it never rests on the one check that cannot be seen -- a "
+                 "check on a street NOBODY bet, which is why the aggression "
+                 "frequencies below are still blocked."),
+            *([Rate(f"float_{key}", f"Float {label}", f"s.float_{letter}",
+                    f"s.float_{letter}_opp", 0.20, STREET_NOTE +
+                    " Called a bet on the previous street, then bet this one "
+                    "after the seat whose bet it called had already acted and "
+                    "checked. That last clause is what separates a float from "
+                    "a lead-out, and it makes the denominator NARROWER than "
+                    "PT3's, which does not ask who checked first -- so this "
+                    "rate is not comparable with a PT3 float. A seat asked "
+                    "before the previous bettor gets no opportunity rather "
+                    "than a loosely scored one.")] if float_stat else []),
             Count(f"path_{key}_read", "Seat-hands read from the replay",
                   f"s.path_{letter}_read",
                   "How many of the seat-hands above rest on this street's "
@@ -346,7 +369,6 @@ def _street_tab(key, label, letter, saw, fold, fold_opp, saw_typical,
             # stats above: what blocked them was per-street money, not a
             # detector (railbird/db/post.py).
 
-            (f"Check Raise {label}", CHECKS),
             (f"Bet {label}", CHECKS),
             (f"Fold to {label} Bet", ORDER),
             (f"Call {label} Bet", ORDER),
@@ -614,10 +636,10 @@ def tabs() -> list[dict]:
                     "fold_flop_opp", 0.25, 0.35, "CBet Flop"),
         _street_tab("turn", "Turn", "t", "saw_turn", "fold_turn",
                     "fold_turn_opp", 0.15, 0.30, "CBet Turn",
-                    extra_blocked=[("Float Turn", AGGRESSOR)]),
+                    float_stat=True),
         _street_tab("river", "River", "r", "saw_river", "fold_river",
                     "fold_river_opp", 0.10, 0.25, "CBet River",
-                    extra_blocked=[("Float River", AGGRESSOR)]),
+                    float_stat=True),
         {
             "key": "showdown", "label": "Showdown",
             "stats": [
