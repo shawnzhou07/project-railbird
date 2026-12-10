@@ -1,8 +1,11 @@
 """The PT4-shaped stat battery, as pure aggregates over `hand_player_stats`.
 
-[REGISTRY SEAM -- see the scope note in CLAUDE.md.] Keyed on `player_id`, so
-it goes dark with identity resolution off rather than returning anything
-wrong.
+Keyed on whichever seat-hands the caller names: a resolved `player_id` for an
+opponent, which is [REGISTRY SEAM -- see the scope note in CLAUDE.md] and goes
+dark with identity resolution off rather than returning anything wrong, or
+`hands.hero_seat` for the hero, which needs no registry at all because the
+hero's seat is found by the colour GG draws its own name in. Same gates, same
+rates, same notes either way -- see `_battery`.
 
 Every rate here is `sum(flag) / sum(opportunity_flag)` over the flag table and
 nothing else -- no SQL over raw `actions`, which is the point of the flag
@@ -691,6 +694,43 @@ def player_battery(conn: sqlite3.Connection, player_id: str,
     is what VPIP is a judgement about, so the same number means different
     things at 6-max and 9-max. Mixing them would describe neither.
     """
+    return _battery(conn, "s.player_id = ?", [player_id], max_seats)
+
+
+def hero_battery(conn: sqlite3.Connection, max_seats: int = 9,
+                 video_id: str | None = None) -> dict:
+    """The same battery, for the HERO, keyed on `hands.hero_seat`.
+
+    NOT behind the registry seam, and that is the whole point of it existing
+    separately. `player_battery` needs a `player_id`, which only exists once
+    identity resolution has clustered a name plate -- so the user's own
+    statistics used to be reachable only through the optional half of the
+    system, and they MOVED when that read drifted, since a new cluster mints a
+    new id (CLAUDE.md, Player identity resolution).
+
+    The hero needs none of that. GG renders the hero's own name in orange, so
+    the seat is found by colour and voted on per hand (tracker._hero_seat);
+    `hands.hero_seat` is that vote, and joining the flag table on it names the
+    subject without an OCR'd string anywhere in the chain. It is the one
+    player in the corpus whose identity is not a guess.
+    """
+    subject = "h.hero_seat IS NOT NULL AND s.seat = h.hero_seat"
+    args: list = []
+    if video_id:
+        subject += " AND h.video_id = ?"
+        args.append(video_id)
+    return _battery(conn, subject, args, max_seats)
+
+
+def _battery(conn: sqlite3.Connection, subject: str, args: list,
+             max_seats: int) -> dict:
+    """The battery over whichever seat-hands `subject` selects.
+
+    `subject` is a SQL predicate over `s` (hand_player_stats) and `h`
+    (hands) that names the player -- a resolved `player_id` for an opponent,
+    or `hero_seat` for the hero. Everything else is identical and must stay
+    so: the two pages are comparable only if the gates are the same ones.
+    """
     spec = tabs()
     items = [it for t in spec for it in t["stats"]]
     select = ",".join(it.select() for it in items)
@@ -699,9 +739,9 @@ def player_battery(conn: sqlite3.Connection, player_id: str,
           FROM hand_player_stats s
           JOIN hands h ON h.hand_id = s.hand_id
           JOIN table_sessions ts ON ts.table_session_id = h.table_session_id
-         WHERE s.player_id = ? AND h.validity = 'ok'
+         WHERE {subject} AND h.validity = 'ok'
            AND s.vpip_opp = 1 AND ts.max_seats = ?""",
-        (player_id, max_seats)).fetchone()
+        (*args, max_seats)).fetchone()
 
     out_tabs = []
     for t in spec:
@@ -717,14 +757,14 @@ def player_battery(conn: sqlite3.Connection, player_id: str,
         "table_size_label": f"{max_seats}-max",
         "half_width": HALF_WIDTH,
         "tabs": out_tabs,
-        "positions": _positions(conn, player_id, max_seats,
+        "positions": _positions(conn, subject, args, max_seats,
                                 [it for it in items if it.kind == "rate"]),
         "position_note": POSITION_NOTE,
     }
 
 
-def _positions(conn: sqlite3.Connection, player_id: str, max_seats: int,
-               rates: list[Rate]) -> dict:
+def _positions(conn: sqlite3.Connection, subject: str, args: list,
+               max_seats: int, rates: list[Rate]) -> dict:
     """The same rates again, one row per position the player was dealt in.
 
     Only the rates, not the counts: a count split nine ways is nine small
@@ -742,9 +782,9 @@ def _positions(conn: sqlite3.Connection, player_id: str, max_seats: int,
           FROM hand_player_stats s
           JOIN hands h ON h.hand_id = s.hand_id
           JOIN table_sessions ts ON ts.table_session_id = h.table_session_id
-         WHERE s.player_id = ? AND h.validity = 'ok'
+         WHERE {subject} AND h.validity = 'ok'
            AND s.vpip_opp = 1 AND ts.max_seats = ?
-         GROUP BY s.position""", (player_id, max_seats)).fetchall()
+         GROUP BY s.position""", (*args, max_seats)).fetchall()
 
     by_pos = {r["position"]: r for r in rows}
     order = [p for p in POSITION_SEQUENCE if p in by_pos]

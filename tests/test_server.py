@@ -125,7 +125,7 @@ def test_the_spa_serves_its_own_routes():
     """A reload on /opponents must not 404: the router is in the browser, so
     any non-API path has to come back as the app itself."""
     client = TestClient(appmod.app)
-    for path in ("/", "/opponents", "/settings", "/session/whatever",
+    for path in ("/", "/opponents", "/me", "/settings", "/session/whatever",
                  "/opponent/abc"):
         r = client.get(path)
         assert r.status_code == 200, (path, r.status_code)
@@ -275,6 +275,30 @@ def test_opponent_api():
     assert body["sessions"] and body["player"]["aliases"]
     assert client.get("/api/opponents/0000000000000000").status_code == 404
     print("opponent api             ok (alias search, denominators)")
+
+
+def test_hero_api():
+    """NOT the seam: the hero's battery is keyed on `hands.hero_seat`, so it
+    answers without a player_id anywhere in the request."""
+    _seed()
+    client = TestClient(appmod.app)
+    body = client.get("/api/hero").json()
+    st = body["stats"]
+    assert st["hands"]["total"] == 3 and st["hands"]["ok"] == 1
+    assert st["excluded"]["flagged"] == 2   # counted, not dropped
+    # The seeded seats carry no `dealt_in`, so nothing is dealt in as far as
+    # the flags are concerned and the battery correctly scores nobody. That is
+    # the point of asserting it: `dealt` is 0 and the hands are still
+    # accounted for above rather than missing.
+    assert st["dealt"] == 0
+    assert st["hands"]["hero_located"] == 1
+    assert [v["video_id"] for v in body["sessions"]] == [VIDEO]
+    # One recording's worth on its own, and a size the corpus does not hold.
+    one = client.get(f"/api/hero?video_id={VIDEO}").json()["stats"]
+    assert one["hands"]["total"] == 3 and one["video_id"] == VIDEO
+    assert client.get("/api/hero?video_id=nope").status_code == 404
+    assert client.get("/api/hero?max_seats=99").status_code == 400
+    print("hero api                 ok (no player_id in the request)")
 
 
 def test_a_running_job_reports_elapsed_and_a_stall():

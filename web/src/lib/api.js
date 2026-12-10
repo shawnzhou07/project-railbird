@@ -25,6 +25,10 @@ export const api = {
   opponents: (q = '') =>
     request(`/api/opponents?q=${encodeURIComponent(q)}`),
   opponent: (id) => request(`/api/opponents/${id}`),
+  // The hero's own battery. Not an opponent call: it is keyed on the seat,
+  // so it needs no player_id and works with identity resolution off.
+  hero: (videoId) => request(
+    `/api/hero${videoId ? `?video_id=${encodeURIComponent(videoId)}` : ''}`),
   hand: (id) => request(`/api/hands/${id}`),
   shape: (videoId) => request(
     `/api/shape${videoId ? `?video_id=${encodeURIComponent(videoId)}` : ''}`),

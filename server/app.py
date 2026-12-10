@@ -29,7 +29,7 @@ from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse,
                                RedirectResponse)
 from fastapi.staticfiles import StaticFiles
 
-from railbird.db import battery, queries
+from railbird.db import battery, hero, queries
 from railbird.db.load import connect
 from railbird.export import read_hands
 from railbird.render import render
@@ -174,6 +174,28 @@ def api_opponent(player_id: str, max_seats: int = queries.DEFAULT_TABLE_SIZE):
                                               max_seats=max_seats),
                 "sessions": queries.player_sessions(conn, player_id),
                 "hands": queries.player_hands(conn, player_id, limit=300)}
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------------
+# The hero's own statistics. NOT behind the registry seam either: keyed on
+# `hands.hero_seat`, so they are there with identity resolution switched off
+# and they do not move when re-resolving the corpus mints new player ids.
+# ---------------------------------------------------------------------
+
+@app.get("/api/hero")
+def api_hero(max_seats: int = queries.DEFAULT_TABLE_SIZE,
+             video_id: str | None = None):
+    if not 2 <= max_seats <= 10:
+        raise HTTPException(400, "max_seats must be between 2 and 10")
+    conn = db()
+    try:
+        if video_id and queries.session(conn, video_id) is None:
+            raise HTTPException(404, "no such session")
+        return {"stats": hero.report(conn, max_seats=max_seats,
+                                     video_id=video_id),
+                "sessions": hero.sessions(conn)}
     finally:
         conn.close()
 
