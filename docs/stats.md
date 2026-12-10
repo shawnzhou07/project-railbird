@@ -1456,10 +1456,27 @@ and `db/paths.py` ship. It is the street's plateau instead, by the same
 argument: the caption does not move until the street is swept. The last
 street's award caption is corroborated like the preflop one.
 
-**Still open, found while in here:** `actions.py` asks the same caption for
-`room`, so a 10x reading there makes room look enormous and lets
-`_eliminate_calls` through at low confidence. It wants the same corroboration,
-and it is not fixed here because no threshold for it has been measured.
+**Closed, 2026-12-10:** `actions.py` asked the same caption for `room` with
+nothing checking it, so a 10x reading there did not merely fail the veto, it
+INVERTED it -- room looked enormous and `_eliminate_calls` emitted calls
+nobody made, at low confidence rather than none.
+`actions._corroborated_captions` now hands the close the last caption a
+SECOND frame of the hand read within `POT_SLACK` of, and the same test
+discipline as 17.4: the caption cannot be checked against `need`, because
+`need` is the quantity it is being asked to police and a test fitted to its
+own answer is not a test. It is checked against itself, and at 8 fps a
+caption that was read once is OCR flicker. No threshold had to be measured,
+which is why this went in after all -- the only constant is `POT_SLACK`,
+already there. Corroboration deliberately looks FORWARD as well as back: the
+caption on a street-transition frame is new on that frame by definition, and
+it is the one caption certain to hold everything the street put in, so
+confirming only against earlier frames would have reinstated exactly the
+staleness that reading it there was built to avoid.
+
+NOT measured on footage. The three cases in `tests/test_actions.py` are
+synthetic, and what remains unknown is the share of hands where a flickered
+caption was buying calls -- a replay over the stored `.notes.jsonl.gz` would
+answer it.
 
 ### 17.3 The final close asks a caption that cannot answer
 

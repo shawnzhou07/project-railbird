@@ -100,13 +100,24 @@ def register(paths: Paths, video_path: Path) -> str:
 
 def run(paths: Paths, video_id: str, video_path: Path, *, fps: float = INGEST_FPS,
         workers: int | None = None, link_players: bool = True,
-        resume: bool = False) -> None:
-    """Parse one video to completion, updating its row as it goes."""
+        resume: bool = False, echo_progress=None, echo_phase=None) -> None:
+    """Parse one video to completion, updating its row as it goes.
+
+    `echo_progress` and `echo_phase` are for a caller with a terminal in front
+    of it. The row is where the web page reads progress from, and the row is
+    invisible to `railbird ingest`, which therefore printed one line per
+    recording and nothing for the hour of parsing in between -- indistinguishable
+    from a hang. Both are called in ADDITION to the row update and BEFORE its
+    rate limit, so a caller that wants a smoother bar than PROGRESS_EVERY can
+    have one and does its own throttling.
+    """
     conn = connect(paths.db)
     last = [0.0]
 
     def on_progress(p: ParseProgress) -> None:
         import time
+        if echo_progress is not None:
+            echo_progress(p)
         now = time.monotonic()
         if now - last[0] < PROGRESS_EVERY:
             return
@@ -125,6 +136,8 @@ def run(paths: Paths, video_id: str, video_path: Path, *, fps: float = INGEST_FP
         a phase that finishes inside the window would never be seen.
         """
         import time
+        if echo_phase is not None and name != on_phase.last:
+            echo_phase(name)
         now = time.monotonic()
         if name == on_phase.last and now - beat[0] < PROGRESS_EVERY:
             return

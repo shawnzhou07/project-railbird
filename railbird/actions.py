@@ -58,6 +58,7 @@ A ring of fewer than three seats is left alone for that reason.
 
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 
 from .model import Action, Street, TableId
@@ -503,6 +504,46 @@ def _flush(actions: list[Action], pending: list[tuple[int, Action]],
     return seq
 
 
+
+def _corroborated_captions(tables) -> list[float | None]:
+    """The Total Pot caption at each frame, but only values a second frame saw.
+
+    `room` in `_eliminate_calls` is the caption minus the money the record
+    accounts for, so a caption read an order of magnitude high hands it room
+    for calls nobody made -- and because the room then merely EXCEEDS `need`
+    rather than falling short of it, the calls are emitted at low confidence
+    instead of being refused. Nothing checked that read (docs/stats.md 17.4
+    left it open after the same fault was fixed on the money channel).
+
+    The caption cannot be sanity-checked against `need`: that is the quantity
+    it is being asked to police, and a test fitted to its own answer is not a
+    test. So it is checked against itself. At 8 fps the caption holds a value
+    for many consecutive frames, so a one-frame reading is OCR flicker and a
+    real value is read at least twice; a value counts as confirmed when some
+    other frame of the hand read within POT_SLACK of it.
+
+    Confirmation is looked for across the WHOLE hand rather than only
+    backwards, deliberately. The caption on a street-transition frame is the
+    one moment it is certain to account for everything the street put in, which
+    is why `reconstruct` reads it before closing the street; looking only
+    backwards would drop it for being new and reinstate exactly the staleness
+    that reading it there was meant to avoid.
+
+    Returns, per frame, the last confirmed caption at or before it -- the same
+    "last readable caption" the caller used to keep, with the unconfirmed reads
+    taken out.
+    """
+    reads = [t.pot for t in tables]
+    vals = sorted(v for v in reads if v is not None)
+    out: list[float | None] = []
+    seen: float | None = None
+    for v in reads:
+        if v is not None and (bisect_right(vals, v + POT_SLACK)
+                              - bisect_left(vals, v - POT_SLACK)) >= 2:
+            seen = v
+        out.append(seen)
+    return out
+
 def reconstruct(tables, frames, table: TableId | None, *,
                 button_seat: int | None = None,
                 dealt_in: list[int] | None = None,
@@ -540,7 +581,10 @@ def reconstruct(tables, frames, table: TableId | None, *,
     # Pot accounting, for _eliminate_calls. The antes are dead money that no
     # action will ever account for, and the blinds are not -- they are posts,
     # and they are in `committed`.
-    pot_seen: float | None = None         # last readable Total Pot caption
+    # Last Total Pot caption that a second frame corroborated; see
+    # _corroborated_captions for why an uncorroborated one is not asked.
+    captions = _corroborated_captions(tables)
+    pot_seen: float | None = None
     prior = 0.0                           # committed on streets already closed
     # Chips read off a seat that has already folded. In the pot, so the
     # accounting counts them; matched by nobody, so `committed` must not.
@@ -634,8 +678,7 @@ def reconstruct(tables, frames, table: TableId | None, *,
         # Worth little in practice -- three more checks and one more call
         # across 248 hands -- so the staleness was not what the veto was
         # mostly refusing. Kept because it is the right caption to ask.
-        if t.pot is not None:
-            pot_seen = t.pot
+        pot_seen = captions[idx]
         now = street_of(len(t.board))
         if now != street:
             # Chips are swept into the middle between streets, so nothing

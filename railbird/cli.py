@@ -31,13 +31,18 @@ def _progress(start: float):
             return
         last[0] = now
         frac = p.fraction
-        bar = ""
+        bar = eta = ""
         if frac is not None:
             filled = int(frac * 24)
             bar = " [%s%s] %3.0f%%" % ("#" * filled, "." * (24 - filled), frac * 100)
+            # Parsing runs at a steady rate per sampled frame, so elapsed over
+            # fraction is an honest estimate rather than a guess. Withheld
+            # under 1% done, where it is dominated by startup.
+            if frac >= 0.01:
+                eta = "  eta %s" % _hms(int((now - start) * (1 - frac) / frac * 1000))
         sys.stderr.write(
-            "\r  %d frames  t=%s%s  %d tables  %.0fs elapsed   "
-            % (p.frames_done, _hms(p.t_ms), bar, p.tables_seen, now - start))
+            "\r  %d frames  t=%s%s  %d tables  %.0fs elapsed%s   "
+            % (p.frames_done, _hms(p.t_ms), bar, p.tables_seen, now - start, eta))
         sys.stderr.flush()
 
     return report
@@ -198,8 +203,16 @@ def cmd_ingest(args) -> int:
             print(f"  cannot read: {exc}", file=sys.stderr)
             failed += 1
             continue
+        # The same bar `railbird parse` draws. Without it the only output
+        # between one recording and the next was the heading above, and a
+        # recording takes roughly three hours per hour of footage -- so a
+        # working ingest and a hung one looked identical from the terminal.
+        started = time.monotonic()
         jobs.run(paths, video_id, video, workers=args.workers,
-                 link_players=not args.no_link, resume=not args.restart)
+                 link_players=not args.no_link, resume=not args.restart,
+                 echo_progress=_progress(started),
+                 echo_phase=lambda name: sys.stderr.write(f"\n  {name}\n"))
+        sys.stderr.write("\n")
         row = _video_row(paths.db, video_id)
         print(f"  {row['status']}" + (f": {row['error']}" if row["error"] else ""))
         failed += row["status"] != "done"

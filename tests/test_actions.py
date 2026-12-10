@@ -814,3 +814,62 @@ def test_an_unswept_caption_refuses_nothing_because_it_was_not_asked():
     assert not any("the pot cannot cover" in g.reason for g in gaps), \
         [g.reason for g in gaps]
     print("unswept close            ok (no witness, no refusal)")
+
+
+def test_a_one_frame_pot_caption_does_not_buy_room_for_a_call():
+    """The caption that nothing checked (docs/stats.md 17.4).
+
+    `room` is the caption minus the money the record accounts for, so a
+    caption read an order of magnitude high does not merely fail the veto --
+    it inverts it, handing `_eliminate_calls` room for calls nobody made.
+    Here the pot really holds 4.6 BB, which cannot cover the 3 BB seat 5
+    owes, and one frame reads it as 46.0. The flicker lands on the
+    transition frame on purpose, since that is the caption the close asks.
+    """
+    acts, gaps = _run(
+        [[_seat(1, lit=False), _seat(3, committed=3.0), _seat(5)]] * 4,
+        board_per_row={2: FLOP, 3: FLOP},
+        pot_per_row={0: 4.6, 1: 4.6, 2: 46.0, 3: 4.6},
+        button_seat=1, dealt_in=[1, 3, 5])
+    assert not [a for a in acts if a.seat == 5 and a.kind == "call"], \
+        [(a.seat, a.kind, a.amount, a.confidence) for a in acts]
+    assert any("the pot cannot cover" in g.reason for g in gaps), \
+        [g.reason for g in gaps]
+    print("flicker caption          ok (one frame buys nothing)")
+
+
+def test_a_caption_first_seen_at_the_transition_still_counts():
+    """Why corroboration looks forwards as well as back.
+
+    The caption on the frame the next street's cards appear on is the one
+    moment it is certain to hold everything the street put in, which is why
+    the close asks that frame. It is NEW there by definition -- the sweep
+    just happened -- so confirming only against earlier frames would throw
+    away exactly the read the ordering was built to catch. The frame after
+    repeats it, and that is enough.
+    """
+    from railbird.actions import CONF_ELIM_CALL_CONFIRMED
+
+    acts, _ = _run(
+        [[_seat(1, lit=False), _seat(3, committed=3.0), _seat(5)]] * 4,
+        board_per_row={2: FLOP, 3: FLOP},
+        pot_per_row={0: 4.6, 1: 4.6, 2: 6.6, 3: 6.6},
+        button_seat=1, dealt_in=[1, 3, 5])
+    call = [a for a in acts if a.seat == 5 and a.kind == "call"]
+    assert len(call) == 1, [(a.seat, a.kind, a.amount) for a in acts]
+    assert call[0].confidence == CONF_ELIM_CALL_CONFIRMED, call[0].confidence
+    print("new caption at the close ok (the next frame confirms it)")
+
+
+def test_two_captions_corroborate_without_reading_identically():
+    """OCR of the same caption on two frames need not agree to the cent, so
+    confirmation is within POT_SLACK rather than exact. 6.6 and 6.7 are one
+    caption read twice, not two captions."""
+    acts, _ = _run(
+        [[_seat(1, lit=False), _seat(3, committed=3.0), _seat(5)]] * 4,
+        board_per_row={2: FLOP, 3: FLOP},
+        pot_per_row={0: 4.6, 1: 4.6, 2: 6.6, 3: 6.7},
+        button_seat=1, dealt_in=[1, 3, 5])
+    assert [a for a in acts if a.seat == 5 and a.kind == "call"], \
+        [(a.seat, a.kind, a.amount) for a in acts]
+    print("near-equal captions      ok (POT_SLACK, not equality)")

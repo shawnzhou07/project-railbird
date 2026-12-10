@@ -929,3 +929,64 @@ def test_one_unreadable_recording_does_not_sink_an_in_place_batch():
     finally:
         appmod.start, appmod.register = real_start, real_register
     print("in-place partial failure ok (good queued, bad reported)")
+
+
+def test_a_terminal_ingest_is_told_about_progress_the_row_throttles():
+    """Why `railbird ingest` looked hung.
+
+    Progress lives on the `videos` row, which is where the web page reads it
+    and is invisible to a terminal. So the CLI printed one heading per
+    recording and then nothing for the three hours per hour of footage the
+    parse takes -- identical to a hang, which is what the user reported. The
+    row is written at most once per PROGRESS_EVERY; the echo must not inherit
+    that limit, or the bar would stutter.
+    """
+    from railbird import pipeline
+    from server import jobs
+
+    sha = "echoes0000000001" + "0" * 48
+    vid = sha[:16]
+    conn = connect(appmod.paths.db)
+    conn.execute(
+        """INSERT OR REPLACE INTO videos
+           (video_id, path, sha256, width, height, fps, duration_s,
+            status, progress, created_at)
+           VALUES (?,?,?,?,?,?,?,'pending',0.0,datetime('now'))""",
+        (vid, "/tmp/e.mov", sha, 2346, 1736, 57.6, 60.0))
+    conn.commit()
+    conn.close()
+
+    info = __import__("railbird.video", fromlist=["x"]).VideoInfo(
+        path="/tmp/e.mov", sha256=sha, width=2346, height=1736,
+        fps=57.6, duration=60.0)
+    ticks, phases = [], []
+
+    def fake_parse(*a, on_progress=None, on_phase=None, **kw):
+        on_phase("reading frames")
+        on_phase("reading frames")          # unchanged: echoed once
+        for n in range(1, 6):
+            on_progress(pipeline.ParseProgress(
+                frames_done=n, frames_total=5, t_ms=n * 1000, tables_seen=1))
+        on_phase("tracking hands")
+        return pipeline.ParseResult(video=info, sessions=[], hands=[],
+                                    frames_read=5, frames_with_tables=5)
+
+    real = jobs.parse
+    jobs.parse = fake_parse
+    try:
+        jobs.run(appmod.paths, vid, Path("/tmp/e.mov"),
+                 echo_progress=ticks.append, echo_phase=phases.append)
+    finally:
+        jobs.parse = real
+    conn = connect(appmod.paths.db)
+    conn.execute("DELETE FROM videos WHERE video_id=?", (vid,))
+    conn.commit()
+    conn.close()
+
+    assert [t.frames_done for t in ticks] == [1, 2, 3, 4, 5], ticks
+    # The run's own post-parse phases come through too, which is the point:
+    # the bar reaching 100% is not the end of the work.
+    assert phases[:2] == ["reading frames", "tracking hands"], phases
+    assert "reloading the corpus" in phases, phases
+    assert len(phases) == len(set(phases)), phases
+    print("ingest echo              ok (every tick, phases deduped)")
