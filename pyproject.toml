@@ -22,7 +22,11 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-packages = ["railbird", "railbird.db", "server"]
+# railbird.data holds the card and dealer templates and no .py, but setuptools
+# still sees an importable package there and warns that the configuration is
+# ambiguous unless it is named. Listed, with its own package-data entry.
+packages = ["railbird", "railbird.data", "railbird.db", "server"]
 
 [tool.setuptools.package-data]
-railbird = ["data/*.npz", "db/*.sql"]
+"railbird.data" = ["*.npz"]
+"railbird.db" = ["*.sql"]
