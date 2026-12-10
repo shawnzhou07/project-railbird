@@ -404,17 +404,27 @@ def test_every_rate_is_a_value_with_the_counts_behind_it(tmp_path):
             assert b["reason"] and "label" in b
             assert set(b) == {"label", "reason"}, "a blocked stat grew a value"
     labels = {b["label"] for tab in st["tabs"] for b in tab["blocked"]}
-    assert "4Bet+ Preflop" in labels and "CBet Flop" in labels
-    # Win % is no longer blocked -- it comes off the stack deltas across the
-    # hand boundary (railbird/pots.py). What stays blocked is the rake, which
-    # is nowhere on the felt, and the blind added back, which needs position.
-    assert "Win %" not in labels
+    # What stays blocked is what nothing in this system can witness: the rake,
+    # which is nowhere on the felt, and the aggression ratios, whose terms are
+    # each a lower bound at a different rate. 4Bet+ and the steal family used
+    # to stand here and now ship off the betting-round replay
+    # (railbird/db/paths.py); Win % moved off it with pot attribution
+    # (railbird/pots.py).
+    assert "AF Preflop" in labels
     assert any(x.startswith("Rake") for x in labels)
+    assert "Win %" not in labels
+    assert "4Bet+ Preflop" in {s["label"] for s in flat.values()}
     # 3Bet Preflop came OFF that list (railbird/db/ladder.py) and must arrive
     # with the count that says how many 3bets it could not attribute -- the
     # rate is a lower bound and that number is the size of the gap.
     assert "3Bet Preflop" not in labels
-    assert "Fold to PF 3Bet" in labels, "it would read 100% on every hand"
+    # Fold to PF 3Bet came off the list too, and for a reason worth pinning:
+    # it was an ARTEFACT, not a missing detector. The old reading could only
+    # attribute a 3bet nobody had matched, so the stat read 100% by
+    # construction; the replay attributes a 3bet that was called, which is
+    # what makes the denominator a real one.
+    assert "Fold to PF 3Bet" not in labels
+    assert flat["fold_3bet"]["n"] is not None
     assert flat["p_3bet"]["n"] is not None and "p_3bet_void" in flat
 
     # The exclusions travel with the numbers, and the lower bound is stated

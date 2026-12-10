@@ -288,6 +288,28 @@ CREATE TABLE IF NOT EXISTS hand_player_stats (
     -- of a knowable size instead of an unqualified number.
     p_3bet_void     INTEGER,
 
+    -- The rest of the preflop battery, from the REPLAY (railbird/db/paths.py):
+    -- the commitment channel keeps each seat's trajectory, so the betting
+    -- round is walked turn by turn and every rung's raiser is named by the
+    -- order rather than by which stack moved first. NULL on an artifact
+    -- parsed before the trajectory was kept, and on a hand whose replay would
+    -- not close -- path_read says which of the two readings a row rests on,
+    -- path_void counts the hands the replay refused.
+    --
+    -- raises_standing at the moment a seat was ASKED is what makes these
+    -- computable: facing one raise is a 3bet spot, facing two is a 4bet spot,
+    -- and a seat that folded to the open is in the 3bet denominator. No
+    -- witnessed action can supply that; the betting order can.
+    p_4bet          INTEGER,  p_4bet_opp      INTEGER,
+    fold_3bet       INTEGER,  fold_3bet_opp   INTEGER,
+    cold_call       INTEGER,  cold_call_opp   INTEGER,
+    steal_att       INTEGER,  steal_att_opp   INTEGER,
+    fold_bb_steal   INTEGER,  fold_bb_steal_opp INTEGER,
+    fold_sb_steal   INTEGER,  fold_sb_steal_opp INTEGER,
+    steal_success   INTEGER,  steal_success_opp INTEGER,
+    path_read       INTEGER,
+    path_void       INTEGER,
+
     -- Gate B derived: "in on this street, gone by the next". Labelled as
     -- presence-derived wherever shown -- it cannot tell a fold from a
     -- disconnect or a sit-out.

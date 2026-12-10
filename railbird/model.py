@@ -207,6 +207,27 @@ class Action:
 # other and `Hand.commitments` sits beside `Hand.actions` rather than inside
 # it.
 @dataclass
+class Step:
+    """One rise in a seat's commitment, and the frame it was first seen at.
+
+    `amount` is the seat's CUMULATIVE commitment after the step, in big
+    blinds, measured the same way `SeatCommitment.amount` is -- as a fall
+    from the stack this seat opened the street with, so the blinds a seat
+    posted before the span opened are not in it.
+
+    This is the whole betting path rather than its endpoint, and it is what
+    names a raiser. A commitment level is created by whoever arrives at it
+    FIRST: a caller cannot reach a level before the raise that set it exists.
+    Keeping only the final total loses every level somebody later moved up
+    off -- open to 3, get 3bet to 10, call, and the 3 is gone along with the
+    only evidence of who opened (docs/stats.md 11.1).
+    """
+
+    frame: int
+    amount: float
+
+
+@dataclass
 class SeatCommitment:
     """What one seat put in preflop, and when it finished putting it in."""
 
@@ -220,6 +241,11 @@ class SeatCommitment:
     # per seat because it is the honest per-field confidence the architecture
     # asks for, not a hand-level average.
     repaired: bool = False
+    # The levels this seat passed through, earliest first. The last one is
+    # `amount` by construction; a seat that put its money in with one call
+    # has a single step. Empty on a record parsed before the trajectory was
+    # kept, which is why every reader of it falls back to the totals.
+    steps: list[Step] = field(default_factory=list)
 
 
 @dataclass
@@ -368,7 +394,7 @@ class Hand:
         d["evidence"] = [Evidence(**e) for e in d.get("evidence", [])]
         if d.get("commitments"):
             cm = dict(d["commitments"])
-            cm["seats"] = [SeatCommitment(**x) for x in cm.get("seats", [])]
+            cm["seats"] = [_seat_commitment(x) for x in cm.get("seats", [])]
             cm["raisers"] = [RungRaiser(**x) for x in cm.get("raisers", [])]
             d["commitments"] = Commitments(**cm)
         else:
@@ -380,6 +406,12 @@ class Hand:
         else:
             d["pot_result"] = None
         return cls(**d)
+
+
+def _seat_commitment(d: dict[str, Any]) -> SeatCommitment:
+    d = dict(d)
+    d["steps"] = [Step(**x) for x in d.get("steps", [])]
+    return SeatCommitment(**d)
 
 
 def table_session_id(video_id: str, table: TableId, frame_start: int) -> str:
