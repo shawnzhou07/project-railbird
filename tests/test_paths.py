@@ -292,3 +292,19 @@ def test_a_walk_leaves_the_big_blind_with_nothing_to_answer():
     assert f[SB]["rfi"] == 0 and f[SB]["rfi_opp"] == 1
     assert f[BB]["rfi_opp"] is None
     assert f[BB]["p_3bet_opp"] is None
+
+
+def test_a_raise_the_replay_names_is_a_preflop_raise():
+    """PFR must not contradict the two columns beside it.
+
+    The rung rule in `db/stats._pfr` can only credit a seat alone on the top
+    rung, so an opener that got 3bet and called scored PFR 0 while scoring
+    RFI 1 -- and a 3bettor whose rung was matched scored a 3bet without a
+    raise. The replay names both, and this pins that the three agree.
+    """
+    hand = _hand({UTG: [3.0, 10.0], CO: [10.0]})
+    rows = {r["seat"]: r for r in stats.rows(hand)}
+    assert rows[UTG]["pfr"] == 1 and rows[UTG]["rfi"] == 1
+    assert rows[CO]["pfr"] == 1 and rows[CO]["p_3bet"] == 1
+    for seat in (MP, BTN, SB, BB):
+        assert rows[seat]["pfr"] == 0, seat

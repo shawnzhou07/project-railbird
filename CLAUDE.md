@@ -43,13 +43,29 @@ Search by opponent — DONE, pulled forward into v1: `/opponents`, matching
 the resolved name and every raw read behind it, plus a per-opponent profile
 with the sessions they were faced in, most recent first.
 
-Still v2, and blocked on v1.5 rather than on query work: per-street
-aggregates (preflop/flop/turn/river), WTSD%, 3bet% and the rest of the
-usual battery. Every one of those is a function of who acted and in what
-order, and `actions` is a lower bound rather than a transcript until burst
-sampling lands. Do not compute them from what is there now — the
-denominator would not be defensible. `db/queries.py` reports only what the
-records witness, and says so on the page.
+Most of the battery is now RUNNING, and the reason the old note said it
+could not be is worth keeping: it assumed every stat had to come from
+`actions`, the badge channel, which is a lower bound rather than a
+transcript. It does not. The money channel reads each seat's commitment
+from its STACK, continuously, and reconciles the total against an
+independently-read pot caption; the betting ORDER is then the rules of
+poker once the button is corroborated. So who faced what — every
+denominator — needs no detector at all, and who raised what comes from
+replaying the round over each seat's commitment trajectory
+(`db/paths.py`, `db/post.py`, docs/stats.md 16).
+
+The rule that replaces "do not compute them" is sharper and still binding:
+**never compute a stat from `actions` alone, and refuse a hand rather than
+guess at it.** Every flag is 1, 0 or None; a hand whose money does not
+reconcile, whose button is not corroborated, or whose betting round will
+not replay scores NOBODY, and the count of refusals is reported beside the
+rate. `db/queries.py` reports only what the records witness, and says so
+on the page.
+
+Still blocked, and on evidence rather than on wiring: anything needing a
+CHECK to be positively observed (check-raise, float, the aggression
+ratios), because a seat that was never read looks identical to one that
+checked. Inter-action timing is still v1.5.
 
 **v3 — assisted review**
 Ask questions over the corpus ("any hands that stand out against this

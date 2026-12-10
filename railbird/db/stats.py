@@ -64,6 +64,7 @@ from __future__ import annotations
 from .. import commitments
 from .. import model as m
 from . import ladder
+from . import post
 
 # PT3 pins the blinds so position compares across table sizes: everyone else
 # is counted as seats off the button.
@@ -89,6 +90,7 @@ COLUMNS = (
     "fold_pf", "fold_pf_opp",
     "fold_pf_raise", "fold_pf_raise_opp",
     *ladder.FLAGS,
+    *post.FLAGS,
     "fold_flop", "fold_flop_opp",
     "fold_turn", "fold_turn_opp",
     "fold_river", "fold_river_opp",
@@ -377,7 +379,8 @@ def _vpip(hand: m.Hand, s: m.Seat, position: int | None) -> tuple[int, int]:
     return 0, 0
 
 
-def _pfr(hand: m.Hand, seat: int, lad: dict | None) -> tuple[int, int]:
+def _pfr(hand: m.Hand, seat: int, lad: dict | None,
+         path=None) -> tuple[int, int]:
     """(pfr, from_money) for a seat known to be dealt in.
 
     PFR used to rest entirely on reading a raise off the felt, with no rule of
@@ -412,6 +415,12 @@ def _pfr(hand: m.Hand, seat: int, lad: dict | None) -> tuple[int, int]:
     LESS than the standing bet sits alone on its own rung without being a
     raise. It is rare at these stakes and it is counted.
 
+    CHANGED AGAIN 2026-12-10: the betting-round replay (db/paths.py) is
+    consulted first and supersedes the rung rule wherever it speaks, because
+    it names the raiser of every rung from the turn order rather than naming
+    only the one rung whose occupant cannot have been calling. The rung rule
+    stays for the hands with no trajectory to replay.
+
     CHANGED 2026-12-10, twice. The rule is now "alone on the TOP rung": a
     seat alone BELOW it is as likely a caller the next raise left behind as a
     raiser, because a rung whose raiser moved up off it does not survive into
@@ -430,6 +439,13 @@ def _pfr(hand: m.Hand, seat: int, lad: dict | None) -> tuple[int, int]:
     """
     if _acted(hand, seat, "preflop", AGGRESSIVE):
         return 1, 0
+    # The replay names the raiser of EVERY rung, not just the top one, so it
+    # settles the case the rung rule below has to decline: an opener that got
+    # 3bet and called shares the top rung with the 3bettor, and used to score
+    # 0 here while scoring RFI 1 two columns over. A seat credited with a
+    # 3bet and not with a raise was the same contradiction.
+    if path is not None and seat in path.raisers:
+        return 1, 1
     if lad is None:
         return 0, 0
     total = lad["totals"].get(seat)
@@ -553,7 +569,13 @@ def rows(hand: m.Hand) -> list[dict]:
     """One flag row per seat in one hand. Pure; no database involved."""
     pos = positions(hand)
     lad = _ladder(hand, pos)
-    lflags = ladder.flags(hand, action_order(hand), lad)
+    order = action_order(hand)
+    lflags = ladder.flags(hand, order, lad)
+    # The preflop round, replayed once and used twice: the preflop battery
+    # reads its rungs and the postflop one needs its last raiser, who is the
+    # aggressor the flop inherits.
+    ppath = ladder.replay(hand, order, lad)
+    pflags = post.flags(hand, ring(hand), ppath)
     n_dealt = sum(1 for s in hand.seats if s.dealt_in is True)
     n_board = len(hand.board)
     out = []
@@ -562,7 +584,8 @@ def rows(hand: m.Hand) -> list[dict]:
         dealt = s.dealt_in is True
         folds = _folds(s, n_board)
         vpip, inferred = _vpip(hand, s, p) if dealt else (None, None)
-        pfr, from_money = _pfr(hand, s.seat, lad) if dealt else (None, None)
+        pfr, from_money = (_pfr(hand, s.seat, lad, ppath) if dealt
+                           else (None, None))
         limp, limp_opp = _limp(lad, s.seat, p) if dealt else (None, None)
         fold_raise, fold_raise_opp = (
             _fold_pf_raise(lad, s.seat, p) if dealt else (None, None))
@@ -613,6 +636,9 @@ def rows(hand: m.Hand) -> list[dict]:
         # channel and the rules of betting order. db/ladder.py says what each
         # one rests on; a seat never dealt in carries none of them.
         r.update(lflags[s.seat] if dealt else {k: None for k in ladder.FLAGS})
+        # Postflop: continuation bets, folds to them and donk bets, off the
+        # per-street money channel. db/post.py says what each rests on.
+        r.update(pflags[s.seat] if dealt else {k: None for k in post.FLAGS})
         out.append(r)
     return out
 

@@ -1072,3 +1072,110 @@ numbers to get first, in order:
   ground truth.
 - **bb/100 on the hero**, which is the one number in this project that has an
   external check: the hero knows what they won.
+
+---
+
+## 16. The trajectory landed, and the preflop battery came with it (2026-12-10)
+
+Section 11.1 named the representation as the blocker and it was right. The
+change is small and the consequences are not: `commitments.reconstruct` now
+records each seat's **trajectory** — the levels it passed through and the
+frame it reached each (`model.Step`) — beside the final total it already kept.
+Nothing about the CV, the sampling rate or the pot check moved.
+
+### 16.1 Attribution stopped being a timing guess
+
+`db/paths.py` **replays** the betting round over those trajectories. Walk the
+betting order; at each turn a seat raises if its next level is above the
+standing bet, calls if it matches it, checks if nothing is owed and folds if
+it has no level left. That is the whole module.
+
+What it buys is that the raiser of every rung is named by the **turn order**,
+which is the rules of poker, and not by `settled_frame`, which was measured
+naming the 3bettor right 2 times in 4 (section 11). A caller cannot reach a
+level before the raise that set it exists, so the seat that acts first and
+arrives at 3 opened it and the one that arrives at 3 afterwards called it.
+The frames are still read, but only as a **veto**: a raise credited to a seat
+another seat was seen reaching earlier is refused, which is the signature of
+two of one seat's falls merging between samples.
+
+The replay also has to **close**, and that gate is what makes it usable
+rather than merely plausible — it produces a whole story, so the story is
+checked against two things it claims to explain:
+
+- every level of every seat's trajectory consumed by a decision;
+- every seat's final commitment landed, to within the rung tolerance;
+- the standing bet never going down.
+
+A hand that fails is refused and counted (`path_void`), never guessed at. An
+all-in for less than the standing bet fails it by construction, which is the
+honest answer: the replay cannot represent that seat's money.
+
+### 16.2 What shipped, and what it replaced
+
+Off the replay, all of them previously on the blocked list: **4Bet+, Cold
+Call, Att To Steal, Steal Success, Fold BB to Steal, Fold SB to Steal** and
+**Fold to PF 3Bet**. The last one is worth separating out: it was blocked as
+an *artefact*, not for want of a detector. On the final-totals reading a 3bet
+was only attributable when nobody had matched it, so every hand it could be
+computed from was a hand where everyone folded, and it read 100% by
+construction. The replay attributes a 3bet that was **called** as readily as
+one that was not, which is what removes the survivorship and makes the
+denominator a real one.
+
+It also settled a contradiction already on the page. `_pfr` could credit only
+a seat alone on the top rung, so an opener that got 3bet and called scored
+**PFR 0 while scoring RFI 1**, and a 3bettor whose rung was matched scored a
+3bet without a raise. PFR now consults the replay first; a test pins that the
+three agree.
+
+The final-totals reading stays as the **fallback** for artifacts parsed before
+the trajectory existed, so no rate drops to zero before a re-parse.
+`path_read` counts the seat-hands on the replay, `path_void` the hands it
+refused.
+
+### 16.3 The channel runs on every street now
+
+`commitments.reconstruct_streets` cuts the frames by **board length** — three
+cards is the flop, four the turn, five the river — and runs the same
+arithmetic per street. Postflop it is *simpler* than preflop, not harder: a
+street opens with nobody owing anything, so a stack fall is a commitment
+outright, there is no blind to locate and **no position is needed to read the
+levels**.
+
+The pot check is the one part that differs, and it is the gate to watch. The
+caption is cumulative, so a street reconciles against the **difference**
+between its own opening caption and the next street's (the last street
+observed uses its own largest caption, the same argument `preflop_span` makes
+for a hand that ended preflop). That is a narrower check than the preflop one
+and may well be met on fewer hands.
+
+`db/post.py` then replays each street with the standing bet opening at zero,
+where a BET is a raise over nothing, and ships **CBet, Fold to CBet and Donk**
+for flop, turn and river. The aggressor entering a street is the previous
+street's last raiser, and **carries** when nobody bet — a checked-through flop
+leaves the preflop raiser as the turn's aggressor, which is what players mean
+by a turn cbet. A street the replay refuses drops the aggressor rather than
+carrying it on a guess.
+
+Deliberately not shipped with them: raise-cbet, check-raise, float and the
+aggression ratios. Each needs a CHECK **positively observed**, and a seat that
+was never read looks identical to one that checked — the replay's self-check
+catches that when the money disagrees and cannot when it agrees.
+
+### 16.4 None of this is measured on footage
+
+There is no corpus in the container these were written in. The replay is
+pinned by 32 tests over hand shapes (`tests/test_paths.py`,
+`tests/test_post.py`), and the rates it feeds carry `NOT YET MEASURED ON
+FOOTAGE` on the page itself. The two numbers that would settle it, in order:
+
+1. **How many hands the replay closes on**, against the hands whose
+   commitments reconcile. That is the coverage of the whole preflop battery
+   and `path_void` reports it per hand.
+2. **How many streets reconcile against the caption difference.** The whole
+   postflop family rests on it and it has never been measured, because the
+   channel did not run there until now.
+
+`scripts/flag_census.py` over a `dump_frames.py` cache is the cheap way to
+both, and neither needs a full parse.
