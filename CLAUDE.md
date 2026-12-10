@@ -62,10 +62,14 @@ not replay scores NOBODY, and the count of refusals is reported beside the
 rate. `db/queries.py` reports only what the records witness, and says so
 on the page.
 
-Still blocked, and on evidence rather than on wiring: anything needing a
-CHECK to be positively observed (check-raise, float, the aggression
-ratios), because a seat that was never read looks identical to one that
-checked. Inter-action timing is still v1.5.
+Still blocked, and on evidence rather than on wiring: the aggression
+FREQUENCY, which counts checks on streets NOBODY bet -- there the final
+level is zero, nothing is left owing, and a seat that checked is
+indistinguishable from one whose stack was never read. Check-raise and
+float were listed here on the same grounds and should not have been: both
+require a bet on the street by definition, and a check inside a street
+whose money reconciled and whose replay closed is WITNESSED rather than
+inferred (docs/stats.md 20). Inter-action timing is still v1.5.
 
 **v3 — assisted review**
 Ask questions over the corpus ("any hands that stand out against this
