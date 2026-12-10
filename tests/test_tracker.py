@@ -428,7 +428,7 @@ def test_a_table_the_hero_never_sat_at_does_not_flag_for_a_missing_hero():
                     table=TableId(game="NLHA", pool="Purple", table_no="23",
                                   sb=0.25, bb=0.5, ante=0.1, bracket_n=9),
                     frame_start=0, frame_end=10, hero_seat=None,
-                    button_seat=3, seats=[Seat(seat=1, name_raw="x")],
+                    button_seat=3, seats=[Seat(seat=1, name_raw="x", has_cards=True)],
                     actions=[Action(street="preflop", seq=0, seat=1,
                                     kind="fold")],
                     board=[])
@@ -643,18 +643,18 @@ def test_only_a_fault_that_breaks_the_betting_demotes_a_hand():
                     table=TableId(game="NLHA", pool="Purple", table_no="23",
                                   sb=0.25, bb=0.5, ante=0.1, bracket_n=9),
                     frame_start=0, frame_end=10, hero_seat=4, button_seat=3,
-                    seats=[Seat(seat=1, name_raw="x")],
+                    seats=[Seat(seat=1, name_raw="x", has_cards=True)],
                     actions=[Action(street="preflop", seq=0, seat=1,
                                     kind="fold")], board=[])
         return Hand(**(base | kw))
 
     # Peripheral: recorded, tagged, and the hand stays usable.
-    half = a_hand(seats=[Seat(seat=1, name_raw="x", hole_cards=["Ah"])])
+    half = a_hand(seats=[Seat(seat=1, name_raw="x", hole_cards=["Ah"], has_cards=True)])
     v, faults = _validity(half, False, False)
     assert v == "ok", (v, faults)
     assert [f[2] for f in faults] == [CARDS], faults
 
-    nameless = a_hand(seats=[Seat(seat=1, name_raw=None)])
+    nameless = a_hand(seats=[Seat(seat=1, name_raw=None, has_cards=True)])
     v, faults = _validity(nameless, False, False)
     assert v == "ok", (v, faults)
     assert [f[2] for f in faults] == [IDENTITY], faults
@@ -700,7 +700,7 @@ def test_a_record_with_no_action_at_all_did_not_witness_a_hand():
                     table=TableId(game="NLHA", pool="Purple", table_no="23",
                                   sb=0.25, bb=0.5, ante=0.1, bracket_n=9),
                     frame_start=0, frame_end=10, hero_seat=4, button_seat=3,
-                    seats=[Seat(seat=1, name_raw="x")], actions=actions,
+                    seats=[Seat(seat=1, name_raw="x", has_cards=True)], actions=actions,
                     board=[])
 
     v, faults = _validity(a_hand([]), False, False)
@@ -897,7 +897,8 @@ def test_consecutive_hands_audit_each_others_buttons():
                     table=TableId(game="NLHA", pool="Purple", table_no="1",
                                   sb=0.25, bb=0.5, ante=0.1, bracket_n=9),
                     frame_start=0, frame_end=9, button_seat=button,
-                    seats=[Seat(seat=n, dealt_in=True) for n in seats],
+                    seats=[Seat(seat=n, dealt_in=True, has_cards=True)
+                           for n in seats],
                     board=[])
 
     def flagged(hands):
@@ -1090,3 +1091,118 @@ def test_the_disc_before_the_deal_is_the_last_hand_s_button():
     assert not [o for o in hand.occlusions
                 if o.cost and "more than one hand" in o.cost], [
                     o.cost for o in hand.occlusions]
+
+def test_opening_stack_is_not_defined_by_the_first_read():
+    """A glitch in frame one must not become the hand's opening stack.
+
+    `_opening_stack` exists because the first readable value is the wrong
+    answer -- but the rule it replaced it with still took its BASE from read
+    one, so a single bad first frame ended the opening run immediately (the
+    true value differs from the base and the next read confirms it) and the
+    run was the glitch by itself. Only a LOW first read is recovered: chips
+    cannot flow back into a stack mid-hand, so a settled value above the first
+    read refutes it, while one below it is what a posted blind looks like. The seat then opened the hand on a number
+    nothing else in the hand agreed with, reported at confidence 1.0, and that
+    number is the ceiling on what the seat can commit (the `stacks` argument
+    to actions.reconstruct) as well as the `committed_pf` baseline.
+
+    Reads that lose this way still count in the denominator, so the
+    confidence shows the disagreement instead of hiding it.
+    """
+    from railbird.tracker import _opening_stack
+
+    # The regression: one glitched first read against four agreeing ones. A
+    # stack cannot RISE during a hand, so the 91 is the misread.
+    assert _opening_stack([91.0, 100.0, 100.0, 100.0, 100.0]) == (100.0, 0.8)
+    # Two of them, still outvoted.
+    assert _opening_stack([91.0, 7.0, 100.0, 100.0, 100.0]) == (100.0, 0.6)
+    # And the real change after it still ends the run.
+    assert _opening_stack([91.0, 100.0, 100.0, 95.0, 95.0]) == (100.0, 2 / 3)
+    # The other direction is NOT recovered, and must not be: a first read
+    # above the settled value is what posting a blind looks like.
+    assert _opening_stack([23.2, 21.7, 21.7, 21.7]) == (23.2, 1.0)
+
+    # Unchanged where it was already right: a real change ends the run, and a
+    # mid-run glitch is outvoted and reported.
+    assert _opening_stack([100.0, 100.0, 100.0, 95.0, 95.0]) == (100.0, 1.0)
+    assert _opening_stack([100.0, 91.0, 100.0, 100.0]) == (100.0, 0.75)
+    # Nothing is ever confirmed, so there is nothing better than read one.
+    assert _opening_stack([100.0, 95.0]) == (100.0, 0.5)
+    assert _opening_stack([100.0]) == (100.0, 1.0)
+    assert _opening_stack([None, None]) == (None, None)
+    print("opening stack            ok (base is a confirmed read)")
+
+
+def test_a_plate_that_was_never_judged_is_reported_as_unknown():
+    """The "plate never read" fault must be reachable, and must not demote.
+
+    Its first form asked for `dealt_in is True and has_cards is None`, a pair
+    `_hand` cannot produce: `dealt_in` is True only where some frame judged
+    the plate lit, and that same non-empty list is what makes `has_cards` a
+    bool rather than None. The rule was dead for every hand the tracker
+    builds. This test drives the case it was written for -- a seat whose plate
+    is never judged at all -- through build_hands, so the dead form fails here.
+
+    It is tagged OUTCOME: the claim is about what became of a player, and the
+    fragments it was reaching for are demoted by the no-action rule instead.
+    """
+    from railbird.tracker import OUTCOME, build_hands, table_sessions
+
+    rows = [_table(T1, dealer=2, pot=1.0,
+                   seats=[_seat(1, "Ann", 100.0, lit=True),
+                          _seat(2, "Bob", 100.0, lit=True),
+                          _seat(4, "Cal", 100.0, lit=None)])
+            for _ in range(7)]
+    hands = build_hands(table_sessions(_states(rows), "vid")[0])
+    assert len(hands) == 1, hands
+    hand = hands[0]
+
+    four = next(s for s in hand.seats if s.seat == 4)
+    assert (four.dealt_in, four.has_cards) == (None, None), four
+
+    unknown = [o for o in hand.occlusions if "plate never read" in o.cost]
+    assert len(unknown) == 1, hand.occlusions
+    assert unknown[0].breaks == OUTCOME, unknown[0]
+    assert "4" in unknown[0].cost and "1" not in unknown[0].cost, unknown[0].cost
+    print("unjudged plate fault     ok (reachable, and records without demoting)")
+
+
+def test_the_money_channel_can_witness_a_hand_the_badges_missed():
+    """Both channels get asked before a record is called unwitnessed.
+
+    The no-action rule read `actions` only -- the badge channel, unreadable on
+    about 60% of lit seat-frames. A record whose badges all fell between
+    samples but whose per-seat commitments reconcile against a separately-read
+    pot caption did witness the hand, and the battery already uses exactly
+    that gate for PFR-from-money and `committed_pf`. Demoting it hid the stats
+    the stack channel was built to supply.
+
+    An untrusted commitment is not a witness: the summed money disagrees with
+    the pot, so one seat's number is wrong and there is no telling which.
+    """
+    from railbird.model import Commitments, Hand, Seat, SeatCommitment, TableId
+    from railbird.tracker import ACTIONS, _validity
+
+    def a_hand(commitments):
+        return Hand(hand_id="h", video_id="v", table_session_id="ts",
+                    table=TableId(game="NLHA", pool="Purple", table_no="23",
+                                  sb=0.25, bb=0.5, ante=0.1, bracket_n=9),
+                    frame_start=0, frame_end=40, hero_seat=4, button_seat=3,
+                    seats=[Seat(seat=1, name_raw="x", has_cards=True)],
+                    actions=[], board=[], commitments=commitments)
+
+    money = Commitments(seats=[SeatCommitment(seat=1, amount=3.0, rung=1)],
+                        trusted=True)
+    v, faults = _validity(a_hand(money), False, False)
+    assert v == "ok", (v, faults)
+    assert not [f for f in faults if "no action of any kind" in f[1]], faults
+
+    untrusted = Commitments(seats=[SeatCommitment(seat=1, amount=3.0)],
+                            trusted=False)
+    for c in (None, untrusted):
+        v, faults = _validity(a_hand(c), False, False)
+        assert v == "partial", (c, v, faults)
+        assert [(f[0], f[2]) for f in faults
+                if "no action of any kind" in f[1]] == [("incomplete record",
+                                                         ACTIONS)], faults
+    print("money channel witness    ok (trusted commitments are evidence)")
