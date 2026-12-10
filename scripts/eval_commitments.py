@@ -6,34 +6,53 @@ the channel over a `dump_frames.py` cache, twice -- once as the code now
 stands, once with the deal locator disabled, which is exactly the accounting
 the module had before -- and reports what moved.
 
-    python scripts/dump_frames.py frames out/frame_states.json
-    python scripts/eval_commitments.py [cache.json] [--fps 8]
+    python scripts/eval_commitments.py DATA/out/*.notes.jsonl.gz [--fps 8]
+    python scripts/eval_commitments.py out/frame_states.json [--fps 8]
+
+Either a per-parse notes file (`railbird.replay`, the whole corpus at the cost
+of a gunzip and no video) or a `dump_frames.py` cache. Several files are read
+as one corpus, each as its own video.
 
 Per HAND, over clean (`validity == "ok"`) hands only, which is the population
 section 9 counted.
 """
-import sys, os, json, statistics
+import sys, os, json, glob, statistics
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from railbird import commitments as C
+from railbird import replay
 from railbird.frame import FrameState
 from railbird.tracker import table_sessions, build_hands
 from railbird.db import stats as S
 from railbird.db import ladder as L
 
-args = [a for a in sys.argv[1:] if not a.startswith("--")]
+argv = sys.argv[1:]
 fps = 8.0
-if "--fps" in sys.argv:
-    fps = float(sys.argv[sys.argv.index("--fps") + 1])
-cache = args[0] if args else "out/frame_states.json"
+if "--fps" in argv:
+    i = argv.index("--fps")
+    fps = float(argv[i + 1])
+    del argv[i:i + 2]
+args = [a for a in argv if not a.startswith("--")]
+paths = []
+for a in (args or ["out/frame_states.json"]):
+    paths.extend(sorted(glob.glob(a)) or [a])
 
-states = [FrameState.from_dict(d) for d in json.load(open(cache))]
+corpus = []
+for path in paths:
+    if path.endswith(".notes.jsonl.gz") or path.endswith(".jsonl"):
+        states, rep = replay.load(replay.notes_path(path))
+        print(rep.summary())
+    else:
+        states = [FrameState.from_dict(d) for d in json.load(open(path))]
+        print("%s: %d frames" % (path, len(states)))
+    corpus.append((os.path.basename(path).split(".")[0], states))
 
 
 def hands_now():
     out = []
-    for s in table_sessions(states, video_id="eval", fps=fps):
-        out.extend(build_hands(s, fps=fps))
+    for video_id, states in corpus:
+        for s in table_sessions(states, video_id=video_id, fps=fps):
+            out.extend(build_hands(s, fps=fps))
     return out
 
 
@@ -50,6 +69,11 @@ def ladder_flags(hands):
 
 def report(name, hands):
     clean = [h for h in hands if h.validity == "ok"]
+    if hands and not clean:
+        # Better a labelled number than none: a frame source that flags every
+        # hand still says whether the money reconciles.
+        print("\n(no hand came back clean; counting every hand instead)")
+        clean = hands
     testable = [h for h in clean
                 if h.commitments is not None and h.commitments.gap is not None]
     ok = [h for h in testable if h.commitments.trusted]
@@ -71,6 +95,11 @@ def report(name, hands):
         print("  deal located on %d/%d, frames dropped before it: median %g, max %g"
               % (sum(1 for t in trimmed if t), len(trimmed),
                  statistics.median(trimmed), max(trimmed)))
+    print("  repaired: %d by dropping an uncorroborated opening read, "
+          "%d by putting a decimal point back"
+          % (sum(1 for h in testable if h.commitments.opening_repaired
+                 is not None),
+             sum(1 for h in testable if h.commitments.pot_slip)))
     print("  ladder rows with a flag: %d" % ladder_flags(hands))
     return {h.hand_id: h.commitments.trusted for h in testable}
 

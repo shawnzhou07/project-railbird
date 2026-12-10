@@ -387,3 +387,48 @@ def test_the_award_caption_is_voted_on_not_maxed():
     assert out.pot_target == pytest.approx(8.1)
     assert out.pot_slip is None
     assert out.trusted
+
+
+def test_a_stack_read_ten_times_high_is_not_a_hundred_big_blind_bet():
+    """`smooth` leaves the endpoints alone, so the FIRST read -- the one the
+    whole amount is subtracted from -- is unprotected. 198 of 618 checkable
+    hands in the corpus overshoot the pot with a median gap of 199 BB, which
+    is the size of a stack and not of a digit.
+
+    The repair is not believed on its own: the pot has to agree with it."""
+    out = _frames([(DEAD3, (), {1: 99, 2: 480, 3: 79}),   # 48 read as 480
+                   (DEAD3, (), {1: 99, 2: 48, 3: 79}),
+                   (DEAD3, (), {1: 99, 2: 48, 3: 76}),
+                   (DEAD3, (), {1: 99, 2: 45, 3: 76}),
+                   (8.1, FLOP, {1: 99, 2: 45, 3: 76})])
+    assert out.opening_repaired == 2
+    assert out.amount(2) == pytest.approx(3.0)
+    assert out.trusted, out.note
+    assert "uncorroborated" in out.note
+
+
+def test_an_opening_read_is_not_dropped_just_because_it_could_be():
+    """The seat whose stack steps between the first two frames keeps its
+    commitment: the pot accounts for it, so nothing is repaired."""
+    out = _frames([(DEAD3, (), {1: 99, 2: 48, 3: 79}),
+                   (DEAD3, (), {1: 99, 2: 45, 3: 76}),
+                   (DEAD3, (), {1: 99, 2: 45, 3: 76}),
+                   (8.1, FLOP, {1: 99, 2: 45, 3: 76})])
+    assert out.opening_repaired is None
+    assert out.amount(2) == pytest.approx(3.0)
+    assert out.amount(3) == pytest.approx(3.0)
+    assert out.trusted, out.note
+
+
+def test_two_seats_that_would_each_explain_the_gap_explain_nothing():
+    """Both seats open on an uncorroborated read and the pot is 3 BB short, so
+    dropping either one reconciles the hand. The hand does not say which read
+    was wrong, so neither is believed and nothing is attributed."""
+    out = _frames([(DEAD3, (), {1: 99, 2: 51, 3: 82}),
+                   (DEAD3, (), {1: 99, 2: 48, 3: 79}),
+                   (DEAD3, (), {1: 99, 2: 48, 3: 79}),
+                   (DEAD3, (), {1: 99, 2: 45, 3: 76}),
+                   (11.1, FLOP, {1: 99, 2: 45, 3: 76})])
+    assert out.gap == pytest.approx(-3.0)
+    assert out.opening_repaired is None
+    assert not out.trusted

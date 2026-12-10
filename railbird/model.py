@@ -289,6 +289,9 @@ class Commitments:
     # 10 or 100 where the caption had lost a decimal point and `pot_target`
     # is the repaired reading. See commitments._decimal_slip.
     pot_slip: int | None = None
+    # The seat whose uncorroborated first stack read was dropped because the
+    # pot agreed with the reading without it. See commitments._repair.
+    opening_repaired: int | None = None
     gap: float | None = None      # pot_target - (pot_base or dead) - total
     trusted: bool = False
     raises: int = 0               # voluntary rungs above one big blind
