@@ -1583,11 +1583,21 @@ One reason per seat-row, attributed in the order the code tests them:
 
 Half the sample is lost to one thing: the commitments not reconciling against
 the pot caption. That is section 9's finding over 68 hands holding up over
-5759 seat-rows, and it is where the work is. The button gate costs a further
-17.8%, so of the 4243 dealt seat-rows that are not already gone, 67% fail the
-money gate and the two gates together leave 1405. Fixing reconciliation is
-worth roughly three times fixing the button, and the chip label is the lever
-on both — which is the window-size finding in CLAUDE.md, not a code change.
+5759 seat-rows, and it is where the work is. Over the 5266 seat-rows actually
+DEALT, the two gates partition like this:
+
+    2838  53.9%  the hand's commitments did not reconcile
+    1023  19.4%  reconciled, but no corroborated button
+    1405  26.7%  through both, and carrying a ladder flag
+
+So reconciliation costs 2.8 times what the button costs, and the chip label is
+the lever on both — which is the window-size finding in CLAUDE.md, not a code
+change.
+
+Per HAND rather than per seat-row, because two threads have now confused the
+two: **287 of 656 clean hands (43.8%) have commitments the pot caption agreed
+with, and 369 do not.** The 369 is the figure section 14 quotes. It is not
+comparable to 2838, which counts the seats sitting in those hands.
 
 ### 18.4 The PFR repair cost 1.5 points of PFR and most of the money channel
 
