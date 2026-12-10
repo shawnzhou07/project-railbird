@@ -1528,19 +1528,185 @@ grounds to trust the rest.
 
 ### 17.6 How to measure it
 
-`scripts/eval_commitments.py` runs the channel over a `dump_frames.py` cache
-twice — as it stands, and with `deal_index` disabled, which is the accounting
-the module had before — and prints the reconciliation rate, the gap
-distribution, the hands that changed verdict in each direction, and the number
-of ladder rows that carry a flag either way.
+`scripts/eval_commitments.py` runs the channel twice over the same frames — as
+it stands, and with `deal_index` disabled, which is the accounting the module
+had before — and prints the reconciliation rate, the gap distribution, both
+repair counts, the hands that changed verdict in each direction, and the
+number of ladder rows that carry a flag either way.
 
-    python scripts/dump_frames.py frames out/frame_states.json
+It reads the per-parse notes (`railbird.replay`), so the whole corpus is
+scored without a video and without re-extracting a frame:
+
+    python scripts/eval_commitments.py $RAILBIRD_DATA/out/*.notes.jsonl.gz --fps 8
     python scripts/eval_commitments.py out/frame_states.json --fps 8
 
-**Every number in 17.1 to 17.4 above is a count from the earlier sections or
-from the pot-shape measurement. Nothing in this section has been scored on
-footage yet** — the container has no frames, and the three changes are each
-capable of moving the rate on their own.
+A census over the stored ARTIFACTS cannot measure any of this: `Commitments`
+is serialised into each hand and `db/stats` reads what is there, so a census
+reports the parser that wrote them however good this module gets. Only a
+replay recomputes the channel. The exception is `scripts/slip_census.py`,
+which asks a question the stored numbers can answer on their own — whether a
+hand's recorded gap is a caption ten times high.
+
+Every number in 17.1 to 17.4 above is a count from the earlier sections, from
+the pot-shape measurement, or from the slip census over the stored artifacts.
+The replay comparison that separates the four changes from each other has not
+run yet.
+
+### 17.7 MEASURED: two of the four did not pay, and what that rules out
+
+`slip_census.py` over the first four recordings of the 2026-12-10 re-parse —
+artifacts written by the FIXED channel, so this is the after:
+
+    351 hands with a gap: 138 reconcile (39%), 135 overshoot (38%),
+    78 undershoot (22%), 0 lost a decimal in the caption
+    overshoot median 191.80 BB, 111 of 135 over 4 BB
+    undershoot median 4.45 BB
+
+Against the before, on the ten older artifacts: 287 of 618 reconciled (46%),
+198 overshoot (32%) at median 199.20 BB. The populations differ, so 46% → 39%
+is not a regression and must not be read as one. What IS comparable is the
+overshoot per hand, and it did not move: 199.20 → 191.80, under 4%.
+
+So, written down as refutations:
+
+- **The caption decimal slip is dead.** 4 of 618, then 0 of 351. 17.2 is still
+  correct about the caption's failure mode and the vote still costs nothing,
+  but it recovers nothing measurable in this corpus either.
+- **The uncorroborated opening read is not the cause of the overshoot.** 17.4
+  was aimed squarely at it and the reasoning holds — `smooth` does leave the
+  first read unprotected — but if it were the cause, 191.80 would have moved.
+- **Overshoot and undershoot are two different faults.** 191.80 BB is a
+  buy-in; 4.45 BB is ordinary stack-read noise. Fixing one will not touch the
+  other, and a single number for "hands that fail the check" hides that.
+
+**The live hypothesis, not yet a result:** something is scoring a seat's whole
+STACK as a commitment. A plate that vanishes, reads zero, or loses its leading
+digits is indistinguishable from a seat that put everything in, and that would
+give a near-constant magnitude rather than a spread, which is what the two
+medians look like. If so the fix is a refusal rather than a repair — a seat
+whose stack goes absent should contribute nothing, not its balance — and a
+real preflop all-in is the case that must survive it, since that is a
+whole-stack commitment the pot does account for.
+
+### 17.8 MEASURED: the whole-stack hypothesis is refuted too, and the rule that was missing
+
+`overshoot_census.py` over the same 135 overshooting hands:
+
+    hold a seat in for its whole opening stack     29   21%
+    reconcile if exactly one seat is dropped       44   33%
+    ...and that seat is the whole-stack one         8    6%
+    whole-stack seats: 29, amount/stack median 0.995
+      of those: 19 had folded, 0 had a plate nothing judged, 0 were the hero
+    dealt seats with no stack on record at all      3
+
+So a vanished stack read scored as a full commitment explains 8 hands of 135,
+and **zero** of the whole-stack seats had a plate nothing judged — occlusion
+is not the mechanism. 19 of the 29 had FOLDED, which is seat turnover: the
+plate reads fine, but the fall belongs to the person who left rather than the
+one sitting there now.
+
+**The test itself was the weak part, and this is the lesson worth keeping.**
+Dropping a seat removes its WHOLE amount, so "reconciles if one seat is
+dropped" only finds a seat whose true commitment was zero. A seat in for 200
+BB that really put in 3 fails that test and is still the whole story. Asked
+properly — is there exactly one seat whose amount is too big by the gap,
+leaving a sane commitment behind — the question stops assuming its answer.
+`residual_census.py` asks it that way, along with the shapes a systematic
+fault would have: a ratio clustering on a multiple, a constant offset, records
+that are longer than the ones that reconcile, and the residual differing by
+the table's big blind.
+
+What is now built is the one thing that needed no further measurement, because
+it is a rule rather than a guess: **the pot contains every chip committed, so
+a seat whose fall exceeds `target - base` is reading money that is not on the
+felt.** Nothing enforced that. 191.80 BB is one buy-in at these tables (shawn,
+2026-12-10), and a buy-in is exactly what a stack line reads when it goes
+wrong. `commitments._cap` puts such a seat back to a level its own trajectory
+was SEEN at — not to zero, which is what the drop test got wrong — and accepts
+the result only when the pot agrees and no other level would. A real all-in is
+untouched, because the pot accounts for it and nothing about it is impossible.
+Capped hands carry `capped_seat`.
+
+Unverified: how many of the 135 this recovers. `eval_commitments.py` and
+`residual_census.py` both answer it.
+
+### 17.9 MEASURED: what the overshoot is, asked properly
+
+`residual_census.py` over the same four pre-cap artifacts. Its checkable
+population is slightly wider than the slip census's (149 over, 89 under
+against 135 and 78), so the two are not in disagreement.
+
+    RATIO  money/target deciles 1.08 1.30 2.52 7.35 15.06 20.77 27.85 39.19 62.87
+           1 of 149 within 0.05 of 2x, 2 of 10x
+    OFFSET overshoot deciles   0.70 1.90 47.00 107.00 179.30 197.50 219.30 269.20 414.70
+    ONE TOO BIG  83 of 149 (56%), and what that seat should have committed:
+                 0 0 0 0.1 1.0 2.1 3.4 5.8 12.2
+    DROPS  one seat fixes 46, two 21, three 9, of 149
+    SEATS  in for more than the whole pot ever held: 162 across 149 hands
+    SPAN   247 frames over vs 261 reconciling; contributing seats 3 vs 2
+    BOARD  82 of 149 have no board at all
+    per recording: 70/141 and 49/113 over (medians 183.6, 191.8 BB) against
+                   12/47 and 18/50 (57.2, 47.3)
+
+Reading it:
+
+- **Not a scale error and not a constant.** The ratio runs 1.08 to 62.87 with
+  nothing at 2x or 10x, so no unit confusion and no doubled pot. The offset is
+  bimodal — a bottom fifth under 2 BB that is rounding, then a broad hump
+  centred near 200 — so not a fixed offset either.
+- **Not two hands in one record.** Overshooting records are if anything
+  SHORTER than reconciling ones (247 frames against 261), and 82 of 149 have
+  no board, so it is not postflop bleed. That kills the merged-boundary idea
+  before it cost anything.
+- **It is one seat, charged about a buy-in, that mostly should have committed
+  nothing.** 56% of hands have exactly one seat over by the gap, and the
+  median of what that seat should have put in is 1.0 BB with the bottom half
+  at zero. Against 57 of 135 whole-stack seats having folded, that is seat
+  turnover: the plate reads fine and the fall belongs to the player who left.
+- **Two of the four recordings carry most of it** (70/141 and 49/113 against
+  12/47 and 18/50) at the same per-hand magnitude, which is the same
+  mechanism happening more often rather than a different fault.
+
+So `_cap` caps EVERY impossible seat rather than the first: 162 of them fall
+across 149 hands, which is a ceiling built into any one-seat veto. Above
+`MAX_CAPPED` = 2 the hand is refused instead, because three stacks each
+reading more than the whole pot is a record this channel has misunderstood
+rather than three bad reads. Nothing is a level like any other, so a seat put
+back to zero leaves the hand entirely.
+
+**Declined, with the reason, so it is not proposed again:** voiding a seat's
+commitment when its occupant changes mid-hand, detected from the NAME reads.
+Seat turnover is the mechanism, so it looks like the clean upstream fix, and
+it is not. The caption already answers the question the names would vote on —
+a shove's chips are in the pot and a sit-out's are not, which is exactly the
+test `_cap` makes — so the name would be a weaker second witness to a settled
+question, and on the hands where the caption is unreadable there is no
+arithmetic left for it to veto. The numbers agree: name reads match their
+seat's modal name 78.2% of the time at a 1x capture, and a mid-hand occupant
+change is a one-or-two-frame disagreement inside a span, which is
+indistinguishable from the ordinary character damage.
+
+The better second witness, if the cap leaves a residue, is PRESENCE rather
+than identity: a seat that stood up loses its plate, a seat that shoved keeps
+it, and `has_cards` is judged per frame already. That is a tracker-side
+census over the notes files.
+
+One measured detail that shapes the cap: the bad fall is a single step read
+steadily over a median 44 frames at 96% of the opening stack. It is not a
+glitch frame — the plate genuinely reads the new value for a long time — so
+anything hunting read flicker will miss it, and the capped seat's trajectory
+holds only two levels, nothing and the impossible one. A seat that genuinely
+committed before turning over keeps its real level in that trajectory, which
+is how the pot can still pick it out.
+
+`scripts/overshoot_census.py` tests the whole-stack hypothesis from the artifacts alone: how many
+overshooting hands hold a seat in for its whole opening stack, whether
+dropping exactly one seat's commitment reconciles the hand, whether that is
+the same seat, and whether such a seat had folded, had a plate nothing judged,
+or was the hero. Those last two answers choose between an occluded stack line
+and a seat change, which want different fixes. **Nothing is built for this
+until that census has run** — the last change shipped on reasoning alone is
+the one measured above.
 
 ## 18. Measured on footage at last: what the new flags land on (2026-12-10)
 

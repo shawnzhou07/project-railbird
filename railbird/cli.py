@@ -129,6 +129,32 @@ def cmd_parse(args) -> int:
     return 0
 
 
+def cmd_truth(args) -> int:
+    """Score a parse against the hands a person checked by eye.
+
+    CLAUDE.md has documented `railbird truth` for a while. This is it, and it
+    is the only measurement here that is not the parser marking its own work:
+    every other number is self-consistency, and a reading can be perfectly
+    self-consistent and wrong.
+
+    Exits non-zero on a WRONG finding only. A `missing` is the badge
+    channel's sampling limit -- a chip label is legible on about 13% of lit
+    seat-frames -- so failing a run on one would fail every run.
+    """
+    from . import truth, truth_compare
+
+    tf = truth.parse_file(args.truth)
+    out = Path(args.artifact) if args.artifact else \
+        _data_root() / "out" / f"{tf.video_id}.jsonl"
+    if not out.exists():
+        print(f"no artifact for video {tf.video_id}: {out}", file=sys.stderr)
+        return 1
+    text, wrong = truth_compare.report(tf, read_hands(out),
+                                       verbose=args.verbose)
+    print(text)
+    return 1 if wrong else 0
+
+
 def cmd_rebuild(args) -> int:
     """Re-run the tracker over a parse's notes, with no video.
 
@@ -347,6 +373,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-link", action="store_true",
                    help="skip opponent identity resolution (registry.py seam)")
     p.set_defaults(func=cmd_ingest)
+
+    p = sub.add_parser(
+        "truth", help="score a parse against hands checked by eye")
+    p.add_argument("truth", help="a file from the truth/ folder")
+    p.add_argument("artifact", nargs="?",
+                   help="the JSONL to score; default is the one named by the "
+                        "truth file's video id, under the data folder")
+    p.add_argument("-v", "--verbose", action="store_true",
+                   help="show the lines that agree as well as the ones that "
+                        "do not")
+    p.set_defaults(func=cmd_truth)
 
     p = sub.add_parser("rebuild", help="notes -> hand records, without the video")
     p.add_argument("notes", help="a .notes.jsonl.gz, or a directory of them")
