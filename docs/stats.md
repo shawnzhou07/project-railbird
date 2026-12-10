@@ -1547,11 +1547,55 @@ replay recomputes the channel. The exception is `scripts/slip_census.py`,
 which asks a question the stored numbers can answer on their own — whether a
 hand's recorded gap is a caption ten times high.
 
-**Every number in 17.1 to 17.4 above is a count from the earlier sections, from
+Every number in 17.1 to 17.4 above is a count from the earlier sections, from
 the pot-shape measurement, or from the slip census over the stored artifacts.
-No change in this section has been scored on footage yet** — the container has
-no frames, and the four changes are each capable of moving the rate on their
-own, so the replay has to separate them.
+The replay comparison that separates the four changes from each other has not
+run yet.
+
+### 17.7 MEASURED: two of the four did not pay, and what that rules out
+
+`slip_census.py` over the first four recordings of the 2026-12-10 re-parse —
+artifacts written by the FIXED channel, so this is the after:
+
+    351 hands with a gap: 138 reconcile (39%), 135 overshoot (38%),
+    78 undershoot (22%), 0 lost a decimal in the caption
+    overshoot median 191.80 BB, 111 of 135 over 4 BB
+    undershoot median 4.45 BB
+
+Against the before, on the ten older artifacts: 287 of 618 reconciled (46%),
+198 overshoot (32%) at median 199.20 BB. The populations differ, so 46% → 39%
+is not a regression and must not be read as one. What IS comparable is the
+overshoot per hand, and it did not move: 199.20 → 191.80, under 4%.
+
+So, written down as refutations:
+
+- **The caption decimal slip is dead.** 4 of 618, then 0 of 351. 17.2 is still
+  correct about the caption's failure mode and the vote still costs nothing,
+  but it recovers nothing measurable in this corpus either.
+- **The uncorroborated opening read is not the cause of the overshoot.** 17.4
+  was aimed squarely at it and the reasoning holds — `smooth` does leave the
+  first read unprotected — but if it were the cause, 191.80 would have moved.
+- **Overshoot and undershoot are two different faults.** 191.80 BB is a
+  buy-in; 4.45 BB is ordinary stack-read noise. Fixing one will not touch the
+  other, and a single number for "hands that fail the check" hides that.
+
+**The live hypothesis, not yet a result:** something is scoring a seat's whole
+STACK as a commitment. A plate that vanishes, reads zero, or loses its leading
+digits is indistinguishable from a seat that put everything in, and that would
+give a near-constant magnitude rather than a spread, which is what the two
+medians look like. If so the fix is a refusal rather than a repair — a seat
+whose stack goes absent should contribute nothing, not its balance — and a
+real preflop all-in is the case that must survive it, since that is a
+whole-stack commitment the pot does account for.
+
+`scripts/overshoot_census.py` tests it from the artifacts alone: how many
+overshooting hands hold a seat in for its whole opening stack, whether
+dropping exactly one seat's commitment reconciles the hand, whether that is
+the same seat, and whether such a seat had folded, had a plate nothing judged,
+or was the hero. Those last two answers choose between an occluded stack line
+and a seat change, which want different fixes. **Nothing is built for this
+until that census has run** — the last change shipped on reasoning alone is
+the one measured above.
 
 ## 18. Measured on footage at last: what the new flags land on (2026-12-10)
 
