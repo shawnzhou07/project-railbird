@@ -316,3 +316,43 @@ CREATE TABLE IF NOT EXISTS hand_player_stats (
     PRIMARY KEY (hand_id, seat)
 );
 CREATE INDEX IF NOT EXISTS ix_hps_player ON hand_player_stats(player_id);
+
+-- One row per HAND: pot shape. The only statistics in this system that need
+-- no player named, so they are the only ones available with the registry
+-- seam switched off (CLAUDE.md scope note) and the widest-coverage numbers
+-- the parser produces. See railbird/db/potshape.py.
+--
+-- Two tiers, and the difference is coverage rather than quality:
+--   * the board/presence columns are gated on nothing and are filled for
+--     every hand;
+--   * `shape`, `raises` and `n_limpers` come off the preflop commitment
+--     ladder and so need the stacks to have reconciled with the pot caption
+--     AND the button to have been corroborated -- the ladder is counted in
+--     TOTAL commitments, and a total needs the blinds located. A hand that
+--     fails either gate carries `unshaped_reason` instead of a shape, so the
+--     share each gate costs is reportable rather than silent.
+CREATE TABLE IF NOT EXISTS hand_shape (
+    hand_id         TEXT PRIMARY KEY REFERENCES hands(hand_id) ON DELETE CASCADE,
+    n_dealt         INTEGER,
+    n_board         INTEGER,
+    -- From the board alone, so certain: 0 means the street never came down.
+    reached_flop    INTEGER,
+    reached_turn    INTEGER,
+    reached_river   INTEGER,
+    -- River out AND two seats still holding cards. NULL once the river is out
+    -- and a dealt seat's plate was never judged.
+    reached_showdown INTEGER,
+    -- Seats still in when the street came down. NULL if any dealt seat's
+    -- plate was unjudged: a count missing a seat is wrong, not smaller.
+    n_flop          INTEGER,
+    n_showdown      INTEGER,
+    -- walk|limped|single_raised|three_bet|four_bet_plus, or NULL with a reason.
+    shape           TEXT,
+    raises          INTEGER,   -- voluntary rungs above one big blind
+    n_limpers       INTEGER,   -- non-blind seats in for exactly one big blind
+    unshaped_reason TEXT,      -- NULL when shape is filled; see potshape.py
+    -- The largest "Total Pot" caption read in the hand, in big blinds. One
+    -- OCR read of one pill, not a reconciled figure.
+    pot_bb          REAL
+);
+CREATE INDEX IF NOT EXISTS ix_shape_shape ON hand_shape(shape);

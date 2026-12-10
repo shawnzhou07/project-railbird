@@ -853,3 +853,73 @@ prints the census per hand — validity, the faults by what they break, records
 that witnessed no action, and how many hands get positioned. Boundaries and the
 name vote are both tracker-side, so two revisions compare in seconds on the
 same frames. `scripts/eval_seats.py` is the per-seat read evaluation.
+
+---
+
+## 13. Pot shape is shipped, and it needs a button after all (2026-12-10)
+
+`railbird/db/potshape.py` writes one row per HAND to `hand_shape`, and
+`battery.shape_report` aggregates it. It is section 11.2's item 1, which was
+ranked first on stats-per-unit-work, and the ranking held: no new CV, no
+detector, no attribution, and it is the only part of the battery that is not
+behind the registry seam — nothing in it is keyed on a `player_id`, so it is
+the one statistics page that still answers with `--no-link`. It is served at
+`/api/shape` (optionally per recording) and shown at `/shape`.
+
+What is computed:
+
+- **Shape shares** — walk / limped / single-raised / 3bet / 4bet+, as a share
+  of the hands whose shape is readable, plus the number of limpers.
+- **Streets reached** — flop, turn, river, showdown; and the showdown rate
+  again over the hands that saw a flop, which is the pool number WTSD is a
+  per-player version of.
+- **Pot size** in big blinds: median, quartiles and mean, overall and PER
+  SHAPE. Per shape is the half worth having — an overall median mixes a walk
+  with a 4bet pot and describes neither.
+- **Players dealt and players on the flop**, and hands per TABLE-hour.
+
+### The correction to 11.2
+
+Item 1 said pot shape needs "no named raiser or even a button", and the
+second half of that is wrong. It was written against `commitments.raises`,
+which counts rungs in stack FALLS, and the blind offset found the same day
+(section 11, `db/stats._ladder`) says a fall is one blind short of a total for
+the two blinds. A big blind that called an open to 3 falls 2, lands on a rung
+of its own, and the hand reads as a 3bet pot — in the commonest preflop spot
+there is. Rungs are therefore counted off TOTAL commitments, totals need the
+blinds located, and that needs the position. So the shape tier inherits both
+money-channel gates: the stacks must reconcile with the pot caption AND the
+button must have been corroborated.
+
+The board tier does not. `reached_flop/turn/river`, `n_flop` and `n_showdown`
+come off the board and the same presence `saw_flop` already uses, so they are
+gated on nothing and are filled for every clean hand — the widest-coverage
+numbers in the project, and the first ones here that do not shrink when the
+money channel has a bad day.
+
+A hand with no shape carries `unshaped_reason` naming the gate that refused
+it, and the report lists them by count. That is the same rule as the `None`
+third value in `db/stats.py`: the share of hands each gate costs is a number
+on the page rather than a silence, so nobody has to guess whether the shares
+describe the session or describe the hands that happened to reconcile.
+
+### Not computed, and why
+
+- **Hands per orbit.** It needs the hands at one table to be consecutive, and
+  a table drops out of the window whenever it is covered or retiled. The gaps
+  are not measured, so hands per table-hour is the honest version — and it is
+  a lower bound, since an unmeasured gap sits inside the span.
+- **Pot won, bb/100.** Gate C, unchanged: the pot size is read off the felt,
+  not attributed to anybody. Section 11.2 item 4 is the way in.
+
+### Unmeasured on footage
+
+Every number above is exercised on synthetic hands only (`tests/
+test_potshape.py`, 17 tests). No corpus was reachable from the container that
+built this, so what is NOT known is the thing that decides whether the shape
+tier is usable: what share of clean hands pass both gates. `db/stats._ladder`
+already refused on the same two gates, and section 9 counts 51 of 68 clean
+hands failing the pot reconciliation alone, so expect the shaped share to be
+low until section 11.3's accounting leads are chased. The board tier should be
+near 100% regardless, and the gap between the two is the first thing to look
+at on real footage.

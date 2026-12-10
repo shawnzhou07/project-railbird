@@ -30,6 +30,8 @@ from __future__ import annotations
 import math
 import sqlite3
 
+from . import potshape
+
 # A stat's displayed value is suppressed below the sample a proportion needs
 # for a +/-HALF_WIDTH 95% interval at its typical rate:  n = 1.96^2 p(1-p)/w^2
 HALF_WIDTH = 0.10
@@ -503,4 +505,243 @@ def _positions(conn: sqlite3.Connection, player_id: str, max_seats: int,
                      "stats": [it.read(by_pos[p]) for it in rates]}
                     for p in order],
         "unpositioned": (by_pos[None]["dealt"] if None in by_pos else 0),
+    }
+
+
+# ---------------------------------------------------------------------
+# Pot shape. One row per HAND (railbird/db/potshape.py), so none of this is
+# keyed on a player_id and none of it is behind the registry seam: it is the
+# only part of the battery that survives `--no-link`, and the widest-coverage
+# set of numbers in the project.
+# ---------------------------------------------------------------------
+
+SHAPE_LABELS = {
+    potshape.WALK: "Walk",
+    potshape.LIMPED: "Limped",
+    potshape.SINGLE_RAISED: "Single-raised",
+    potshape.THREE_BET: "3bet",
+    potshape.FOUR_BET_PLUS: "4bet+",
+}
+
+# Typical share, used only to set the sample below which a figure is greyed
+# out (see `min_n`). Rough live-9-max numbers; they move the suppression
+# threshold and nothing else.
+SHAPE_TYPICAL = {
+    potshape.WALK: 0.05,
+    potshape.LIMPED: 0.30,
+    potshape.SINGLE_RAISED: 0.50,
+    potshape.THREE_BET: 0.10,
+    potshape.FOUR_BET_PLUS: 0.03,
+}
+
+SHAPE_NOTE = (
+    "The shape of a pot needs no player named and no raise attributed to "
+    "anybody, which is why these cover far more hands than the rest of the "
+    "battery -- and why they are the only statistics that still work with "
+    "identity resolution switched off. The shape itself is counted in rungs "
+    "of TOTAL preflop commitment, so it needs the stacks to have reconciled "
+    "with the pot caption and the button to have been corroborated: a "
+    "commitment is read as a FALL in a stack and the blinds are already "
+    "posted, so without the blinds located a big blind that called an open "
+    "sits on a rung of its own and the hand reads as 3bet. The hands those "
+    "two gates cost are counted below by the gate that cost them, never "
+    "dropped quietly.")
+
+STREET_NOTE = (
+    "Off the BOARD, not off anybody's actions: a street that came down is a "
+    "card on the felt. Nothing gates these, so they are filled for every "
+    "clean hand -- the one exception is the showdown, which also asks whether "
+    "two seats still held cards at the end, and that is presence and can be "
+    "unknown.")
+
+POT_NOTE = (
+    "The largest 'Total Pot' caption read during the hand, in big blinds. One "
+    "OCR read of one pill rather than a reconciled figure, and it is the pot "
+    "the hand ENDED with including every player's own money. The median is "
+    "quoted ahead of the mean because one misread caption moves a mean and "
+    "the distribution is skewed anyway.")
+
+
+def _quantile(values: list[float], q: float) -> float | None:
+    """Nearest-rank quantile over an already-sorted list.
+
+    No interpolation on purpose: these are OCR'd pot captions, and a number
+    half way between two readings was never read off anything.
+    """
+    if not values:
+        return None
+    i = min(len(values) - 1, max(0, round(q * (len(values) - 1))))
+    return values[i]
+
+
+def _share(key: str, label: str, k: int, n: int, typical: float) -> dict:
+    floor = min_n(typical)
+    return {"key": key, "label": label, "k": k, "n": n,
+            "value": None if not n else round(100 * k / n, 1),
+            "min_n": floor, "readable": n >= floor}
+
+
+def shape_report(conn: sqlite3.Connection, video_id: str | None = None) -> dict:
+    """Pot shape over every clean hand, corpus-wide or for one recording.
+
+    Computed in Python over the `hand_shape` rows rather than in SQL. The
+    corpus is hundreds of hands per session (CLAUDE.md), medians and
+    quartiles in SQLite need window functions to say what two lines of Python
+    say plainly, and every figure here has to carry the count it rests on.
+    """
+    where, args = "WHERE h.validity = 'ok'", []
+    if video_id:
+        where += " AND h.video_id = ?"
+        args.append(video_id)
+    rows = [dict(r) for r in conn.execute(f"""
+        SELECT s.*, h.t_start_ms AS t_start_ms, h.t_end_ms AS t_end_ms,
+               h.table_session_id AS table_session_id
+          FROM hand_shape s JOIN hands h USING (hand_id)
+          {where}""", args)]
+
+    shaped = [r for r in rows if r["shape"]]
+    unshaped: dict[str, int] = {}
+    for r in rows:
+        if not r["shape"]:
+            unshaped[r["unshaped_reason"] or "unrecorded"] = (
+                unshaped.get(r["unshaped_reason"] or "unrecorded", 0) + 1)
+
+    shapes = [
+        _share(k, SHAPE_LABELS[k], sum(1 for r in shaped if r["shape"] == k),
+               len(shaped), SHAPE_TYPICAL[k])
+        for k in potshape.SHAPES
+    ]
+
+    flops = [r for r in rows if r["reached_flop"]]
+    sd_known = [r for r in rows if r["reached_showdown"] is not None]
+    sd_known_flops = [r for r in flops if r["reached_showdown"] is not None]
+    streets = [
+        _share("reached_flop", "Hands that saw a flop",
+               len(flops), len(rows), 0.35),
+        _share("reached_turn", "Hands that saw a turn",
+               sum(1 for r in rows if r["reached_turn"]), len(rows), 0.25),
+        _share("reached_river", "Hands that saw a river",
+               sum(1 for r in rows if r["reached_river"]), len(rows), 0.18),
+        _share("reached_showdown", "Hands that reached a showdown",
+               sum(1 for r in sd_known if r["reached_showdown"]),
+               len(sd_known), 0.12),
+        # The same numerator over the hands that got a flop -- the pool WTSD
+        # is a rate over, so the two sit beside each other on purpose.
+        _share("showdown_of_flops", "...of the hands that saw a flop",
+               sum(1 for r in sd_known_flops if r["reached_showdown"]),
+               len(sd_known_flops), 0.28),
+    ]
+
+    return {
+        "video_id": video_id,
+        "hands": {
+            "ok": len(rows),
+            "shaped": len(shaped),
+            "unshaped": sorted(
+                ({"reason": why, "n": n} for why, n in unshaped.items()),
+                key=lambda d: -d["n"]),
+        },
+        "shapes": {"note": SHAPE_NOTE, "stats": shapes},
+        "streets": {"note": STREET_NOTE, "stats": streets},
+        "pot": _pot_sizes(rows, shaped),
+        "players": _player_counts(rows, flops),
+        "pace": _pace(rows),
+        "blocked": [
+            {"label": "Pot won / bb per 100",
+             "reason": MONEY},
+            {"label": "Hands per orbit",
+             "reason": ("needs the hands at one table to be CONSECUTIVE, and "
+                        "a table drops out of the window whenever it is "
+                        "covered or retiled -- the gaps are not measured, so "
+                        "hands per hour below is the honest version")},
+        ],
+    }
+
+
+def _pot_sizes(rows: list[dict], shaped: list[dict]) -> dict:
+    """Final pot size in big blinds: overall, and per shape.
+
+    Per shape is the half worth having. An overall median mixes a walk with a
+    4bet pot and describes neither, while "a 3bet pot here runs 20bb" is a
+    fact about the game being played.
+    """
+    def summary(sample: list[dict], key: str, label: str) -> dict:
+        vals = sorted(r["pot_bb"] for r in sample if r["pot_bb"] is not None)
+        return {
+            "key": key, "label": label, "n": len(vals),
+            "unread": len(sample) - len(vals),
+            "median": _quantile(vals, 0.5),
+            "p25": _quantile(vals, 0.25), "p75": _quantile(vals, 0.75),
+            "mean": round(sum(vals) / len(vals), 2) if vals else None,
+            # Ten pots is not a distribution. Low enough to be a floor on
+            # absurdity rather than a claim about usefulness, like min_n.
+            "readable": len(vals) >= 10,
+        }
+
+    return {
+        "note": POT_NOTE,
+        "overall": summary(rows, "all", "All clean hands"),
+        "by_shape": [summary([r for r in shaped if r["shape"] == k],
+                             k, SHAPE_LABELS[k])
+                     for k in potshape.SHAPES],
+    }
+
+
+def _player_counts(rows: list[dict], flops: list[dict]) -> dict:
+    """Players dealt, and players still in when the flop came down.
+
+    Players-per-flop is the one number here that says how loose the pool is
+    without needing a single action read, and it is the denominator everything
+    postflop will eventually be quoted against.
+    """
+    def mean(sample: list[dict], col: str) -> dict:
+        vals = [r[col] for r in sample if r[col] is not None]
+        return {"n": len(vals), "unread": len(sample) - len(vals),
+                "mean": round(sum(vals) / len(vals), 2) if vals else None}
+
+    return {
+        "note": ("Players on the flop is presence, so a hand with an unjudged "
+                 "plate is left out of it entirely rather than counted one "
+                 "player short."),
+        "dealt": {"label": "Players dealt per hand", **mean(rows, "n_dealt")},
+        "flop": {"label": "Players on the flop", **mean(flops, "n_flop")},
+    }
+
+
+PACE_NOTE = (
+    "Per TABLE-hour, summing each table session's own span: the tables are "
+    "played simultaneously, so dividing the hand count by the wall clock of "
+    "the recording would report the multi-tabling rate rather than how fast "
+    "a table runs. Gaps while a table was covered or off-window sit inside "
+    "its span and are not subtracted -- nothing measures them -- so this is "
+    "a LOWER bound on how fast a table was dealing.")
+
+
+def _pace(rows: list[dict]) -> dict:
+    """Hands per table-hour, from the hand timestamps.
+
+    Per TABLE-hour, summing each table session's own span: the tables are
+    played simultaneously, so dividing the hand count by the wall clock of
+    the recording would report the multi-tabling rate rather than how fast a
+    table runs. Gaps while a table was covered or off-window are inside its
+    span and are not subtracted -- nothing measures them -- so this is a
+    LOWER bound on how fast a table was dealing.
+    """
+    spans: dict[str, list[int]] = {}
+
+    for r in rows:
+        if r["t_start_ms"] is None or r["t_end_ms"] is None:
+            continue
+        lo, hi = spans.setdefault(r["table_session_id"], [r["t_start_ms"], r["t_end_ms"]])
+        spans[r["table_session_id"]] = [min(lo, r["t_start_ms"]),
+                                        max(hi, r["t_end_ms"])]
+    table_hours = sum(hi - lo for lo, hi in spans.values()) / 3_600_000
+    timed = sum(1 for r in rows
+                if r["t_start_ms"] is not None and r["t_end_ms"] is not None)
+    return {
+        "note": PACE_NOTE,
+        "hands": timed, "table_sessions": len(spans),
+        "table_hours": round(table_hours, 2) if table_hours else None,
+        "hands_per_table_hour": (round(timed / table_hours, 1)
+                                 if table_hours else None),
     }
