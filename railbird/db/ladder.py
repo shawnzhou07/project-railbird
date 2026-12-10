@@ -1,4 +1,22 @@
-"""Preflop ladder flags: RFI and 3Bet, from money that is already read.
+"""Preflop ladder flags, from money that is already read.
+
+TWO READINGS, AND THE REPLAY IS THE PREFERRED ONE
+-------------------------------------------------
+Everything below the first section was written when `commitments` kept only
+each seat's FINAL preflop total, and it is still what runs on an artifact
+parsed back then. It is now the fallback. The channel keeps each seat's
+TRAJECTORY -- the levels it passed through and the frame it reached each --
+and `db/paths.py` replays the betting round from them, which names the raiser
+of every rung from the turn order rather than from the top rung alone. Where
+the replay closes, these flags come from it and the whole preflop battery is
+computable: RFI, 3Bet proper (including a 3bet that was CALLED), 4Bet+, Fold
+to 3Bet, Cold Call and the steal family. Where it does not -- an older
+artifact, or a hand whose story will not close -- the reading below runs
+instead and the extra flags stay None. `path_read` says which of the two a
+seat-hand rests on, and `path_void` counts the hands the replay refused.
+
+The rest of this docstring describes the FALLBACK.
+
 
 Both were listed as blocked on ATTRIBUTION in battery.py, and the reason was
 right about the hard case and wrong about the family. What blocks a per-player
@@ -84,33 +102,57 @@ there were none.
 
 What is deliberately NOT here
 -----------------------------
-**Fold to PF 3Bet, which this scaffolding reaches and which must not ship.**
-A 3bet is only attributable when its rung is unshared, and an unshared 3bet
-rung means nobody matched it -- so every seat that faced it folded, and the
-stat would read 100% on every hand it can be computed from. It is an artefact
-of which hands survive attribution rather than a fact about anyone, and it
-stays blocked with that as the reason.
+**Fold to PF 3Bet, out of the FALLBACK and shipped from the replay.** On the
+final-totals reading a 3bet is only attributable when its rung is unshared,
+and an unshared 3bet rung means nobody matched it -- so every seat that faced
+it folded, and the stat would have read 100% on every hand it could be
+computed from. That is an artefact of which hands survive attribution rather
+than a fact about anyone, and it is why the flag is not filled here. The
+replay attributes a 3bet that was CALLED as readily as one that was not, so
+the survivorship is gone and `fold_3bet` is computed there.
 
-4Bet+, steal and cold-call are out for a different reason: the lap walk below
-is exact for the first two laps -- the deal, and the response to the open --
-and a 4bet opens a third, where a seat can face two raises before acting and
-the final amounts stop saying which it folded to. So every flag here refuses
-outright on a hand with three or more voluntary rungs.
+4Bet+, steal and cold-call are out of the FALLBACK for a different reason:
+the lap walk below is exact for the first two laps -- the deal, and the
+response to the open -- and a 4bet opens a third, where a seat can face two
+raises before acting and the final amounts stop saying which it folded to. So
+every flag in the fallback refuses outright on a hand with three or more
+voluntary rungs. The replay has no such limit: it walks as many laps as the
+trajectories took, which is why those three ship from it.
 """
 
 from __future__ import annotations
 
 from .. import commitments as cm
 from .. import model as m
+from . import paths
 
 # Amounts are big blinds read off stacks, and the rung tolerance is what the
 # rest of the money channel already treats as the same amount. It is also why
 # a short call cannot be told from a matched one in here.
 TOL = cm.RUNG_TOL
 
+# The flag row this module fills. The first six are available from either
+# reading; everything after `p_3bet_void` needs the replay, which needs a
+# trajectory, so they are None on an artifact parsed before one was kept.
 FLAGS = ("rfi", "rfi_opp",
          "p_3bet", "p_3bet_opp",
-         "open_from_timing", "p_3bet_void")
+         "open_from_timing", "p_3bet_void",
+         "p_4bet", "p_4bet_opp",
+         "fold_3bet", "fold_3bet_opp",
+         "cold_call", "cold_call_opp",
+         "steal_att", "steal_att_opp",
+         "fold_bb_steal", "fold_bb_steal_opp",
+         "fold_sb_steal", "fold_sb_steal_opp",
+         "steal_success", "steal_success_opp",
+         "path_read", "path_void")
+
+# Flags only the replay can fill, kept as a set so the fallback can state
+# plainly that it does not fill them rather than quietly writing zeroes.
+PATH_ONLY = ("p_4bet", "p_4bet_opp", "fold_3bet", "fold_3bet_opp",
+             "cold_call", "cold_call_opp", "steal_att", "steal_att_opp",
+             "fold_bb_steal", "fold_bb_steal_opp",
+             "fold_sb_steal", "fold_sb_steal_opp",
+             "steal_success", "steal_success_opp")
 
 
 def _blank(hand: m.Hand) -> dict[int, dict]:
@@ -184,15 +226,17 @@ def flags(hand: m.Hand, order: list[int] | None,
     both from `db/stats` -- passed in rather than imported, since stats.py has
     them already and they are what the rest of the flag row is built on too.
 
-    None everywhere unless all of these hold, and none can stand in for
-    another:
+    None everywhere unless both of these hold, and neither can stand in for
+    the other:
 
       * the betting order is known, which needs a button its neighbouring
         hands corroborate (`db/stats.ring`);
       * the commitments reconciled with the pot caption, since a summed check
-        that fails cannot say which seat is wrong (`db/stats._ladder`);
-      * the hand holds at most two voluntary rungs -- see the module
-        docstring on the third lap.
+        that fails cannot say which seat is wrong (`db/stats._ladder`).
+
+    Then the replay is tried first (`db/paths`), and the final-totals reading
+    is what runs when there is no trajectory to replay or the replay refuses
+    the hand.
     """
     out = _blank(hand)
     if order is None or lad is None:
@@ -204,10 +248,6 @@ def flags(hand: m.Hand, order: list[int] | None,
     if len(totals) != len(order):
         return out
 
-    opener, by_timing, three, raises = _read_ladder(hand, totals)
-    if raises > 2:
-        return out
-
     # What each seat was made to post, so that money in by choice can be told
     # from money in the blind. The totals include it; the antes do not appear
     # at all, since they are `commitments.dead` rather than anyone's
@@ -215,6 +255,38 @@ def flags(hand: m.Hand, order: list[int] | None,
     posted = {s: 0.0 for s in order}
     posted[order[-2]] = hand.table.sb / bb
     posted[order[-1]] = 1.0
+
+    levels = paths.seat_levels(hand, posted)
+    if levels is not None:
+        path = paths.read(order, posted, totals, levels)
+        if path is not None:
+            _from_path(out, order, path)
+            return out
+        # A trajectory was there and the story would not close. That is a
+        # fact about the hand worth recording: it is the difference between
+        # "no 3bet happened" and "something happened that could not be read".
+        _legacy(out, hand, order, totals, posted)
+        for seat in order:
+            out[seat]["path_void"] = 1
+        return out
+
+    _legacy(out, hand, order, totals, posted)
+    return out
+
+
+def _legacy(out: dict[int, dict], hand: m.Hand, order: list[int],
+            totals: dict[int, float], posted: dict[int, float]) -> None:
+    """The final-totals reading: RFI and 3Bet only, on two hand shapes.
+
+    Everything the module docstring says about the top rung applies here and
+    only here. Kept because an artifact parsed before the trajectory existed
+    still has to produce the two stats it already produced -- the alternative
+    is every number on the page dropping to zero until the corpus is
+    re-parsed.
+    """
+    opener, by_timing, three, raises = _read_ladder(hand, totals)
+    if raises > 2:
+        return
     entered = {s: totals[s] > posted[s] + TOL for s in order}
 
     _rfi(out, order, entered, opener, raises)
@@ -224,12 +296,131 @@ def flags(hand: m.Hand, order: list[int] | None,
     # 3bet is in it. Carried on every seat, because its whole job is to say
     # how big the hole in the rate beside it is.
     void = int(raises == 2 and three is None)
-    marked = [k for k in FLAGS if k not in ("p_3bet_void", "open_from_timing")]
+    marked = [k for k in FLAGS
+              if k not in ("p_3bet_void", "open_from_timing",
+                           "path_read", "path_void", *PATH_ONLY)]
     for seat in order:
         out[seat]["p_3bet_void"] = void
+        out[seat]["path_read"] = 0
         if any(out[seat][k] is not None for k in marked):
             out[seat]["open_from_timing"] = int(by_timing)
-    return out
+
+
+# ----------------------------------------------------------- the replay
+
+# Seats that can steal: the two seats before the button and the small blind.
+# The big blind cannot -- there is nothing left to raise first in against --
+# and anything earlier than the cutoff is an open rather than a steal.
+def _steal_seats(order: list[int]) -> set[int]:
+    btn, sb = order[-3], order[-2]
+    co = order[-4] if len(order) >= 4 else None
+    return {s for s in (co, btn, sb) if s is not None}
+
+
+def _from_path(out: dict[int, dict], order: list[int],
+               path: paths.Path) -> None:
+    """Every preflop flag, read off a replayed betting round.
+
+    Each flag below is one decision's shape. That is the point of the replay:
+    `raises_standing` is how many raises a seat was facing when it was ASKED,
+    which is the denominator every one of these stats needs and which no
+    amount of looking at final totals can recover. Nothing here is a
+    heuristic -- the only inference in the whole family happens inside
+    `paths.read`, and it refuses the hand rather than guessing.
+    """
+    bb_seat, sb_seat, btn = order[-1], order[-2], order[-3]
+    stealers = _steal_seats(order)
+    opener = path.raisers[0] if path.raisers else None
+    # A steal attempt is a first-in open from a stealing seat, which is the
+    # same decision RFI scores -- so it is read off that decision, not
+    # reconstructed from the amounts.
+    steal_by = None
+    for seat in order:
+        out[seat]["path_read"] = 1
+        out[seat]["path_void"] = 0
+        # Timing names nobody here: the raiser of every rung comes from the
+        # turn order. Reported as 0 rather than None so the count beside the
+        # rate keeps meaning what it says.
+        out[seat]["open_from_timing"] = 0
+        out[seat]["p_3bet_void"] = 0
+
+    for d in path.decisions:
+        row = out[d.seat]
+        first_in = (d.turn == 0 and d.raises_standing == 0
+                    and d.entered_before == 0 and d.seat != bb_seat)
+        if first_in:
+            _mark(row, "rfi", d.kind == paths.RAISE)
+            if d.seat in stealers:
+                _mark(row, "steal_att", d.kind == paths.RAISE)
+                if d.kind == paths.RAISE:
+                    steal_by = d.seat
+        # 3Bet: raising over exactly one raise. The opportunity is every seat
+        # that got a turn while a single raise stood, folds included -- the
+        # half of the denominator a witnessed-action tracker loses.
+        if d.raises_standing == 1:
+            _mark(row, "p_3bet", d.kind == paths.RAISE)
+        # 4Bet+: raising over a 3bet or more. Lumped as PT4 lumps it, since a
+        # 5bet is the same decision one rung up and splitting it costs the
+        # sample without adding a question.
+        if d.raises_standing >= 2:
+            _mark(row, "p_4bet", d.kind == paths.RAISE)
+        # Fold to a 3bet, which is a question only about the seat that OPENED:
+        # it raised, got raised back, and had to answer. A seat that merely
+        # called the open and then faced the 3bet is a cold-caller facing a
+        # squeeze, which is a different stat and is not this one.
+        if d.raises_standing == 2 and path.raise_index(d.seat) == 0:
+            _mark(row, "fold_3bet", d.kind == paths.FOLD)
+        # Cold call: calling a raise with nothing in yet. The blinds are
+        # excluded -- their money is posted rather than invested, and calling
+        # a raise out of the blind is a different decision at a different
+        # price, which is what `fold_pf_raise` is about.
+        if (d.raises_standing >= 1 and d.invested_before <= TOL
+                and d.seat not in (sb_seat, bb_seat)):
+            _mark(row, "cold_call", d.kind == paths.CALL)
+
+    if steal_by is None:
+        return
+    # Facing a steal: the blind was asked with the steal standing and nobody
+    # else had come along. A cold caller in between makes it a multiway pot
+    # rather than a blind defending its own blind, so the opportunity is
+    # withheld rather than counted.
+    for seat, key, from_seats in ((bb_seat, "fold_bb_steal", stealers),
+                                  (sb_seat, "fold_sb_steal", {btn} | ({order[-4]} if len(order) >= 4 else set()))):
+        if steal_by not in from_seats or steal_by == seat:
+            continue
+        d = _facing_steal(path, seat, steal_by)
+        if d is not None:
+            _mark(out[seat], key, d.kind == paths.FOLD)
+    # Steal success: the stealer took it down there and then. Everyone else
+    # folding is the only outcome that counts, which the replay knows exactly.
+    _mark(out[steal_by], "steal_success", path.live == [steal_by])
+
+
+def _facing_steal(path: paths.Path, seat: int, steal_by: int):
+    """This blind's turn against the steal, if it got one uncontested."""
+    seen_steal = False
+    for d in path.decisions:
+        if d.seat == steal_by and d.kind == paths.RAISE:
+            seen_steal = True
+            continue
+        if not seen_steal:
+            continue
+        if d.seat == seat:
+            return d if d.raises_standing == 1 else None
+        if d.kind in (paths.CALL, paths.RAISE):
+            return None             # somebody else came in first
+    return None
+
+
+def _mark(row: dict, key: str, did: bool) -> None:
+    """Score one opportunity, never unscoring one already seen.
+
+    A seat can get two turns in a round, so `did` is an OR over them: a seat
+    that calls an open and then 3bets when the action comes back around did
+    3bet, and the earlier call must not overwrite it with a zero.
+    """
+    row[f"{key}_opp"] = 1
+    row[key] = 1 if did or row.get(key) == 1 else 0
 
 
 def _rfi(out, order, entered, opener, raises) -> None:

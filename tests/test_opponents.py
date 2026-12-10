@@ -393,13 +393,24 @@ def test_every_rate_is_a_value_with_the_counts_behind_it(tmp_path):
             assert b["reason"] and "label" in b
             assert set(b) == {"label", "reason"}, "a blocked stat grew a value"
     labels = {b["label"] for tab in st["tabs"] for b in tab["blocked"]}
-    assert "4Bet+ Preflop" in labels and "CBet Flop" in labels
+    # The money family is the one that cannot be approximated from anything
+    # in this system, so it is what pins "a blocked stat shows a reason and
+    # no number". 4Bet+ and the steal family used to stand here and now ship
+    # off the betting-round replay (railbird/db/paths.py).
+    assert {"Win %", "W$SD", "AF Preflop"} <= labels
+    assert "4Bet+ Preflop" in {s["label"] for s in flat.values()}
     assert any("Win %" == x for x in labels), "money stats must stay blocked"
     # 3Bet Preflop came OFF that list (railbird/db/ladder.py) and must arrive
     # with the count that says how many 3bets it could not attribute -- the
     # rate is a lower bound and that number is the size of the gap.
     assert "3Bet Preflop" not in labels
-    assert "Fold to PF 3Bet" in labels, "it would read 100% on every hand"
+    # Fold to PF 3Bet came off the list too, and for a reason worth pinning:
+    # it was an ARTEFACT, not a missing detector. The old reading could only
+    # attribute a 3bet nobody had matched, so the stat read 100% by
+    # construction; the replay attributes a 3bet that was called, which is
+    # what makes the denominator a real one.
+    assert "Fold to PF 3Bet" not in labels
+    assert flat["fold_3bet"]["n"] is not None
     assert flat["p_3bet"]["n"] is not None and "p_3bet_void" in flat
 
     # The exclusions travel with the numbers, and the lower bound is stated
