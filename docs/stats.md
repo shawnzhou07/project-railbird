@@ -1009,7 +1009,8 @@ too thin to quote at all until the gate is widened.
 Caveat on the measurement itself: the artifacts in `out/` were written by a
 parser that records four fields this build does not (`SeatCommitment.basis`,
 `Commitments.basis`, `Hand.ingest_version`, `Hand.build_version`), and
-`Hand.from_dict` raised TypeError on the first line of the first file. It now
-drops a field it has no home for and counts it in `model.UNKNOWN_FIELDS`; a
-field the artifact is MISSING still raises. Without that, this build could not
-read its own corpus and nothing above could be measured.
+`Hand.from_dict` raised TypeError on the first line of the first file.
+`model._fit` now drops a field this build has no home for, so an artifact
+outlives the parser that wrote it; a REQUIRED field the artifact lacks still
+raises. Without that, this build could not read its own corpus and nothing
+above could be measured.

@@ -17,7 +17,6 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from railbird import model as m
 from railbird.export import read_hands, write_hands
 from railbird.model import Hand, Seat, SeatCommitment, Commitments, TableId
 
@@ -42,14 +41,10 @@ def test_a_field_this_build_does_not_know_is_dropped_rather_than_fatal(tmp_path)
     path = tmp_path / "drifted.jsonl"
     path.write_text(json.dumps(d) + "\n", encoding="utf-8")
 
-    m.UNKNOWN_FIELDS.clear()
     hand = next(read_hands(path))
     assert hand.hand_id == "h1"
     assert hand.commitments.seats[0].amount == 3.0
-    # Ignored, and visibly so: a reader can say what it threw away.
-    assert m.UNKNOWN_FIELDS == {
-        "Hand.ingest_version": 1, "Hand.build_version": 1,
-        "Commitments.basis": 1, "SeatCommitment.basis": 1}
+    assert hand.commitments.trusted is True
 
 
 def test_a_field_this_build_EXPECTS_and_the_artifact_lacks_still_raises(tmp_path):
@@ -69,7 +64,5 @@ def test_a_field_this_build_EXPECTS_and_the_artifact_lacks_still_raises(tmp_path
 
 def test_a_round_trip_through_the_artifact_adds_nothing(tmp_path):
     path = tmp_path / "clean.jsonl"
-    m.UNKNOWN_FIELDS.clear()
     write_hands(path, [_hand()])
-    assert next(read_hands(path)).hand_id == "h1"
-    assert m.UNKNOWN_FIELDS == {}
+    assert next(read_hands(path)).to_dict() == _hand().to_dict()

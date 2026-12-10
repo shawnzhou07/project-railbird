@@ -387,65 +387,54 @@ class Hand:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> "Hand":
         d = dict(d)
-        d["table"] = _build(TableId, d["table"])
-        d["seats"] = [_build(Seat, s) for s in d.get("seats", [])]
-        d["actions"] = [_build(Action, a) for a in d.get("actions", [])]
-        d["occlusions"] = [_build(Occlusion, o) for o in d.get("occlusions", [])]
-        d["evidence"] = [_build(Evidence, e) for e in d.get("evidence", [])]
+        d["table"] = _fit(TableId, d["table"])
+        d["seats"] = [_fit(Seat, s) for s in d.get("seats", [])]
+        d["actions"] = [_fit(Action, a) for a in d.get("actions", [])]
+        d["occlusions"] = [_fit(Occlusion, o) for o in d.get("occlusions", [])]
+        d["evidence"] = [_fit(Evidence, e) for e in d.get("evidence", [])]
         if d.get("commitments"):
             cm = dict(d["commitments"])
             cm["seats"] = [_seat_commitment(x) for x in cm.get("seats", [])]
-            cm["raisers"] = [_build(RungRaiser, x) for x in cm.get("raisers", [])]
-            d["commitments"] = _build(Commitments, cm)
+            cm["raisers"] = [_fit(RungRaiser, x) for x in cm.get("raisers", [])]
+            d["commitments"] = _fit(Commitments, cm)
         else:
             d["commitments"] = None
         if d.get("pot_result"):
             pr = dict(d["pot_result"])
-            pr["nets"] = [_build(SeatNet, x) for x in pr.get("nets", [])]
-            d["pot_result"] = _build(PotResult, pr)
+            pr["nets"] = [_fit(SeatNet, x) for x in pr.get("nets", [])]
+            d["pot_result"] = _fit(PotResult, pr)
         else:
             d["pot_result"] = None
-        return _build(cls, d)
+        return _fit(cls, d)
+
+
+def _fit(cls, d: dict[str, Any]):
+    """Build a record from a dict, ignoring fields this class no longer has.
+
+    Layer 1 is canonical and layer 2 is rebuilt from it, which means artifacts
+    are routinely replayed by code that has moved on since they were written
+    -- that is the whole point of keeping the JSONL. A field the model has
+    since dropped must therefore not refuse the record: measured on the real
+    corpus, every one of the ten artifacts in the data directory failed to
+    load at all because `Commitments` once carried a `basis` the model no
+    longer declares, along with `build_version` and `ingest_version`, none of
+    which any flag reads. A re-parse would have fixed it, at the cost of
+    re-running the CV over sixty gigabytes of video to recover nothing.
+
+    Unknown fields are dropped rather than kept: they are provenance from an
+    older writer, and a reader that cannot name a field cannot use it either.
+    A field that IS declared and missing from the dict still takes the
+    dataclass default, and a REQUIRED field still missing still raises --
+    this loosens the writer's vocabulary, not the record's shape.
+    """
+    names = {f.name for f in fields(cls)}
+    return cls(**{k: v for k, v in d.items() if k in names})
 
 
 def _seat_commitment(d: dict[str, Any]) -> SeatCommitment:
     d = dict(d)
-    d["steps"] = [_build(Step, x) for x in d.get("steps", [])]
-    return _build(SeatCommitment, d)
-
-
-# Fields seen in an artifact that this build has no home for, by
-# "Class.field". Read it after a load to see what a reader is ignoring; it is
-# a diagnostic, not a schema.
-UNKNOWN_FIELDS: dict[str, int] = {}
-
-
-def _build(cls, d: dict[str, Any]):
-    """Construct a record from an artifact, IGNORING fields this build does
-    not know, and counting them in UNKNOWN_FIELDS.
-
-    The JSONL is the canonical artifact and the database is derived from it
-    (CLAUDE.md), which only holds if an artifact outlives the exact build that
-    wrote it. It did not: the corpus in `out/` was written by a parser that
-    records `SeatCommitment.basis`, `Commitments.basis`, `Hand.ingest_version`
-    and `Hand.build_version`, and a plain `cls(**d)` raises TypeError on the
-    first line of the first file -- so this build could not read its own
-    corpus at all, and `railbird load`, a server rebuild and every measurement
-    died on it rather than on anything about the hands.
-
-    Dropping is the right direction for a field a build has no code for: it
-    is a value nothing here can consume, and refusing the whole corpus over it
-    trades a complete loss for an unused one. The opposite direction -- a
-    field this build expects and the artifact lacks -- is NOT silently
-    patched: those still raise, because a missing field is a record that
-    cannot answer a question this code asks of it.
-    """
-    known = {f.name for f in fields(cls)}
-    extra = [k for k in d if k not in known]
-    for k in extra:
-        key = f"{cls.__name__}.{k}"
-        UNKNOWN_FIELDS[key] = UNKNOWN_FIELDS.get(key, 0) + 1
-    return cls(**{k: v for k, v in d.items() if k in known})
+    d["steps"] = [_fit(Step, x) for x in d.get("steps", [])]
+    return _fit(SeatCommitment, d)
 
 
 def table_session_id(video_id: str, table: TableId, frame_start: int) -> str:
