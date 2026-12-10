@@ -217,7 +217,8 @@ def parse(path: str | Path, *, out: str | Path | None = None,
     # offset into the recording and is still what the evidence pass needs.
     seek = start + from_notes / fps
     left = None if duration is None else max(0.0, duration - from_notes / fps)
-    with replay.Writer(notes, append=from_notes > 0) as notebook:
+    with replay.Writer(notes, append=from_notes > 0,
+                       parser_version=PARSER_VERSION) as notebook:
         if left is None or left > 0:
             for state in read_states(path, fps=fps, start=seek, duration=left,
                                      info=info, on_progress=on_progress,

@@ -197,3 +197,43 @@ def test_ingest_reads_a_folder_of_recordings_and_leaves_them_there(tmp_path):
 
     assert [p.name for p in found] == ["a.mov", "b.MP4"]
     assert all(p.parent == tmp_path for p in found), "no copy, no move"
+
+
+def test_the_first_line_is_a_header_and_not_a_frame(tmp_path):
+    """Every notes file in the data directory opens with one, and reading it
+    as a frame raised TypeError on line 1 of all ten of them: its keys are
+    unknown to FrameState, so the record arrived empty."""
+    import gzip
+    import json
+
+    notes = tmp_path / "v1.notes.jsonl.gz"
+    replay.write_states(notes, _states()[:3])
+
+    with gzip.open(notes, "rt") as fh:
+        first = json.loads(fh.readline())
+    assert first["notes_version"] == 1
+    assert "parser_version" in first
+
+    states, report = replay.load(notes)
+    assert len(states) == 3, "the header must not be counted as a frame"
+    assert report.frames == 3
+    assert report.header["notes_version"] == 1
+
+
+def test_a_header_from_an_older_writer_is_read_not_rejected(tmp_path):
+    """The real files carry an `ingest_version` this writer does not."""
+    import gzip
+    import json
+
+    notes = tmp_path / "v1.notes.jsonl.gz"
+    with gzip.open(notes, "wt") as fh:
+        fh.write(json.dumps({"notes_version": 1,
+                             "parser_version": "v1-0550671949bb-dirty",
+                             "ingest_version": "1.06"}) + "\n")
+        for st in _states()[:2]:
+            fh.write(json.dumps(__import__("dataclasses").asdict(st)) + "\n")
+
+    states, report = replay.load(notes)
+    assert len(states) == 2
+    assert report.header["ingest_version"] == "1.06"
+    assert "0550671949bb" in report.summary()

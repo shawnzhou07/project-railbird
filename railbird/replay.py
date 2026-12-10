@@ -55,6 +55,11 @@ class Report:
     # of the recording, because "the parse stopped here" and "the recording
     # ended here" are different facts about the footage.
     truncated: str | None = None
+    # The file's first line, which is a header rather than a frame: it names
+    # the notes format and the parser that wrote the file. Read, not skipped,
+    # because "which code produced these frames" is the question a replay is
+    # usually being run to answer.
+    header: dict = field(default_factory=dict)
 
     def summary(self) -> str:
         out = [f"{self.path}: {self.frames} frames, {self.tables} table-reads, "
@@ -63,6 +68,8 @@ class Report:
             out.append(f"  dropped unknown field {key!r} on {n} records")
         for key in self.absent:
             out.append(f"  field {key!r} never present; defaulted")
+        if self.header.get("parser_version"):
+            out.append(f"  written by parser {self.header['parser_version']}")
         if self.truncated:
             out.append(f"  TRUNCATED: {self.truncated} -- the parse that "
                        f"wrote this did not finish, so these frames are the "
@@ -123,6 +130,15 @@ def iter_states(path: str | Path,
                     rep.truncated = f"{rep.truncated}; last line incomplete"
                     break
                 raise ValueError(f"{path}:{n}: not JSON: {exc}") from exc
+            # Line 1 is a header, not a frame. Every notes file on disk
+            # opens with one -- {"notes_version": .., "parser_version": ..,
+            # "ingest_version": ..} -- and none of those keys belong to
+            # FrameState, so passing it through `_keep` left an empty dict
+            # and `FrameState(**{})` raised on the first line of every real
+            # file in the data directory.
+            if n == 1 and "tables" not in raw and _looks_like_header(raw):
+                rep.header = raw
+                continue
             tables = []
             for t in raw.pop("tables", []):
                 t = _keep(t, TableState, rep, "table")
@@ -157,6 +173,19 @@ def iter_states(path: str | Path,
     rep.absent = sorted(
         [f"table.{k}" for k in _fields(TableState) - seen_table - {"seats"}]
         + [f"seat.{k}" for k in _fields(SeatState) - seen_seat])
+
+
+HEADER_KEYS = ("notes_version", "parser_version", "ingest_version")
+
+
+def _looks_like_header(raw: dict) -> bool:
+    """A header names the format and the writer; a frame names a frame.
+
+    Tested on the keys rather than on position alone, so a frame record that
+    somehow lost its tables is still an error rather than being swallowed as
+    a header.
+    """
+    return bool(raw) and all(k in HEADER_KEYS for k in raw)
 
 
 def _lines(fh, path: Path, rep: Report) -> Iterator[str]:
@@ -222,9 +251,13 @@ class Writer:
     nowhere to write its notes either.
     """
 
-    def __init__(self, path: str | Path | None, *, append: bool = False):
+    NOTES_VERSION = 1
+
+    def __init__(self, path: str | Path | None, *, append: bool = False,
+                 parser_version: str | None = None):
         self.path = Path(path) if path is not None else None
         self._mode = "at" if append else "wt"
+        self._parser_version = parser_version
         self._fh = None
         self.frames = 0
 
@@ -235,6 +268,15 @@ class Writer:
             # what a dead parse left behind, and a gzip stream closed by
             # SIGKILL is still readable up to its last flushed member.
             self._fh = gzip.open(self.path, self._mode, encoding="utf-8")
+            if self._mode == "wt":
+                # One header line, as every notes file in the data directory
+                # already carries. It says which code read these frames,
+                # which is what tells a reader whether a replay of them is
+                # stale.
+                self._fh.write(json.dumps(
+                    {"notes_version": self.NOTES_VERSION,
+                     "parser_version": self._parser_version}) + "\n")
+                self._fh.flush()
         return self
 
     def write(self, state: FrameState) -> None:
