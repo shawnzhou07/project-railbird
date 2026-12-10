@@ -1011,3 +1011,43 @@ def test_two_preflop_only_hands_inside_one_empty_run_stay_two_hands():
     assert [b.frame for b in bounds] == [9, 17], [(b.frame, b.reasons)
                                                   for b in bounds]
     print("preflop-only orbit       ok (one empty run, three hands)")
+
+
+def test_a_badge_whose_word_was_unreadable_still_blocks_the_name():
+    """A pill is painted over the name plate whether or not its text reads.
+
+    The exclusion above asked `action is None`, which is whether the badge
+    was LEGIBLE. The two channels are far apart -- the fuzzy matcher reads a
+    word off 60.7% of badge reads, and the colour survives the rounded border
+    that ruins the text -- so around two in five badge-up frames were voting
+    on the name while a badge sat across it.
+    """
+    from railbird.seats import CLASS_FOLD
+
+    rows = []
+    for f in range(12):
+        st = _seat(0, "Zayveapoker_777" if f < 3 else "Zayveapoker_/77",
+                   100.0, hero=True)
+        if f >= 3:
+            # The pill is up and its colour read; its word did not.
+            st.action_class = CLASS_FOLD
+        rows.append(_table(T1, board=FLOP, pot=1.0, dealer=0, seats=[st]))
+    hands = build_hands(table_sessions(_states(rows), "vid")[0])
+    seat = hands[0].seats[0]
+    assert seat.name_raw == "Zayveapoker_777", seat.name_raw
+
+
+def test_a_static_false_pill_cannot_cost_a_name():
+    """The widening above is safe before it is measured because it cannot lose
+    a name: a flag or avatar ring mistaken for a pill is STATIC, so it is up
+    in every frame, every read is excluded, and the fallback gives back
+    exactly the vote taken today."""
+    from railbird.seats import CLASS_FOLD
+
+    rows = []
+    for _ in range(6):
+        st = _seat(0, "Tootall69", 50.0, hero=True)
+        st.action_class = CLASS_FOLD
+        rows.append(_table(T1, board=FLOP, pot=1.0, dealer=0, seats=[st]))
+    hands = build_hands(table_sessions(_states(rows), "vid")[0])
+    assert hands[0].seats[0].name_raw == "Tootall69"

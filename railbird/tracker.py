@@ -965,7 +965,26 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
         #
         # Falls back to every read when a badge was up for the whole hand,
         # since a noisy name beats no name at all.
-        clean = [r for r in reads if r.action is None]
+        #
+        # The BADGE'S COLOUR counts as a badge being up, not just a badge
+        # whose word was read. This said `r.action is None`, which asks
+        # whether the pill was legible rather than whether it was there --
+        # and the pill is painted over the plate either way. The two channels
+        # are far apart: the fuzzy matcher reads a word off 60.7% of badge
+        # reads, so around two in five badge-up frames were passing as clean
+        # witnesses for the name. seats.py keeps `action_class` separately for
+        # exactly this reason -- GG's pill colour survives the rounded border
+        # that ruins its text.
+        #
+        # Widening it cannot cost a name outright, which is what makes it
+        # safe to do before it is measured on footage. A false pill -- an
+        # avatar ring or a country flag in the same band, and 37 of those
+        # reached the badge matcher in one sample -- is STATIC, so it is up in
+        # every frame of the hand, every read is excluded, and the fallback
+        # returns exactly the vote taken today. A real pill is transient, so
+        # the clean minority survives to win the vote.
+        clean = [r for r in reads
+                 if r.action is None and r.action_class is None]
         name, agree = _modal([r.name for r in (clean or reads)])
         # The starting stack is the one worth recording, since everything
         # after it is mid-action -- but read it from the opening run rather

@@ -664,3 +664,58 @@ over a frame-state cache and prints the census this change should move — hands
 witnessing no action, the faults by what they break, and how many hands get
 positioned — so two revisions can be compared on the same frames in seconds
 rather than a full parse.
+
+---
+
+## 11. Table chrome in the name reads: what still gets in (2026-12-10)
+
+An audit of the name path, not a measurement — there is no footage in this
+session's container, so every rate below is one the repo already recorded.
+Ranked by how much of the identity error each can account for.
+
+**1. The pill over the plate, when its word did not read.** The name band runs
+1.75 to 0.10 stack-heights above the stack line and the badge band runs 4.2 to
+1.2, so they OVERLAP: a pill sits in the top third of the name crop. The pill's
+own text is light and desaturated, so the opponent name mask (V ≥ 90, S ≤ 40)
+keeps it, and `_name_ink` takes every row with ink between the located
+columns — so OCR gets badge and name together. `tracker` already drops those
+frames from the name vote, but it asked `action is None`, which is whether the
+pill was LEGIBLE rather than whether it was there. The fuzzy matcher reads a
+word off 60.7% of badge reads, so roughly two in five badge-up frames were
+voting. Now widened to the colour channel as well. Expected to move the 65.1%
+disagreement rate badge-up reads show against their own seat's modal name;
+**not yet measured.**
+
+**2. The border, when a space sits inside it.** `strip_name_border` made one
+pass, which stops at the first character outside the set, so `| [Lady1103] |`
+came back carrying its brackets. Now stripped to a fixpoint. The set is
+unchanged — usernames really do carry punctuation (`Tony @_@`, `DaLang@888&`),
+and a blanket strip of non-alphanumerics would corrupt genuine names to tidy up
+an artefact.
+
+**3. A trailing token the strip has no grounds to touch.** `\ DuzyAleWariat R`
+resolved to `DuzyAleWariat R` and became that player's display name over 26
+reads. The leading `\` goes; the trailing ` R` is not in the border set and
+cannot be, because it is indistinguishable from a username. The signal that
+would settle it is corpus-level rather than per-read: **chrome recurs across
+players and a name's own punctuation does not**, so an affix appearing on the
+reads of several resolved identities is chrome. That wants the two-video corpus
+and the hero's known name as ground truth; it is not buildable from a single
+read.
+
+**4. The hero's own plate is the worst seat, and its mask excludes nothing.**
+Opponent names are gated on desaturation, which is what trims the flag and the
+seat badge; the hero is gated on orange, which is a colour the chrome shares.
+`HERO_NAME_W_MAX` sits at 0.80 because 0.50 threw the name itself away at 1x,
+and at 0.95 "an opponent's name bled in from the next plate". 143 of 157 hero
+names read correctly there, so ~9% are wrong — the highest rate of any seat,
+and the hero is the seat every hero-only stat rests on. What would settle it:
+per-seat name error against the hero's known name, split by capture scale.
+
+### How to measure any of this
+
+`scripts/flag_census.py` re-runs the tracker over a `dump_frames.py` cache and
+prints the census per hand — validity, the faults by what they break, records
+that witnessed no action, and how many hands get positioned. Boundaries and the
+name vote are both tracker-side, so two revisions compare in seconds on the
+same frames. `scripts/eval_seats.py` is the per-seat read evaluation.
