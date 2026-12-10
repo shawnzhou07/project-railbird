@@ -974,27 +974,46 @@ describe the session or describe the hands that happened to reconcile.
 - **Pot won, bb/100.** Gate C, unchanged: the pot size is read off the felt,
   not attributed to anybody. Section 11.2 item 4 is the way in.
 
-### Unmeasured on footage
+### Measured, 2026-12-10, ten recordings / 1507 hands
 
-Every number above is exercised on synthetic hands only (`tests/
-test_potshape.py`, 17 tests). No corpus was reachable from the container that
-built this, so what is NOT known is the thing that decides whether the shape
-tier is usable: what share of clean hands pass both gates. `db/stats._ladder`
-already refused on the same two gates, and section 9 counts 51 of 68 clean
-hands failing the pot reconciliation alone, so expect the shaped share to be
-low until section 11.3's accounting leads are chased. The board tier should be
-near 100% regardless, and the gap between the two is the first thing to look
-at on real footage.
+656 clean hands. **164 of them (25%) get a readable shape**, and the gates
+cost the rest in the proportion section 11.3 predicted: **369 hands failed
+the pot reconciliation** and **123 had no corroborated button**. So the shape
+tier is running on a quarter of the clean corpus, and the single reconcile
+fix in 11.3 would take it past 500.
 
----
+    shape           k/164     pot median (BB)
+    walk              13  7.9%       3.1
+    limped            12  7.3%       8.1
+    single-raised    128 78.0%      16.6
+    3bet               9  5.5%      22.3   under min_n
+    4bet+              2  1.2%      34.2   under min_n
 
-## 15. Gate C is shipped, from the stacks rather than from a showdown (2026-12-10)
+    streets (of 656 clean)        pot, all clean hands
+    flop      384  58.5%          median 15.6  p25 6.3  p75 39.6
+    turn      277  42.2%          mean   140.56  (n=650, 6 captions unread)
+    river     200  30.5%
+    showdown  110/609  18.1%      players dealt 8.03, on the flop 2.86
+    ...of flops seen 110/337 32.6%   pace 56.6 hands per table-hour
 
-`railbird/pots.py` attributes the pot, and **Win %, W$SD, W$WSF and bb/100
-are live**. Section 11.2 ranked this fourth and called it "pot attribution
-from stack deltas across the hand boundary"; the ranking was right that it
-needs no new CV, and section 5.8's listing of the whole money family as
-uncosted is now stale.
+78% single-raised against 5.5% 3bet is roughly what 25NL 9-max looks like, so
+the shape rule is not obviously wrong on real hands. **The pot captions are.**
+Single-raised pots have a median of 16.6 BB and a MEAN of 277.91, which is not
+a skewed distribution, it is a handful of misread "Total Pot" captions reading
+an order of magnitude high. That is the same caption the commitments are
+reconciled against, so it is a live suspect for a share of the 369 reconcile
+failures as well -- which makes caption sanity the cheapest accuracy work
+pointing at the most stats, ahead of the two leads in 11.3. 3bet and 4bet+ are
+too thin to quote at all until the gate is widened.
+
+Caveat on the measurement itself: the artifacts in `out/` were written by a
+parser that records four fields this build does not (`SeatCommitment.basis`,
+`Commitments.basis`, `Hand.ingest_version`, `Hand.build_version`), and
+`Hand.from_dict` raised TypeError on the first line of the first file.
+`model._fit` now drops a field this build has no home for, so an artifact
+outlives the parser that wrote it; a REQUIRED field the artifact lacks still
+raises. Without that, this build could not read its own corpus and nothing
+above could be measured.
 
 The quantity is one subtraction:
 
