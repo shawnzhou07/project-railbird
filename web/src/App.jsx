@@ -13,6 +13,7 @@ export default function App() {
         <span className="sub">poker hands from screen recordings</span>
         <nav className="top">
           <NavLink to="/" end>sessions</NavLink>
+          <NavLink to="/me">my stats</NavLink>
           <NavLink to="/opponents">opponents</NavLink>
           <NavLink to="/shape">pot shape</NavLink>
           <NavLink to="/ingest">ingest</NavLink>

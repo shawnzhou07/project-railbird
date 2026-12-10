@@ -3,18 +3,7 @@ import { Link, useParams } from 'react-router-dom'
 import { api } from '../lib/api.js'
 import { useAsync } from '../lib/useAsync.js'
 import { hms, pct, stake } from '../lib/format.js'
-import { Failed, Loading, Pill, PosCell, Stat, StatCell } from '../components.jsx'
-
-// Blocked stats collapse to one row per reason: they are blocked in groups,
-// because each reason is one thing the parser cannot see.
-function byReason(blocked) {
-  const groups = new Map()
-  for (const b of blocked) {
-    if (!groups.has(b.reason)) groups.set(b.reason, [])
-    groups.get(b.reason).push(b.label)
-  }
-  return [...groups]
-}
+import { Battery, Failed, Loading, Pill, Stat } from '../components.jsx'
 
 export default function Opponent() {
   const { id } = useParams()
@@ -86,118 +75,12 @@ export default function Opponent() {
           <span className="dim"> ({stats.dealt} hand{stats.dealt === 1 ? '' : 's'})</span>
         </h2>
 
-        {/* The table size is part of the stat, not a footnote: position is
-            relative to the blinds and the number of players still to act
-            behind you is what VPIP and PFR are a judgement about, so the same
-            number means different things at 6-max and 9-max. */}
-        {stats.table_sizes.length > 1 && (
-          <p className="note"><strong>Table sizes seen:</strong>{' '}
-            {stats.table_sizes.map((t) => (
-              `${t.max_seats ? `${t.max_seats}-max` : 'size unknown'}: ${t.dealt}`
-            )).join(' · ')}. Only {stats.table_size_label} is shown.</p>
-        )}
-
         {!stats.dealt ? (
           <p className="dim">No clean {stats.table_size_label} hands with this
           player dealt in{stats.excluded.other_table_size
             ? `, though ${stats.excluded.other_table_size} were dealt at other table sizes`
             : ''}.</p>
-        ) : (
-          <>
-            <div className="filters">
-              {stats.tabs.map((t) => (
-                <button key={t.key} type="button"
-                  className={`chip ${t.key === tab ? 'on' : ''}`}
-                  onClick={() => setTab(t.key)}>{t.label}</button>
-              ))}
-            </div>
-
-            {stats.tabs.filter((t) => t.key === tab).map((t) => (
-              <div key={t.key}>
-                <table className="grid"><thead><tr>
-                  <th>stat</th>
-                  {/* PT4's format: the rate without a percent sign, then the
-                      counts behind it. See StatCell. */}
-                  <th className="num">value (k/n)</th>
-                </tr></thead><tbody>
-                  {t.stats.map((s) => (
-                    <tr key={s.key}>
-                      <td><strong>{s.label}</strong>
-                        <div className="sub-line dim">{s.note}</div></td>
-                      <td className="num"><StatCell stat={s} /></td>
-                    </tr>
-                  ))}
-                </tbody></table>
-
-                {!!t.note && <p className="note">{t.note}</p>}
-
-                {/* Listed, not hidden, and never as a zero. A zero would read
-                    as "this player never 3-bets" rather than "nobody
-                    watched", and the shape of what is missing is the most
-                    useful thing this page can say about itself. */}
-                <h3 className="blocked-h">Not computed{' '}
-                  <span className="dim">({t.blocked.length})</span></h3>
-                {/* Grouped by reason, not listed one per row. A dozen stats
-                    blocked on the same missing thing is one fact about the
-                    parser, and repeating the sentence twelve times buried
-                    the numbers above it. */}
-                <table className="grid"><tbody>
-                  {byReason(t.blocked).map(([reason, labels]) => (
-                    <tr key={reason}>
-                      <td className="dim">{labels.join(', ')}</td>
-                      <td className="dim">{reason}</td>
-                    </tr>
-                  ))}
-                </tbody></table>
-              </div>
-            ))}
-          </>
-        )}
-
-        <p className="note"><strong>Never a bare percentage.</strong> The
-        counts beside each value are the sample it came from — left is the
-        rate, right is <code>made / opportunities</code>. A value greys out
-        below the hands it would need for even a ±{Math.round(100 * stats.half_width)} point
-        95% interval at that stat&apos;s typical rate, which is a floor on
-        absurdity rather than on usefulness.</p>
-
-        <p className="note"><strong>PFR is a lower bound.</strong> {stats.caveat}</p>
-
-        {/* Positions are COLUMNS and stats are rows, not the other way
-            round: the comparison a positional table exists for is one stat
-            read across the ring, and the stat labels are far too long to be
-            column headers. Order is the order of action, under the gun
-            first, so the row reads the way the hand is played. */}
-        {!!stats.positions.buckets.length && (
-          <>
-            <h3>By position</h3>
-            <table className="grid pos"><thead><tr>
-              <th>stat</th>
-              {stats.positions.buckets.map((b) => (
-                <th key={b.position} className="num">{b.label}
-                  <div className="sub-line dim">{b.dealt}</div></th>
-              ))}
-            </tr></thead><tbody>
-              {stats.positions.stats.map((s, i) => (
-                <tr key={s.key}>
-                  <td><strong>{s.label}</strong></td>
-                  {stats.positions.buckets.map((b) => (
-                    <td key={b.position} className="num">
-                      <PosCell stat={b.stats[i]} /></td>
-                  ))}
-                </tr>
-              ))}
-            </tbody></table>
-          </>
-        )}
-
-        <p className="note"><strong>Position.</strong> {stats.position_note}
-          {!!stats.positions.unpositioned && (
-            <> {stats.positions.unpositioned} seat-hand(s) carry no position
-            and are absent from the split above.</>
-          )}</p>
-
-        <p className="note">{stats.size_note}</p>
+        ) : <Battery stats={stats} tab={tab} onTab={setTab} />}
 
         {(!!stats.excluded.flagged || !!stats.excluded.not_dealt
           || !!stats.excluded.other_table_size) && (
