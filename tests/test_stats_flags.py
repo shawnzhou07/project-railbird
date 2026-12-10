@@ -354,9 +354,19 @@ def test_a_big_blind_calling_an_open_is_not_a_raise():
 
 def test_a_seat_alone_above_the_blind_still_raises():
     """The rung rule is not lost in the repair -- only the blinds move."""
-    rows = _ladder_hand({2: 6.0, 7: 3.0})
+    rows = _ladder_hand({2: 6.0})
     assert (rows[2]["pfr"], rows[2]["pfr_from_money"]) == (1, 1)
-    assert (rows[7]["pfr"], rows[7]["pfr_from_money"]) == (1, 1)
+
+
+def test_only_the_top_rung_names_a_raiser():
+    """A commitment is a FINAL total, so a rung whose raiser moved up off it
+    is gone: seat 2 opened to 3, seat 7 raised to 6, seat 2 called, and the
+    3 that seat 0 called and folded is nowhere in the totals. Seat 0 is alone
+    on it and raised nothing."""
+    rows = _ladder_hand({2: 6.0, 7: 6.0, 0: 3.0})
+    assert rows[0]["pfr"] == 0, "alone below the top is as likely a caller"
+    # And the two on the top rung are not separable by money either.
+    assert rows[2]["pfr"] == 0 and rows[7]["pfr"] == 0
 
 
 def test_no_corroborated_button_means_no_ladder_flag_at_all():

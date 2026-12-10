@@ -401,7 +401,13 @@ def _pfr(hand: m.Hand, seat: int, lad: dict | None) -> tuple[int, int]:
     LESS than the standing bet sits alone on its own rung without being a
     raise. It is rare at these stakes and it is counted.
 
-    CHANGED 2026-12-10: the rung is now read off the TOTAL commitment (see
+    CHANGED 2026-12-10, twice. The rule is now "alone on the TOP rung": a
+    seat alone BELOW it is as likely a caller the next raise left behind as a
+    raiser, because a rung whose raiser moved up off it does not survive into
+    the final totals at all. Found by db/ladder.py, which needed the same
+    attribution and could only make it sound at the top.
+
+    And the rung is now read off the TOTAL commitment (see
     `_ladder`) where it used to be read off the stack FALL, and the two differ
     by one blind for the two blind seats. A big blind calling an open to 3
     falls 2, which was alone on a rung of its own and so was counted here as a
@@ -417,6 +423,16 @@ def _pfr(hand: m.Hand, seat: int, lad: dict | None) -> tuple[int, int]:
         return 0, 0
     total = lad["totals"].get(seat)
     if total is None or total <= 1.0 + commitments.RUNG_TOL:
+        return 0, 0
+    # Only the TOP rung can name its raiser. A commitment is a seat's FINAL
+    # preflop total, so a rung whose raiser moved up off it is gone from the
+    # totals altogether -- open to 3, get 3bet to 10, call, and the 3 never
+    # existed. What is left alone BELOW the top is therefore just as likely a
+    # caller the raise left behind: the seat that called the open to 3 and
+    # folded to the 3bet sits alone on 3 without having raised anything.
+    # Nobody matched the top rung, so nobody called it, so whoever is alone
+    # on it raised it -- and that is the only rung where the argument holds.
+    if total < lad["top"] - commitments.RUNG_TOL:
         return 0, 0
     return (1, 1) if _alone(lad["totals"], total) else (0, 0)
 

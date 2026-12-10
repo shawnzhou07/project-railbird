@@ -29,10 +29,9 @@ built around:
     moved up to the rung above, which leaves a lone CALLER sitting there
     looking exactly like a raiser.
 
-(That is also a live false-positive path in `db/stats._pfr`, which takes any
-seat alone on any voluntary rung as a raiser. Noted, not changed here: it is
-not this change's to make and it only ever over-counts PFR, never the
-opportunity.)
+(That was also a live false-positive path in `db/stats._pfr`, which took any
+seat alone on any voluntary rung as a raiser. It now requires the top rung,
+for the reason below.)
 
 On the top rung the same reasoning is sound in reverse -- nobody matched it,
 so nobody called it, so whoever is there raised it. Which leaves two bases for
