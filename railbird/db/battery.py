@@ -75,6 +75,48 @@ class Rate:
         }
 
 
+class Ratio:
+    """A ratio of two counts, not a proportion: AF and nothing else so far.
+
+    It needs its own kind because the page formats a rate as a percentage and
+    AF is routinely above 1 -- 2.5 shown as "250%" would be read as a bug.
+    Both terms are SUMS over the flag table rather than per-hand flags, so
+    `n` here is the number of calls, which is also the right thing to judge
+    the sample on: the numerator can be large while the denominator is two.
+
+    `min_n` is a stated judgement rather than a derived one. A rate's minimum
+    comes from a binomial interval, which a ratio of two unbounded counts does
+    not have, so the number below is the one PT3 users treat as the point an
+    AF stops moving around, and the note says so.
+    """
+
+    kind = "ratio"
+
+    def __init__(self, key, label, num, den, *, min_n, note=""):
+        self.key, self.label = key, label
+        self.num, self.den = num, den
+        self.min_n, self.note = min_n, note
+
+    def select(self) -> str:
+        both = f"{self.num} IS NOT NULL AND {self.den} IS NOT NULL"
+        return (f"SUM(CASE WHEN {both} THEN {self.num} END) AS {self.key}_k,"
+                f"SUM(CASE WHEN {both} THEN {self.den} END) AS {self.key}_n,"
+                f"SUM(CASE WHEN NOT ({both}) THEN 1 ELSE 0 END)"
+                f" AS {self.key}_unobserved")
+
+    def read(self, row) -> dict:
+        k, n = row[f"{self.key}_k"] or 0, row[f"{self.key}_n"] or 0
+        return {
+            "key": self.key, "label": self.label, "kind": "ratio",
+            "note": self.note,
+            "k": k, "n": n,
+            "value": None if not n else round(k / n, 2),
+            "min_n": self.min_n,
+            "readable": n >= self.min_n,
+            "unobserved": row[f"{self.key}_unobserved"] or 0,
+        }
+
+
 class Count:
     """A plain count. No denominator, so no rate and no minimum sample."""
 
@@ -132,6 +174,26 @@ class Mean:
             "unobserved": 0,
         }
 
+
+# AF, which is a ratio and not a rate, and whose terms come off the replayed
+# round rather than off the badge channel. The old blocked reasons were
+# COUNTS_BIAS preflop and CHECKS per street; the second was simply the wrong
+# reason, since AF = (bets + raises) / calls never touches a check.
+AF_NOTE = (
+    "Aggression factor: (bets + raises) / calls, counted off the REPLAYED "
+    "betting round and not off chip labels. Inside a round that was read "
+    "these counts are exact rather than a lower bound -- the round is read "
+    "only where the money reconciled and every chip was accounted for, so a "
+    "missed bet or a missed call would have refused it. That is what moves "
+    "AF off the blocked list, where it sat because the badge channel "
+    "under-detects bets, raises and calls at different rates and skewed the "
+    "ratio by an unknown factor. AFq stays blocked for a narrower reason: it "
+    "divides by checks too, and a check on a street nobody bet is the one "
+    "action a closed round cannot witness. The sample to judge this on is "
+    "the number of CALLS, shown beside it; 30 is a stated judgement rather "
+    "than a binomial interval, since a ratio of two unbounded counts does "
+    "not have one.")
+AF_MIN_N = 30
 
 ORDER = ("needs the ORDER of actions within a street, which this parser does "
          "not witness for every hand")
@@ -368,6 +430,10 @@ def _street_tab(key, label, letter, saw, fold, fold_opp, saw_typical,
                     "rate is not comparable with a PT3 float. A seat asked "
                     "before the previous bettor gets no opportunity rather "
                     "than a loosely scored one.")] if float_stat else []),
+            Ratio(f"af_{key}", f"AF {label}", f"s.af_{letter}_agg",
+                  f"s.af_{letter}_call", min_n=AF_MIN_N, note=AF_NOTE +
+                  " Counted on this street alone, over the seat-hands whose "
+                  "street replayed."),
             Count(f"path_{key}_read", "Seat-hands read from the replay",
                   f"s.path_{letter}_read",
                   "How many of the seat-hands above rest on this street's "
@@ -402,7 +468,6 @@ def _street_tab(key, label, letter, saw, fold, fold_opp, saw_typical,
             # they need no preflop aggressor and so no preflop money gate.
 
             (f"Bet {label}", CHECKS),
-            (f"AF {label}", CHECKS),
             (f"AFq {label}", CHECKS),
             *extra_blocked,
         ],
@@ -628,6 +693,13 @@ def tabs() -> list[dict]:
                       "commonest causes are two of one seat's falls merging "
                       "between samples and an all-in for less than the "
                       "standing bet."),
+                Ratio("af_p", "AF Preflop", "s.af_p_agg", "s.af_p_call",
+                      min_n=AF_MIN_N, note=AF_NOTE +
+                      " Preflop, so it inherits the preflop gates: the "
+                      "money had to reconcile and the button had to be "
+                      "corroborated before the round could be replayed at "
+                      "all. A blind that matched an open counts as a call, "
+                      "which is PT3's reading too."),
                 Count("vpip_inferred", "VPIP from the flop rule",
                       "s.vpip_inferred",
                       "Of the VPIP hands above, how many were counted because "
@@ -655,7 +727,6 @@ def tabs() -> list[dict]:
                 # rows restricted to one position, and it was only blocked
                 # because nothing was split by position. It now appears in
                 # the positional breakdown, as does every other rate here.
-                ("AF Preflop", COUNTS_BIAS),
                 ("AFq Preflop", CHECKS),
             ],
             "note": COUNTS_NOTE,

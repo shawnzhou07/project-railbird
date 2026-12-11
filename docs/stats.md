@@ -2035,3 +2035,71 @@ Synthetic tests only; no corpus in this container. Four cases in
 `test_facing_a_bet_is_scored_with_no_preflop_aggressor_at_all`, which runs
 the whole family with `aggressor=None` and asserts every cbet column comes
 back None while these come back scored. That is the claim above, pinned.
+
+## 22. AF comes off the replay, and only AFq was ever blocked on checks (2026-12-11)
+
+Aggression factor, `(bets + raises) / calls`, is off the blocked list on
+every street and preflop. Two different reasons were carrying it, and one of
+them was simply wrong:
+
+* **Preflop it was `COUNTS_BIAS`,** and that reason was correct about the
+  channel it was describing. `cnt_<x>_bet`, `cnt_<x>_raise` and
+  `cnt_<x>_call` count what the BADGE channel saw. A chip label is legible on
+  about 13% of lit seat-frames, the three kinds are not under-detected at the
+  same rate, and a ratio of three different lower bounds is skewed by an
+  unknown factor rather than merely noisy. That is a real objection and it
+  still stands against those columns.
+* **Per street it was `CHECKS`,** which AF does not touch. AF has no check in
+  either term. That was a mis-filed reason, in the same family as the three
+  found in section 13.
+
+What makes AF computable is that the replay's counts are not the badge
+channel's. A street or a preflop round is READ only where the seats' falls
+reconciled against the pot and `_closes` accounted for every chip. A missed
+bet or a missed call therefore cannot survive into a round that was read:
+the money would not add up and the round is refused. Inside a round that
+passed, every raise and every call is witnessed, and the ratio over them is
+exact arithmetic rather than a ratio of estimates.
+
+New columns, filled only where the round was read: `af_p_agg` / `af_p_call`
+in `db/ladder` and `af_{f,t,r}_agg` / `_call` in `db/post._af`.
+
+### Zero and None mean different things here, and both appear
+
+A seat in a round that was read gets `0` in both terms unless it raised or
+called. That is a real zero: the seat was asked and stayed passive, which is
+exactly the observation AF is a judgement about. A seat in a street the
+replay REFUSED gets `None` in both, because nothing about it was observed.
+Writing zero there would read as "was asked and stayed passive" on a street
+nobody could read, and it would pull every passive player's AF toward zero
+by exactly the hands the channel failed on. Two of the three new tests in
+`tests/test_post.py` pin that distinction.
+
+### A ratio is not a rate, and the page had no way to show one
+
+`battery.Ratio` is a third display kind beside `Rate` and `Mean`. It exists
+because the page formats a rate as a percentage, and an AF of 2.5 rendered
+as "250%" reads as a bug rather than as a number. `Ratio.read` returns the
+plain quotient to two decimals, with the DENOMINATOR as `n` — the calls,
+which is also the right thing to judge the sample on, since the numerator
+can be large while the denominator is two.
+
+Its `min_n` is 30 and is a **stated judgement, not a derived one**. Every
+other minimum in this file comes from a binomial interval (section 6), which
+a ratio of two unbounded counts does not have. The note on the stat says so
+rather than letting 30 look like it came from the same formula.
+
+`Ratio` is also excluded from the positional breakdown, which takes
+`kind == "rate"` only. That is the right default: nine AF cells off one
+corpus would each rest on a handful of calls.
+
+### AFq stays blocked, for a narrower and truer reason
+
+AFq divides by checks as well, so it counts the one action a closed round
+cannot witness: a check on a street NOBODY bet, where the final level is
+zero, nothing is owed, and a seat that checked is indistinguishable from one
+whose stack was never read. That is the same line section 20 drew for
+check-raise and float, and it is now the ONLY thing standing behind an
+aggression stat. `Bet <street>` stays blocked on the same check.
+
+Synthetic tests only. 382 pass.

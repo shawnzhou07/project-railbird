@@ -145,6 +145,7 @@ FLAGS = ("rfi", "rfi_opp",
          "fold_sb_steal", "fold_sb_steal_opp",
          "steal_success", "steal_success_opp",
          "squeeze", "squeeze_opp",
+         "af_p_agg", "af_p_call",
          "path_read", "path_void")
 
 # Flags only the replay can fill, kept as a set so the fallback can state
@@ -154,7 +155,8 @@ PATH_ONLY = ("p_4bet", "p_4bet_opp", "fold_3bet", "fold_3bet_opp",
              "fold_bb_steal", "fold_bb_steal_opp",
              "fold_sb_steal", "fold_sb_steal_opp",
              "steal_success", "steal_success_opp",
-             "squeeze", "squeeze_opp")
+             "squeeze", "squeeze_opp",
+             "af_p_agg", "af_p_call")
 
 
 def _blank(hand: m.Hand) -> dict[int, dict]:
@@ -379,6 +381,12 @@ def _from_path(out: dict[int, dict], order: list[int],
         # rate keeps meaning what it says.
         out[seat]["open_from_timing"] = 0
         out[seat]["p_3bet_void"] = 0
+        # AF's two terms. Zero, not None: a seat that was asked and never
+        # raised contributes a real zero to the numerator, and a seat that
+        # never called contributes a real zero to the denominator. See
+        # `db/post._af` for why these counts are exact rather than seen.
+        out[seat]["af_p_agg"] = 0
+        out[seat]["af_p_call"] = 0
 
     # How many seats have called since the standing raise was made. A raise
     # over an open that somebody has already called is a squeeze, which is a
@@ -392,8 +400,10 @@ def _from_path(out: dict[int, dict], order: list[int],
             _mark(row, "squeeze", d.kind == paths.RAISE)
         if d.kind == paths.CALL:
             called_since += 1
+            row["af_p_call"] += 1
         elif d.kind == paths.RAISE:
             called_since = 0
+            row["af_p_agg"] += 1
         first_in = (d.turn == 0 and d.raises_standing == 0
                     and d.entered_before == 0 and d.seat != bb_seat)
         if first_in:

@@ -443,3 +443,35 @@ def test_a_street_nobody_bet_asks_neither_question():
                live={3: True, 4: True})
     assert f[3]["fold_bet_f_opp"] is None and f[3]["fold_raise_f_opp"] is None
     assert f[3]["path_f_read"] == 1
+
+
+def test_af_counts_every_raise_and_every_call_in_a_street_that_was_read():
+    """AF was blocked as COUNTS_BIAS, which was about the badge channel.
+
+    Inside a street the replay read there is no bias to correct: the street
+    is read only where the falls reconciled against two captions and every
+    chip was accounted for, so a missed bet or call would have refused it.
+    Seat 3 bets 3, seat 4 makes it 9, seat 3 calls.
+    """
+    f = _flags({"flop": {3: [3.0, 9.0], 4: [9.0]}}, aggressor=None,
+               live={3: True, 4: True})
+    assert f[3]["af_f_agg"] == 1 and f[3]["af_f_call"] == 1, f[3]
+    assert f[4]["af_f_agg"] == 1 and f[4]["af_f_call"] == 0, f[4]
+
+
+def test_a_seat_that_only_checked_contributes_two_real_zeroes_to_af():
+    """Not None. A seat that was asked and neither raised nor called is a
+    real zero in both terms; dropping it would shrink a per-player total's
+    denominator by exactly the passive hands AF is a judgement about."""
+    f = _flags({"flop": {3: [], 4: []}}, aggressor=None,
+               live={3: True, 4: True})
+    assert f[3]["af_f_agg"] == 0 and f[3]["af_f_call"] == 0, f[3]
+
+
+def test_a_street_the_replay_refused_contributes_nothing_to_af():
+    """A void street must leave None, not zero: zero would read as "was
+    asked and stayed passive" on a street nobody could read."""
+    f = _flags({"flop": {3: [5.0], 4: [2.0]}}, aggressor=None,
+               live={3: True, 4: True})
+    assert f[3]["path_f_void"] == 1, f[3]["path_f_void"]
+    assert f[3]["af_f_agg"] is None and f[3]["af_f_call"] is None, f[3]

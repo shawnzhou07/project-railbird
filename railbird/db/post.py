@@ -95,6 +95,8 @@ FLAGS = tuple(
                          ("fold_bet", ""), ("fold_bet", "_opp"),
                          ("call_bet", ""), ("raise_bet", ""),
                          ("fold_raise", ""), ("fold_raise", "_opp"))
+) + tuple(f"af_{letter}_{k}" for letter in LETTERS.values()
+          for k in ("agg", "call")
 ) + tuple(f"float_{letter}{suffix}" for letter in ("t", "r")
           for suffix in ("", "_opp")) + tuple(
     f"path_{letter}_{k}" for letter in LETTERS.values()
@@ -252,6 +254,7 @@ def _score(out: dict[int, dict], letter: str, live: list[int],
         _mark(out[first.seat], f"donk_{letter}", first.kind == paths.RAISE)
 
     _any_bet(out, letter, path)
+    _af(out, letter, path)
     _check_raise(out, letter, path)
     if letter in ("t", "r") and prev is not None:
         _float(out, letter, path, prev)
@@ -287,6 +290,42 @@ def _any_bet(out: dict[int, dict], letter: str, path: paths.Path) -> None:
                 d.kind == paths.RAISE or row.get(f"raise_bet_{letter}") == 1)
         elif d.raises_standing >= 2:
             _mark(row, f"fold_raise_{letter}", d.kind == paths.FOLD)
+
+
+def _af(out: dict[int, dict], letter: str, path: paths.Path) -> None:
+    """AF's two terms, counted off the replay instead of off the badges.
+
+    AF is (bets + raises) / calls. It was blocked as COUNTS_BIAS, and that
+    reason was about the badge channel: `cnt_<x>_bet` and friends count what
+    was SEEN, a chip label is legible on about 13% of lit seat-frames, and
+    bets, raises and calls are not under-detected at the same rate -- so the
+    ratio was skewed by an unknown factor rather than merely noisy.
+
+    Inside a street the replay read, those counts are not a lower bound. The
+    street is read only where the seats' falls reconciled against the
+    difference of two pot captions and `_closes` accounted for every chip, so
+    a missed bet or a missed call makes the money not add up and the street is
+    refused. Every call and every raise in a street that passed is therefore
+    witnessed, and the ratio over them is exact arithmetic.
+
+    What this does NOT fix is AFq, which divides by checks as well. A check on
+    a street nobody bet is the one action the self-check cannot see, so AFq
+    stays blocked -- a narrower and truer reason than AF's was. AF never
+    touches a check.
+
+    Both counts are 0 rather than None for a seat in a read street: a seat
+    that was asked and did neither contributes a real zero, and dropping it to
+    None would quietly shrink the denominator of a per-player total.
+    """
+    for seat in {d.seat for d in path.decisions}:
+        row = out[seat]
+        row[f"af_{letter}_agg"] = 0
+        row[f"af_{letter}_call"] = 0
+    for d in path.decisions:
+        if d.kind == paths.RAISE:
+            out[d.seat][f"af_{letter}_agg"] += 1
+        elif d.kind == paths.CALL:
+            out[d.seat][f"af_{letter}_call"] += 1
 
 
 def _check_raise(out: dict[int, dict], letter: str, path: paths.Path) -> None:

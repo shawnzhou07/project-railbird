@@ -311,6 +311,14 @@ CREATE TABLE IF NOT EXISTS hand_player_stats (
     -- decision from a plain 3bet -- dead money in the pot and two players to
     -- get through -- so it is counted separately rather than folded in.
     squeeze         INTEGER,  squeeze_opp     INTEGER,
+    -- AF's two terms, counted off the replayed round rather than off the
+    -- badge channel: (bets + raises) / calls. Exact inside a street or a
+    -- preflop round that was READ, because a missed bet or call would stop
+    -- the money reconciling and the round would be refused. These are counts
+    -- and not flags, so they sum across hands. AFq is NOT here: it divides
+    -- by checks too, and a check on a street nobody bet is the one action
+    -- the self-check cannot see. See db/post._af.
+    af_p_agg        INTEGER,  af_p_call       INTEGER,
     path_read       INTEGER,
     path_void       INTEGER,
 
@@ -386,6 +394,9 @@ CREATE TABLE IF NOT EXISTS hand_player_stats (
     -- the rate is not comparable with it. See db/post._float.
     float_t         INTEGER,  float_t_opp     INTEGER,
     float_r         INTEGER,  float_r_opp     INTEGER,
+    af_f_agg        INTEGER,  af_f_call       INTEGER,
+    af_t_agg        INTEGER,  af_t_call       INTEGER,
+    af_r_agg        INTEGER,  af_r_call       INTEGER,
     path_f_read     INTEGER,  path_f_void     INTEGER,
     path_t_read     INTEGER,  path_t_void     INTEGER,
     path_r_read     INTEGER,  path_r_void     INTEGER,
