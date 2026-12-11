@@ -314,6 +314,31 @@ def _street_tab(key, label, letter, saw, fold, fold_opp, saw_typical,
             Rate(f"raise_cbet_{key}", f"Raise {label} CBet",
                  f"s.raise_cbet_{letter}", f"s.fold_cbet_{letter}_opp", 0.10,
                  STREET_NOTE + " Same denominator as the two above."),
+            Rate(f"fold_bet_{key}", f"Fold to {label} Bet",
+                 f"s.fold_bet_{letter}", f"s.fold_bet_{letter}_opp", 0.45,
+                 STREET_NOTE +
+                 " Facing a bet from ANYONE on this street. Wider than Fold "
+                 "to CBet on two counts: every bettor rather than one, and "
+                 "no preflop aggressor has to be named -- so a street scores "
+                 "here on hands whose preflop money never reconciled, which "
+                 "is the larger of the two effects. The cbet version is the "
+                 "subset where the bettor was the previous street's "
+                 "aggressor."),
+            Rate(f"call_bet_{key}", f"Call {label} Bet",
+                 f"s.call_bet_{letter}", f"s.fold_bet_{letter}_opp", 0.42,
+                 STREET_NOTE + " Same denominator as Fold to Bet and Raise "
+                 "Bet: the three answers to one question, summing to the "
+                 "opportunity."),
+            Rate(f"raise_bet_{key}", f"Raise {label} Bet",
+                 f"s.raise_bet_{letter}", f"s.fold_bet_{letter}_opp", 0.11,
+                 STREET_NOTE + " Same denominator as the two above."),
+            Rate(f"fold_raise_{key}", f"Fold to {label} Raise",
+                 f"s.fold_raise_{letter}", f"s.fold_raise_{letter}_opp", 0.50,
+                 STREET_NOTE +
+                 " Facing a RAISE rather than a bet. Its own denominator and "
+                 "not part of the three above, because a seat that called a "
+                 "bet and then faced a raise has been asked twice and the "
+                 "two answers are different facts about it."),
             Rate(f"donk_{key}", f"Donk {label}", f"s.donk_{letter}",
                  f"s.donk_{letter}_opp", 0.08, STREET_NOTE +
                  " The FIRST seat to act betting into an aggressor still to "
@@ -368,12 +393,15 @@ def _street_tab(key, label, letter, saw, fold, fold_opp, saw_typical,
             # CBet, Fold to CBet and Donk moved out of this list and into the
             # stats above: what blocked them was per-street money, not a
             # detector (railbird/db/post.py).
+            #
+            # Fold to Bet, Call Bet, Raise Bet and Fold to Raise followed
+            # them, and ORDER had stopped being the reason the moment the
+            # replay landed: `raises_standing` on a decision IS the order,
+            # and it is the same field the cbet family was already reading.
+            # They are worth more than that family rather than less, because
+            # they need no preflop aggressor and so no preflop money gate.
 
             (f"Bet {label}", CHECKS),
-            (f"Fold to {label} Bet", ORDER),
-            (f"Call {label} Bet", ORDER),
-            (f"Raise {label} Bet", ORDER),
-            (f"Fold to {label} Raise", ORDER),
             (f"AF {label}", CHECKS),
             (f"AFq {label}", CHECKS),
             *extra_blocked,

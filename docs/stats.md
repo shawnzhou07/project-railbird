@@ -1971,3 +1971,67 @@ AND replays AND contains a bet, which is the conjunction both stats need.
 `scripts/flag_census.py` over the stored `out/*.notes.jsonl.gz` would answer
 it, and it was not run because the corpus is on the user's machine and a
 re-parse of all 23 recordings was occupying it.
+
+## 21. Fold to Bet, Call, Raise and Fold to Raise: ORDER stopped being the reason (2026-12-11)
+
+Four stats per street, twelve in all, were on the blocked list against
+`ORDER`:
+
+    Fold to Flop Bet      Call Flop Bet      Raise Flop Bet
+    Fold to Flop Raise    ...and the turn and river versions
+
+That reason went stale the moment the betting-round replay landed (section
+16). A decision carries `raises_standing`, which IS the order: 0 means
+nobody has bet yet, 1 means facing a bet, 2 or more means facing a raise.
+It is the same field `_score` was already reading to find a continuation
+bet, so these were blocked on a sentence rather than on a missing fact.
+
+### They are worth MORE than the cbet family, not less
+
+The obvious reading is that these are the cbet stats with a looser name, and
+that is backwards. A continuation bet needs the previous street's aggressor
+named. Preflop that aggressor comes from `ladder.replay`, which needs the
+preflop money to reconcile AND a corroborated button — the two gates that
+section 16.4 measured as the ceiling on everything, 164 hands of 1507. So
+`cbet_f` and its three answers are withheld on every hand whose preflop did
+not reconcile, even when the flop's own money reconciled perfectly.
+
+`_any_bet` asks only that THIS street's commitments reconciled against the
+difference of two pot captions and that its own round replayed. It still
+needs the button, for the walk order, but it needs no preflop ladder and no
+preflop reconciliation. Given that the preflop overshoot alone refuses about
+38% of clean hands (section 17.7, `/overshoot.md`), that is the larger of
+the two widenings; "every bettor rather than one" is the smaller.
+
+So `fold_bet_f` should carry strictly more seat-hands than `fold_cbet_f`,
+and the ratio between them is a free measurement of what the preflop gates
+cost the postflop battery. `scripts/path_census.py` now reports both.
+
+### Two questions, not one
+
+Fold, call and raise to a bet share `fold_bet_<x>_opp`, for the reason the
+cbet family shares its denominator: they are the three answers to one
+question and they sum to the opportunity, so a reader sees where the rest of
+the mass went instead of one share of it.
+
+Facing a RAISE gets its own denominator. A seat that called a bet and then
+faced a raise has been asked twice, and the two answers are different facts
+about it — averaging them would describe neither. This is also why the
+cbet family deliberately scores only decisions where `bettor == aggressor`:
+a fold to a donk bet and a fold to a raise of the continuation bet are
+different questions that were never in that denominator either.
+
+### What is still blocked here, and why it is a different reason
+
+`Bet <street>` and the aggression frequencies stay blocked on `CHECKS`, and
+nothing in this section touches them. They need a check on a street NOBODY
+bet, where the final level is zero, nothing is owed, and a seat that checked
+is indistinguishable from one whose stack was never read. Every stat shipped
+here requires a bet on the street by definition, so none of them rests on
+that check — the same argument as section 20.
+
+Synthetic tests only; no corpus in this container. Four cases in
+`tests/test_post.py`, the load-bearing one being
+`test_facing_a_bet_is_scored_with_no_preflop_aggressor_at_all`, which runs
+the whole family with `aggressor=None` and asserts every cbet column comes
+back None while these come back scored. That is the claim above, pinned.

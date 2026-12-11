@@ -39,7 +39,8 @@ PRE_RATES = ("rfi", "p_3bet", "p_4bet", "fold_3bet", "cold_call",
              "steal_att", "steal_success", "fold_bb_steal", "fold_sb_steal",
              "pfr", "vpip", "limp")
 POST_RATES = (tuple(f"{n}_{s}" for s in "ftr"
-                    for n in ("cbet", "fold_cbet", "donk", "checkraise"))
+                    for n in ("cbet", "fold_cbet", "donk", "checkraise",
+                              "fold_bet", "fold_raise"))
               + ("float_t", "float_r"))
 
 

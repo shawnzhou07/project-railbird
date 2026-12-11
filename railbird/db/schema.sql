@@ -341,6 +341,14 @@ CREATE TABLE IF NOT EXISTS hand_player_stats (
     -- aggression FREQUENCIES, which need a check on a street nobody bet,
     -- still are. db/post._check_raise carries the argument.
     checkraise_f    INTEGER,  checkraise_f_opp INTEGER,
+    -- Facing a bet from ANYONE, and facing a raise. Fold, call and raise
+    -- share fold_bet_f_opp; facing a raise is a second question and carries
+    -- its own. Wider than the cbet columns above, which need the preflop
+    -- aggressor named and so inherit the preflop money gates -- these need
+    -- only this street's own money and replay. See db/post._any_bet.
+    fold_bet_f      INTEGER,  fold_bet_f_opp  INTEGER,
+    call_bet_f      INTEGER,  raise_bet_f     INTEGER,
+    fold_raise_f    INTEGER,  fold_raise_f_opp INTEGER,
     cbet_t          INTEGER,  cbet_t_opp      INTEGER,
     fold_cbet_t     INTEGER,  fold_cbet_t_opp INTEGER,
     -- Call and raise share fold_cbet_t_opp: they are the three
@@ -348,6 +356,14 @@ CREATE TABLE IF NOT EXISTS hand_player_stats (
     call_cbet_t     INTEGER,  raise_cbet_t  INTEGER,
     donk_t          INTEGER,  donk_t_opp      INTEGER,
     checkraise_t    INTEGER,  checkraise_t_opp INTEGER,
+    -- Facing a bet from ANYONE, and facing a raise. Fold, call and raise
+    -- share fold_bet_t_opp; facing a raise is a second question and carries
+    -- its own. Wider than the cbet columns above, which need the preflop
+    -- aggressor named and so inherit the preflop money gates -- these need
+    -- only this street's own money and replay. See db/post._any_bet.
+    fold_bet_t      INTEGER,  fold_bet_t_opp  INTEGER,
+    call_bet_t      INTEGER,  raise_bet_t     INTEGER,
+    fold_raise_t    INTEGER,  fold_raise_t_opp INTEGER,
     cbet_r          INTEGER,  cbet_r_opp      INTEGER,
     fold_cbet_r     INTEGER,  fold_cbet_r_opp INTEGER,
     -- Call and raise share fold_cbet_r_opp: they are the three
@@ -355,6 +371,14 @@ CREATE TABLE IF NOT EXISTS hand_player_stats (
     call_cbet_r     INTEGER,  raise_cbet_r  INTEGER,
     donk_r          INTEGER,  donk_r_opp      INTEGER,
     checkraise_r    INTEGER,  checkraise_r_opp INTEGER,
+    -- Facing a bet from ANYONE, and facing a raise. Fold, call and raise
+    -- share fold_bet_r_opp; facing a raise is a second question and carries
+    -- its own. Wider than the cbet columns above, which need the preflop
+    -- aggressor named and so inherit the preflop money gates -- these need
+    -- only this street's own money and replay. See db/post._any_bet.
+    fold_bet_r      INTEGER,  fold_bet_r_opp  INTEGER,
+    call_bet_r      INTEGER,  raise_bet_r     INTEGER,
+    fold_raise_r    INTEGER,  fold_raise_r_opp INTEGER,
     -- Called last street's bet, then bet this one after its bettor checked.
     -- Turn and river only: there is no street before the flop whose bet
     -- could have been called. The denominator requires the previous bettor to

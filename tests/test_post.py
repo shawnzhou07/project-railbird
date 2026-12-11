@@ -396,3 +396,50 @@ def test_a_replay_that_folds_a_seat_the_next_street_still_sees_is_refused():
     assert f[4]["path_f_void"] == 1, f[4]
     assert f[4]["cbet_f_opp"] is None and f[4]["fold_cbet_f"] is None, f[4]
     print("false fold               ok (presence refuses the street)")
+
+
+def test_facing_a_bet_is_scored_with_no_preflop_aggressor_at_all():
+    """The whole point of this family, and why it is worth more than the
+    cbet one rather than less.
+
+    A continuation bet needs the PREFLOP aggressor named, so it inherits the
+    preflop money gates and the whole preflop ladder. Facing a bet needs only
+    this street's own money and its own replay, so it scores on a hand whose
+    preflop never reconciled -- here `aggressor=None`, which withholds every
+    cbet column and leaves this one intact.
+    """
+    f = _flags({"flop": {3: [2.5]}}, aggressor=None,
+               live={3: True, 4: "flop"})
+    assert f[3]["cbet_f_opp"] is None, "no aggressor, so no cbet question"
+    assert f[4]["fold_cbet_f_opp"] is None
+    assert f[4]["fold_bet_f"] == 1 and f[4]["fold_bet_f_opp"] == 1, f[4]
+    assert f[3]["fold_bet_f_opp"] is None, "the bettor faced nothing"
+
+
+def test_fold_call_and_raise_to_a_bet_share_the_one_denominator():
+    f = _flags({"flop": {3: [2.5], 4: [2.5]}}, aggressor=None,
+               live={3: True, 4: True})
+    assert f[4]["fold_bet_f"] == 0 and f[4]["fold_bet_f_opp"] == 1, f[4]
+    assert f[4]["call_bet_f"] == 1 and f[4]["raise_bet_f"] == 0, f[4]
+
+
+def test_facing_a_raise_is_a_second_question_with_its_own_denominator():
+    """Seat 3 bets 3, seat 4 makes it 9, seat 3 folds.
+
+    Seat 3 has been asked twice and the two answers are different facts about
+    it: it was not folding to a bet, it was folding to a raise. Putting both
+    in one denominator would average them.
+    """
+    f = _flags({"flop": {3: [3.0], 4: [9.0]}}, aggressor=None,
+               live={3: "flop", 4: True})
+    assert f[3]["fold_raise_f"] == 1 and f[3]["fold_raise_f_opp"] == 1, f[3]
+    assert f[3]["fold_bet_f_opp"] is None, "seat 3 opened the betting"
+    assert f[4]["raise_bet_f"] == 1 and f[4]["fold_bet_f"] == 0, f[4]
+    assert f[4]["fold_raise_f_opp"] is None, "seat 4 faced no raise"
+
+
+def test_a_street_nobody_bet_asks_neither_question():
+    f = _flags({"flop": {3: [], 4: []}}, aggressor=None,
+               live={3: True, 4: True})
+    assert f[3]["fold_bet_f_opp"] is None and f[3]["fold_raise_f_opp"] is None
+    assert f[3]["path_f_read"] == 1
