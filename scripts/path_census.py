@@ -37,7 +37,17 @@ from railbird.export import read_hands                        # noqa: E402
 
 PRE_RATES = ("rfi", "p_3bet", "p_4bet", "fold_3bet", "cold_call",
              "steal_att", "steal_success", "fold_bb_steal", "fold_sb_steal",
+             "squeeze",
+             # The rest of the questions the same replay answers, added once
+             # the first census showed the replay closing (docs/stats.md 21).
+             "fold_rfi", "defend_bb", "defend_sb", "fold_4bet", "call_3bet",
+             "fold_squeeze", "isolate", "over_limp",
+             "p_3bet_ip", "p_3bet_oop",
              "pfr", "vpip", "limp")
+
+# Amounts rather than rates: reported as a mean over the seat-hands that have
+# one, since there is no denominator to put them over.
+PRE_SIZES = ("open_size", "p_3bet_size", "p_3bet_mult")
 POST_RATES = (tuple(f"{n}_{s}" for s in "ftr"
                     for n in ("cbet", "fold_cbet", "donk", "checkraise"))
               + ("float_t", "float_r"))
@@ -52,6 +62,7 @@ def main(argv: list[str]) -> int:
     hands = [h for f in files for h in read_hands(f)]
     c: Counter[str] = Counter()
     rates: dict[str, list[int]] = {k: [0, 0] for k in PRE_RATES + POST_RATES}
+    sizes: dict[str, list[float]] = {k: [] for k in PRE_SIZES}
 
     for h in hands:
         c["hands"] += 1
@@ -119,12 +130,16 @@ def main(argv: list[str]) -> int:
                 if num is not None and den is not None:
                     rates[key][0] += num
                     rates[key][1] += den
+            for key in sizes:
+                if row.get(key) is not None:
+                    sizes[key].append(row[key])
 
-    _report(c, rates)
+    _report(c, rates, sizes)
     return 0
 
 
-def _report(c: Counter, rates: dict[str, list[int]]) -> None:
+def _report(c: Counter, rates: dict[str, list[int]],
+            sizes: dict[str, list[float]] | None = None) -> None:
     print(f"{c['hands']} hands, {c['clean']} clean\n")
     print("GATES (clean hands)")
     for k in ("clean, positioned", "clean, commitments reconciled",
@@ -145,6 +160,11 @@ def _report(c: Counter, rates: dict[str, list[int]]) -> None:
     for k, (num, den) in rates.items():
         pct = f"{100 * num / den:5.1f}%" if den else "    --"
         print(f"  {k:18} {num:6} / {den:6}  {pct}")
+    if sizes:
+        print("\nSIZES (mean over the seat-hands that have one, in bb)")
+        for k, vals in sizes.items():
+            mean = f"{sum(vals) / len(vals):6.2f}" if vals else "    --"
+            print(f"  {k:18} {mean}  over {len(vals)}")
     print("\nA denominator of 0 means the gate above it never opened, not "
           "that nobody had the chance.")
 

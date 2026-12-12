@@ -482,12 +482,19 @@ def tabs() -> list[dict]:
                      "ahead of the opener cannot have cold-called a raise "
                      "that had not happened yet, so any chips in front of it "
                      "got there by limping, and a limp closes the first-in "
-                     "window. KNOWN UNDERCOUNT, not yet measured: an opener "
-                     "that gets 3bet and calls leaves the same amounts as a "
-                     "limper that called a raise, and the limped reading is "
-                     "the one taken -- so a raise first in is scored 0 on "
-                     "those hands. It is the one wrong answer in this family "
-                     "rather than an absent one."),
+                     "window. KNOWN UNDERCOUNT, and only on the hands that "
+                     "fall back to the money-only reading: an opener that "
+                     "gets 3bet and calls leaves the same amounts as a limper "
+                     "that called a raise, so a raise first in is scored 0 "
+                     "there. Where the REPLAY closes -- which is where this "
+                     "rate now mostly comes from -- the trajectory shows the "
+                     "open and the 3bet as two levels of one seat and the two "
+                     "hands are read apart, so the undercount is gone. "
+                     "Refusing the shape in the fallback instead was tried "
+                     "and is worse: the same amounts are every ordinary "
+                     "open-and-called hand, so it would leave only the opens "
+                     "nobody called. 'Opens placed by timing' below counts "
+                     "what is left resting on it."),
                 Rate("p_3bet", "3Bet Preflop", "s.p_3bet", "s.p_3bet_opp",
                      0.07, LADDER_NOTE +
                      " The denominator is the open's whole audience, which is "
@@ -555,6 +562,80 @@ def tabs() -> list[dict]:
                      " The same, for the small blind, and only against a "
                      "steal from the cutoff or the button -- the small blind "
                      "cannot be stolen from by itself."),
+                Rate("fold_rfi", "Fold to Open", "s.fold_rfi",
+                     "s.fold_rfi_opp", 0.75, PATH_NOTE +
+                     " The same decision Cold Call scores, answered the "
+                     "other way: a non-blind seat asked with one raise "
+                     "standing and nothing of its own in. Widest denominator "
+                     "in this family, since most seats dealt a hand face "
+                     "exactly this. The blinds are not in it -- their money "
+                     "was posted and their price is different, which is what "
+                     "the two Defend rates are for."),
+                Rate("defend_bb", "BB Defend vs Open", "s.defend_bb",
+                     "s.defend_bb_opp", 0.35, PATH_NOTE +
+                     " The big blind not folding -- calling or raising -- "
+                     "against ANY open rather than against a steal only. "
+                     "Wider than Fold BB to Steal by every open from early "
+                     "position, and it is the version players quote."),
+                Rate("defend_sb", "SB Defend vs Open", "s.defend_sb",
+                     "s.defend_sb_opp", 0.25, PATH_NOTE +
+                     " The same for the small blind, which defends less "
+                     "because it is out of position to everyone."),
+                Rate("fold_4bet", "Fold to 4Bet", "s.fold_4bet",
+                     "s.fold_4bet_opp", 0.50, PATH_NOTE +
+                     " One rung up from Fold to PF 3Bet and asked of the seat "
+                     "that 3BET: it raised, got raised back, and had to "
+                     "answer."),
+                Rate("call_3bet", "Call 3Bet", "s.call_3bet",
+                     "s.call_3bet_opp", 0.25, PATH_NOTE +
+                     " Facing a 3bet and calling it, asked of every seat "
+                     "rather than of the opener alone -- so it is NOT the "
+                     "complement of Fold to PF 3Bet, which is the opener's "
+                     "question only."),
+                Rate("fold_squeeze", "Fold to Squeeze", "s.fold_squeeze",
+                     "s.fold_squeeze_opp", 0.60, PATH_NOTE +
+                     " The cold caller raised off its call. Same price as a "
+                     "3bet and a different question: it has chips in already, "
+                     "there is dead money in the pot, and the opener is still "
+                     "to speak. The opener's own answer is Fold to PF 3Bet."),
+                Rate("isolate", "Isolate vs Limpers", "s.isolate",
+                     "s.isolate_opp", 0.20, PATH_NOTE +
+                     " Raising with limpers in and no raise yet. RFI's window "
+                     "shuts at the first limp, so without this flag the raise "
+                     "over limpers was missing from the battery entirely -- "
+                     "the replay separates it from an open for nothing, since "
+                     "it knows the standing bet was still one big blind."),
+                Rate("over_limp", "Over-limp", "s.over_limp",
+                     "s.over_limp_opp", 0.15, PATH_NOTE +
+                     " Limping behind a limper. The denominator is the same "
+                     "decision Isolate scores, and the first limper is not in "
+                     "it -- that seat had a first-in chance and is counted "
+                     "under RFI."),
+                Rate("p_3bet_ip", "3Bet IP", "s.p_3bet_ip",
+                     "s.p_3bet_ip_opp", 0.07, PATH_NOTE +
+                     " 3Bet, restricted to seats that will act AFTER the "
+                     "opener once the flop comes down. One bit off the order "
+                     "the replay already walked: postflop the ring starts at "
+                     "the small blind, so the comparison is arithmetic."),
+                Rate("p_3bet_oop", "3Bet OOP", "s.p_3bet_oop",
+                     "s.p_3bet_oop_opp", 0.06, PATH_NOTE +
+                     " The other half, which is mostly the blinds. The two "
+                     "together are 3Bet Preflop exactly."),
+                Mean("open_size", "Open size (bb)", "s.open_size",
+                     sd=1.2, half_width=0.25, note=PATH_NOTE +
+                     " What the open was TO, in big blinds, averaged over the "
+                     "opens this seat made. An amount rather than a rate, and "
+                     "the only family here that needs no attribution beyond "
+                     "the one the replay already did -- the trajectory holds "
+                     "every rung's level."),
+                Mean("p_3bet_size", "3Bet size (bb)", "s.p_3bet_size",
+                     sd=4.0, half_width=1.0, note=PATH_NOTE +
+                     " What the 3bet was TO, in big blinds."),
+                Mean("p_3bet_mult", "3Bet as x the open", "s.p_3bet_mult",
+                     sd=1.0, half_width=0.25, note=PATH_NOTE +
+                     " The 3bet divided by the open it raised, which is how "
+                     "sizing is actually discussed and is comparable across "
+                     "stakes and across open sizes."),
                 Count("cnt_p_raise", "Raises seen", "s.cnt_p_raise"),
                 Count("cnt_p_call", "Calls seen", "s.cnt_p_call"),
                 Count("cnt_p_fold", "Folds seen", "s.cnt_p_fold"),

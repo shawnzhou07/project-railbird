@@ -62,6 +62,17 @@ not replay scores NOBODY, and the count of refusals is reported beside the
 rate. `db/queries.py` reports only what the records witness, and says so
 on the page.
 
+The whole preflop battery now RUNS on footage, and what turned it on was a
+`pipeline.rebuild` rather than a re-parse: everything downstream of the frame,
+the commitment trajectory included, is rebuilt from the stored
+`out/*.notes.jsonl.gz` in about ten seconds a recording. Reach for that
+before re-parsing anything -- the artifacts are the cheap layer, the video is
+not (docs/stats.md 21). On 13 recordings the replay closes 159 of the 167
+gated hands that have a trajectory, and the ten stats that were one line each
+off the same walk ship with it: Fold to Open, BB/SB Defend vs an open,
+Isolate, Over-limp, Call 3Bet, Fold to 4Bet, Fold to Squeeze, 3Bet IP/OOP and
+the open/3bet sizing family.
+
 Still blocked, and on evidence rather than on wiring: the aggression
 FREQUENCY, which counts checks on streets NOBODY bet -- there the final
 level is zero, nothing is left owing, and a seat that checked is
@@ -70,6 +81,13 @@ float were listed here on the same grounds and should not have been: both
 require a bet on the street by definition, and a check inside a street
 whose money reconciled and whose replay closed is WITNESSED rather than
 inferred (docs/stats.md 20). Inter-action timing is still v1.5.
+
+RFI's one wrong answer -- an opener that gets 3bet and calls reading as a
+limper -- is fixed by the replay and NOT by a gate in the fallback. Refusing
+the ambiguous shape there was tried and reverted: it is every ordinary
+open-and-called hand, so voiding it keeps only the opens nobody called. Do
+not re-litigate that; `open_from_timing` counts what still rests on it
+(docs/stats.md 21.4).
 
 **v3 — assisted review**
 Ask questions over the corpus ("any hands that stand out against this

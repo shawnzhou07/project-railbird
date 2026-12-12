@@ -322,3 +322,118 @@ def test_a_raise_over_a_called_open_is_a_squeeze_and_not_just_a_3bet():
     assert f[MP]["squeeze_opp"] is None and f[MP]["p_3bet_opp"] == 1
     # And the seats behind the squeeze are facing two raises, not one.
     assert f[BTN]["squeeze_opp"] is None and f[BTN]["p_4bet_opp"] == 1
+
+
+# ------------------------------------- the questions the same walk also answers
+
+def test_folding_to_an_open_shares_cold_calls_denominator_and_skips_the_blinds():
+    """Fold to an open is the same decision cold call scores, answered the
+    other way -- so the two must agree about who was ASKED.
+
+    UTG opens to 3, MP calls, everyone else folds. The seat in between folded
+    to the open and the seat behind it called it; both faced one raise with
+    nothing of their own in. The blinds are in neither: their money was
+    posted, and what they face is a different price, which is what Defend is
+    for.
+    """
+    f = _flags(_hand({UTG: [3.0], MP: [3.0]}))
+    assert (f[UTG1]["fold_rfi"], f[UTG1]["fold_rfi_opp"]) == (1, 1)
+    assert (f[MP]["fold_rfi"], f[MP]["fold_rfi_opp"]) == (0, 1)
+    assert (f[MP]["cold_call"], f[MP]["cold_call_opp"]) == (1, 1)
+    assert f[UTG]["fold_rfi_opp"] is None        # the opener is not asked
+    assert all(f[s]["fold_rfi_opp"] is None for s in (SB, BB))
+
+
+def test_a_blind_defends_against_any_open_not_only_against_a_steal():
+    """The wider denominator, and the version players quote.
+
+    The steal pair asks what the blinds do against late position. This asks
+    what they do with their own money against ANY open, so UTG's raise -- which
+    is not a steal and gives neither blind a steal opportunity -- still counts
+    here.
+    """
+    f = _flags(_hand({UTG: [3.0], MP: [3.0]}))
+    assert (f[BB]["defend_bb"], f[BB]["defend_bb_opp"]) == (0, 1)
+    assert (f[SB]["defend_sb"], f[SB]["defend_sb_opp"]) == (0, 1)
+    assert f[BB]["fold_bb_steal_opp"] is None    # UTG cannot steal
+    assert f[SB]["fold_sb_steal_opp"] is None
+    # And defending is not folding: a call scores a 1.
+    g = _flags(_hand({UTG: [3.0], BB: [3.0]}))
+    assert (g[BB]["defend_bb"], g[BB]["defend_bb_opp"]) == (1, 1)
+
+
+def test_raising_over_limpers_is_an_isolation_and_calling_is_an_over_limp():
+    """Neither is RFI, and that is the point of having them.
+
+    UTG limps, MP limps behind, CO raises to 4. RFI's window shut when UTG
+    entered, so without these two flags the second limp and the raise over
+    them both vanish from the battery -- the replay separates them from an
+    open for nothing, since it knows the standing bet was still one big blind.
+    """
+    f = _flags(_hand({UTG: [1.0], MP: [1.0], CO: [4.0]}))
+    assert (f[CO]["isolate"], f[CO]["isolate_opp"]) == (1, 1)
+    assert f[CO]["rfi_opp"] is None              # not first in
+    assert (f[MP]["over_limp"], f[MP]["over_limp_opp"]) == (1, 1)
+    assert (f[MP]["isolate"], f[MP]["isolate_opp"]) == (0, 1)
+    # The FIRST limper had a first-in chance instead, and declined it.
+    assert f[UTG]["over_limp_opp"] is None
+    assert (f[UTG]["rfi"], f[UTG]["rfi_opp"]) == (0, 1)
+
+
+def test_the_3bettor_answering_a_4bet_is_asked_the_same_way_the_opener_is():
+    """One rung up from Fold to 3Bet, and asked only of the seat that 3bet.
+
+    UTG opens to 3, CO 3bets to 10, UTG 4bets to 30, CO folds. The opener
+    faced the 3bet and raised it, so it scores a 0 for folding to one; the
+    3bettor faced the 4bet and folded.
+    """
+    f = _flags(_hand({UTG: [3.0, 30.0], CO: [10.0]}))
+    assert (f[CO]["fold_4bet"], f[CO]["fold_4bet_opp"]) == (1, 1)
+    assert (f[UTG]["p_4bet"], f[UTG]["p_4bet_opp"]) == (1, 1)
+    assert (f[UTG]["fold_3bet"], f[UTG]["fold_3bet_opp"]) == (0, 1)
+    assert f[CO]["fold_3bet_opp"] is None        # it did not open
+
+
+def test_folding_to_a_squeeze_is_not_folding_to_a_3bet():
+    """Same price, different question, so they get different denominators.
+
+    UTG opens to 3, MP cold-calls, CO squeezes to 12, both fold. The opener
+    answers a 3bet; the cold caller answers a squeeze, with dead money in the
+    pot and two players already in front of it.
+    """
+    f = _flags(_hand({UTG: [3.0], MP: [3.0], CO: [12.0]}))
+    assert (f[CO]["squeeze"], f[CO]["squeeze_opp"]) == (1, 1)
+    assert (f[MP]["fold_squeeze"], f[MP]["fold_squeeze_opp"]) == (1, 1)
+    assert (f[UTG]["fold_3bet"], f[UTG]["fold_3bet_opp"]) == (1, 1)
+    assert f[UTG]["fold_squeeze_opp"] is None    # the opener, not a caller
+    assert f[MP]["fold_3bet_opp"] is None
+
+
+def test_a_3bet_is_split_by_whether_it_will_act_after_the_opener():
+    """One bit off the order the replay already walked.
+
+    The cutoff 3betting UTG will be last to speak on every street after this
+    one; the big blind doing it will be first. Postflop the ring starts at the
+    small blind, which is the only arithmetic involved.
+    """
+    f = _flags(_hand({UTG: [3.0], CO: [10.0]}))
+    assert (f[CO]["p_3bet_ip"], f[CO]["p_3bet_ip_opp"]) == (1, 1)
+    assert f[CO]["p_3bet_oop_opp"] is None
+    g = _flags(_hand({UTG: [3.0], BB: [10.0]}))
+    assert (g[BB]["p_3bet_oop"], g[BB]["p_3bet_oop_opp"]) == (1, 1)
+    assert g[BB]["p_3bet_ip_opp"] is None
+
+
+def test_the_rungs_report_what_they_were_to():
+    """Sizing is arithmetic over the trajectory, not a new observation.
+
+    Open to 3, 3bet to 10, opener calls: the levels are already in the record,
+    so the open size, the 3bet size and the 3bet as a multiple of the open
+    cost nothing and are gated on nothing the rates are not.
+    """
+    f = _flags(_hand({UTG: [3.0, 10.0], CO: [10.0]}))
+    assert f[UTG]["open_size"] == 3.0
+    assert f[CO]["p_3bet_size"] == 10.0
+    assert f[CO]["p_3bet_mult"] == 3.333
+    assert f[UTG]["p_3bet_size"] is None         # it did not 3bet
+    assert f[CO]["open_size"] is None

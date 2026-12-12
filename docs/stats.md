@@ -1805,3 +1805,94 @@ AND replays AND contains a bet, which is the conjunction both stats need.
 `scripts/flag_census.py` over the stored `out/*.notes.jsonl.gz` would answer
 it, and it was not run because the corpus is on the user's machine and a
 re-parse of all 23 recordings was occupying it.
+
+## 21. The rebuild lit the nine dark stats, and ten more came free (2026-12-12)
+
+### 21.1 One gunzip, nine stats
+
+§16.5 said a re-parsed recording was what exercised the replay. That was
+stale and it cost nothing to find out: `pipeline.rebuild` re-runs everything
+downstream of the frame, trajectory included, from the stored
+`out/*.notes.jsonl.gz`. Thirteen artifacts rebuilt in about ten seconds each,
+no video touched, and `path_census.py` over them:
+
+    2489 hands -> 1379 clean -> 465 reconciled -> 196 through both gates
+    of those 196: 159 replays CLOSED, 8 REFUSED, 29 had no trajectory
+
+95% closure on the hands that pass the money and button gates, and every one
+of the nine `PATH_ONLY` flags went from zero rows to a number:
+
+    4Bet+          1 /    93     Fold to 3Bet    9 /  23
+    Cold Call     36 /   393     Att to Steal   27 /  42
+    Steal Success 12 /    27     Squeeze         4 / 139
+    Fold BB/Steal 12 /    19     Fold SB/Steal  17 /  23
+    AF Preflop   (counts, no denominator)
+
+The 29 without a trajectory are the artifacts whose NOTES also predate it;
+they fall back to the final-totals reading, as designed.
+
+### 21.2 What the gates cost, measured on 13 recordings
+
+    clean, positioned                 629 of 1379
+    clean, commitments reconciled     465 of 1379
+    both                              196
+
+Reconciliation is still the top block and the button is still second, which
+is §16.4's ordering unchanged. The `commitments._cap` overshoot fix cannot be
+scored against the old number: that measurement was 10 recordings and 1507
+hands, this is 13 and 2489, and the clean rate itself moved (43.5% -> 55.4%).
+A before/after on one artifact is the only honest way to price `_cap` and it
+has not been run.
+
+### 21.3 Ten stats that were one line each off the same walk
+
+Every one of these is the shape of one `paths.Decision`. No new evidence, no
+new gate, no new attribution -- the replay already knew the answer and nobody
+had asked. First numbers, same 13 recordings:
+
+    Fold to Open      316 / 369    85.6%   widest denominator in the battery
+    BB Defend          30 / 122    24.6%   vs ANY open, not just a steal
+    SB Defend          27 / 123    22.0%
+    Isolate            24 / 130    18.5%   raise over limpers -- NOT RFI
+    Over-limp           8 / 130     6.2%   limp behind a limper
+    Call 3Bet          18 /  92    19.6%
+    Fold to 4Bet        1 /   1   100.0%   real, and no sample
+    Fold to Squeeze     2 /   5    40.0%
+    3Bet IP            17 / 376     4.5%
+    3Bet OOP            6 / 265     2.3%
+    open size        3.26 bb over 144
+    3bet size       12.06 bb over  23
+    3bet multiple    4.17 x   over  23
+
+Two of them close holes the battery had rather than adding a column. RFI's
+first-in window shuts at the first limp, so before `isolate` and `over_limp`
+a limped pot produced no preflop decision at all past the first seat. And
+`fold_rfi` is the denominator the whole family is measured against: 369
+seat-hands where a seat was asked a plain "call, raise or fold" against one
+raise, which is three times `cold_call`'s numerator and was not reported.
+
+`p_3bet_ip + p_3bet_oop` is 641 against `p_3bet`'s 666: the difference is the
+seat-hands read by the final-totals FALLBACK, which knows the rung but not
+the order, so it cannot split them. That is the gap closing as artifacts are
+re-parsed, not a bug.
+
+### 21.4 RFI's wrong answer: fixed by the replay, refused in neither reading
+
+The known bug -- an opener that gets 3bet and calls reads as a limper -- is
+gone wherever the replay closes, because the trajectory shows the open and
+the 3bet as two levels of one seat. `tests/test_paths` has pinned that since
+the replay shipped; the rebuild is what made it true of the corpus.
+
+Refusing the shape in the FALLBACK as well was tried and reverted. The
+ambiguous shape is "one voluntary rung with company on it", and that is every
+ordinary open-and-called hand, not just the open-3bet-call one -- voiding it
+leaves only the opens nobody called, which is not a sample of anything. The
+undercount stays bounded and counted by `open_from_timing` instead, and it
+shrinks to nothing as every artifact gains a trajectory.
+
+### 21.5 Still not measurable, and the reason is unchanged
+
+AFq Preflop (divides by checks, and there are no checks preflop), and
+anything needing action timing (v1.5). `relink` is also now the slow step in
+an ingest rather than the parse: 21677 observations over 13 artifacts resolve
+in 140 seconds, and it runs once per recording ingested.

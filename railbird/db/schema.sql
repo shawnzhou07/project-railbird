@@ -311,6 +311,29 @@ CREATE TABLE IF NOT EXISTS hand_player_stats (
     -- decision from a plain 3bet -- dead money in the pot and two players to
     -- get through -- so it is counted separately rather than folded in.
     squeeze         INTEGER,  squeeze_opp     INTEGER,
+
+    -- The rest of the questions the same replay already answers. No new
+    -- evidence and no new gate: each is one decision's shape off the same
+    -- walk, and together they are the widest denominators the battery was
+    -- missing. See railbird/db/ladder.py.
+    fold_rfi        INTEGER,  fold_rfi_opp    INTEGER,
+    defend_bb       INTEGER,  defend_bb_opp   INTEGER,
+    defend_sb       INTEGER,  defend_sb_opp   INTEGER,
+    fold_4bet       INTEGER,  fold_4bet_opp   INTEGER,
+    isolate         INTEGER,  isolate_opp     INTEGER,
+    over_limp       INTEGER,  over_limp_opp   INTEGER,
+    fold_squeeze    INTEGER,  fold_squeeze_opp INTEGER,
+    call_3bet       INTEGER,  call_3bet_opp   INTEGER,
+    p_3bet_ip       INTEGER,  p_3bet_ip_opp   INTEGER,
+    p_3bet_oop      INTEGER,  p_3bet_oop_opp  INTEGER,
+
+    -- Amounts, not flags: the trajectory holds what every rung was TO, so
+    -- the sizing family is arithmetic over it. Big blinds, except the
+    -- multiple, which is the 3bet over the open it raised.
+    open_size       REAL,
+    p_3bet_size     REAL,
+    p_3bet_mult     REAL,
+
     path_read       INTEGER,
     path_void       INTEGER,
 

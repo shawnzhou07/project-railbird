@@ -145,6 +145,24 @@ FLAGS = ("rfi", "rfi_opp",
          "fold_sb_steal", "fold_sb_steal_opp",
          "steal_success", "steal_success_opp",
          "squeeze", "squeeze_opp",
+         # The other answers to questions the replay already asks. Every one
+         # of them is one decision's shape off the same walk -- no new
+         # evidence, no new gate -- and they are the widest denominators the
+         # battery was missing (docs/stats.md 21).
+         "fold_rfi", "fold_rfi_opp",
+         "defend_bb", "defend_bb_opp",
+         "defend_sb", "defend_sb_opp",
+         "fold_4bet", "fold_4bet_opp",
+         "isolate", "isolate_opp",
+         "over_limp", "over_limp_opp",
+         "fold_squeeze", "fold_squeeze_opp",
+         "call_3bet", "call_3bet_opp",
+         "p_3bet_ip", "p_3bet_ip_opp",
+         "p_3bet_oop", "p_3bet_oop_opp",
+         # Amounts rather than flags, which is why they are not 1/0: the
+         # trajectory already holds what every rung was TO, so the sizing
+         # family is arithmetic over it and needs nothing else.
+         "open_size", "p_3bet_size", "p_3bet_mult",
          "path_read", "path_void")
 
 # Flags only the replay can fill, kept as a set so the fallback can state
@@ -154,7 +172,18 @@ PATH_ONLY = ("p_4bet", "p_4bet_opp", "fold_3bet", "fold_3bet_opp",
              "fold_bb_steal", "fold_bb_steal_opp",
              "fold_sb_steal", "fold_sb_steal_opp",
              "steal_success", "steal_success_opp",
-             "squeeze", "squeeze_opp")
+             "squeeze", "squeeze_opp",
+             "fold_rfi", "fold_rfi_opp",
+             "defend_bb", "defend_bb_opp",
+             "defend_sb", "defend_sb_opp",
+             "fold_4bet", "fold_4bet_opp",
+             "isolate", "isolate_opp",
+             "over_limp", "over_limp_opp",
+             "fold_squeeze", "fold_squeeze_opp",
+             "call_3bet", "call_3bet_opp",
+             "p_3bet_ip", "p_3bet_ip_opp",
+             "p_3bet_oop", "p_3bet_oop_opp",
+             "open_size", "p_3bet_size", "p_3bet_mult")
 
 
 def _blank(hand: m.Hand) -> dict[int, dict]:
@@ -222,7 +251,8 @@ def _read_ladder(hand: m.Hand, totals: dict[int, float]
 
 def flags(hand: m.Hand, order: list[int] | None,
           lad: dict | None) -> dict[int, dict]:
-    """Ladder flags per seat. Pure; every value is 1, 0 or None.
+    """Ladder flags per seat. Pure; every flag is 1, 0 or None, and the three
+    SIZES are big blinds or a multiple of one -- see FLAGS.
 
     `order` is the preflop betting order and `lad` the total-commitment ladder,
     both from `db/stats` -- passed in rather than imported, since stats.py has
@@ -386,10 +416,17 @@ def _from_path(out: dict[int, dict], order: list[int],
     # two players to get through -- so it is counted separately rather than
     # folded into the 3bet rate.
     called_since = 0
+    # Which RUNGS were squeezes, by index -- the open is rung 0, a 3bet rung
+    # 1. A seat asked with two raises standing is answering rung 1, so this is
+    # what lets "fold to a squeeze" be told from "fold to a 3bet": the price
+    # is the same and the decision is not.
+    squeezed: set[int] = set()
     for d in path.decisions:
         row = out[d.seat]
         if d.raises_standing == 1 and called_since:
             _mark(row, "squeeze", d.kind == paths.RAISE)
+            if d.kind == paths.RAISE:
+                squeezed.add(d.raises_standing)
         if d.kind == paths.CALL:
             called_since += 1
         elif d.kind == paths.RAISE:
@@ -425,6 +462,58 @@ def _from_path(out: dict[int, dict], order: list[int],
         if (d.raises_standing >= 1 and d.invested_before <= TOL
                 and d.seat not in (sb_seat, bb_seat)):
             _mark(row, "cold_call", d.kind == paths.CALL)
+        # Fold to an open: the same decision cold call scores, answered the
+        # other way. Widest denominator in the family, since most seats
+        # dealt a hand face exactly this.
+        if (d.raises_standing == 1 and d.invested_before <= TOL
+                and d.seat not in (sb_seat, bb_seat)):
+            _mark(row, "fold_rfi", d.kind == paths.FOLD)
+        # Blind defence against ANY open rather than against a steal only.
+        # The steal pair asks about late position; this asks what the blind
+        # does with its own money, which is the version regs quote, and its
+        # denominator is wider by every open from early position.
+        if (d.turn == 0 and d.raises_standing == 1
+                and d.seat in (sb_seat, bb_seat)):
+            _mark(row, "defend_bb" if d.seat == bb_seat else "defend_sb",
+                  d.kind != paths.FOLD)
+        # Raise over limpers, and limp behind them: one decision, two
+        # answers, and neither is RFI -- the first-in window shut when the
+        # first limper entered. The replay separates them from an open for
+        # free, which is why RFI's window closing is not a loss.
+        if (d.turn == 0 and d.raises_standing == 0 and d.entered_before > 0
+                and d.seat not in (sb_seat, bb_seat)):
+            _mark(row, "isolate", d.kind == paths.RAISE)
+            _mark(row, "over_limp", d.kind == paths.CALL)
+        # The 3bettor answering a 4bet, which is the same shape as the opener
+        # answering a 3bet one rung up.
+        if d.raises_standing == 3 and path.raise_index(d.seat) == 1:
+            _mark(row, "fold_4bet", d.kind == paths.FOLD)
+        # Facing a 3bet and calling it. Asked of every seat rather than of
+        # the opener alone, so it is not the complement of Fold to 3Bet.
+        if d.raises_standing == 2:
+            _mark(row, "call_3bet", d.kind == paths.CALL)
+        # Facing a squeeze having already put chips in: the cold caller that
+        # got raised off its call. Not the opener, which is Fold to 3Bet.
+        if (d.raises_standing == 2 and 1 in squeezed
+                and d.invested_before > TOL
+                and path.raise_index(d.seat) != 0):
+            _mark(row, "fold_squeeze", d.kind == paths.FOLD)
+        # 3Bet split by whether this seat will act after the opener once the
+        # flop comes down. One bit off the order the replay already walked,
+        # and the one positional split that does not need a position bucket.
+        if d.raises_standing == 1 and opener is not None:
+            _mark(row, "p_3bet_ip" if _in_position(order, d.seat, opener)
+                  else "p_3bet_oop", d.kind == paths.RAISE)
+
+    # What the rungs were TO. Pure arithmetic over the trajectory: no new
+    # gate, no new attribution, and the only family in the battery that is
+    # an amount rather than a rate.
+    if path.raisers:
+        out[path.raisers[0]]["open_size"] = round(path.levels[0], 3)
+    if len(path.raisers) > 1 and path.levels[0] > 0:
+        row = out[path.raisers[1]]
+        row["p_3bet_size"] = round(path.levels[1], 3)
+        row["p_3bet_mult"] = round(path.levels[1] / path.levels[0], 3)
 
     if steal_by is None:
         return
@@ -442,6 +531,18 @@ def _from_path(out: dict[int, dict], order: list[int],
     # Steal success: the stealer took it down there and then. Everyone else
     # folding is the only outcome that counts, which the replay knows exactly.
     _mark(out[steal_by], "steal_success", path.live == [steal_by])
+
+
+def _in_position(order: list[int], seat: int, other: int) -> bool:
+    """Will `seat` act after `other` once the flop comes down.
+
+    Preflop order runs UTG first and the blinds last; postflop it is the same
+    ring rotated so the small blind leads and the button closes. So the
+    postflop seat of an order index is `(i + 2) % n`, and position is the
+    comparison of two of those -- no geometry, no new read.
+    """
+    n = len(order)
+    return ((order.index(seat) + 2) % n) > ((order.index(other) + 2) % n)
 
 
 def _facing_steal(path: paths.Path, seat: int, steal_by: int):
@@ -481,12 +582,27 @@ def _rfi(out, order, entered, opener, raises) -> None:
     over limpers is not a raise first in, so the window ends at the first
     voluntary chip either way.
 
-    KNOWN UNDERCOUNT, and it is this module's only wrong answer rather than
-    absent one. A limper that later calls the raise is on the raiser's rung,
-    and so is an opener that got 3bet and called -- those two hands have
-    identical final amounts (see the test of the same name). The limped
-    reading is the one taken, so an opener in that spot is scored 0 instead of
-    1. It cannot be gated away, because the two readings are the same numbers.
+    KNOWN UNDERCOUNT, FIXED WHERE IT CAN BE AND MEASURED WHERE IT CANNOT
+    --------------------------------------------------------------------
+    Two hands the final amounts cannot tell apart:
+
+        seat 3 limps, seat 6 raises to 10, seat 3 calls
+        seat 3 opens to 3, seat 6 3bets to 10, seat 3 calls
+
+    Both leave 3 and 6 on 10 and nothing on 3, so both read as ONE voluntary
+    rung with two seats on it, and the limped reading is the one taken -- so
+    an opener in that spot is scored 0 instead of 1.
+
+    The fix is the REPLAY, not a gate here: the trajectory shows the open and
+    the 3bet as two levels of one seat, so `_from_path` reads the two hands
+    apart and this function never runs on them. Refusing the shape here
+    instead was tried and is worse than the undercount: the same shape is
+    every ordinary open-and-called hand, and refusing it leaves only the opens
+    nobody called, which is not a sample of anything (the open rests on timing
+    at 11 right in 13, and every seat-hand resting on it already carries
+    `open_from_timing`). So this reading keeps its known undercount, bounded
+    and counted, and the hands that matter move to the replay as they are
+    re-parsed.
     """
     if raises and opener is None:
         return                          # an open happened; whose, unknown
