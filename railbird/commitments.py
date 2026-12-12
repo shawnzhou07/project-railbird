@@ -449,12 +449,17 @@ def reconstruct(tables, frames, *, dealt_in, sb: float, bb: float,
     out.pot_target, out.pot_source = target, source
 
     spare: dict[int, SeatCommitment] = {}
+    # Every level each seat was SEEN at, as a fall from its opening read.
+    # `_cap` puts an impossible seat back to one of these, and the trajectory
+    # alone is too narrow a list to do it from -- see `_cap`.
+    seen: dict[int, list[float]] = {}
     for seat in sorted(dealt_in):
         raw = _series(pre_t, pre_f, seat)
         got = _commitment(seat, raw)
         if got is None:
             continue
         out.seats.append(got)
+        seen[seat] = _levels_seen([v for _, v in raw])
         # The same seat read with its opening frames dropped to the first
         # stack a second frame agrees with. Kept aside, not used, unless the
         # pot says the first reading was impossible -- see `_repair`.
@@ -483,7 +488,7 @@ def reconstruct(tables, frames, *, dealt_in, sb: float, bb: float,
     if not out.trusted:
         # The rule first: a seat in for more than the pot ever held is
         # misread whatever else is true of the hand.
-        capped, why = _cap(out, target, base)
+        capped, why = _cap(out, target, base, seen)
         if capped:
             fixed = (f"seat {out.capped_seat} was in for more than the pot "
                      f"ever held; put back to a level it was seen at, which "
@@ -565,8 +570,32 @@ def _commitment(seat: int, raw: list[tuple[int, float]]
                           steps=trajectory(pairs))
 
 
-def _cap(out: Commitments, target: float, base: float
-         ) -> tuple[bool, str]:
+def _levels_seen(values: list[float], tol: float = RUNG_TOL) -> list[float]:
+    """Every level a seat's stack was read at, as a fall from its opening.
+
+    `trajectory` is not this list and cannot be: it is built from the filtered
+    series, so it holds only the levels that survived `monotone`, and a fall
+    the filter discarded is still a level the frames SHOWED. The two differ
+    exactly where it matters -- measured, an impossible seat's trajectory
+    holds two levels, nothing and the impossible one, because the dip that
+    made it impossible set the floor and threw the rest away.
+
+    The opening read is the smoothed one, for the same reason the amount is
+    computed from a smoothed series: an isolated misread there would shift
+    every level below it.
+    """
+    if not values:
+        return []
+    opening = smooth(values)[0] if len(values) >= SMOOTH_WIDTH else values[0]
+    out: list[float] = []
+    for v in sorted({round(opening - w, 2) for w in values}):
+        if v > tol and not any(abs(v - x) <= tol for x in out):
+            out.append(v)
+    return out
+
+
+def _cap(out: Commitments, target: float, base: float,
+         seen: dict[int, list[float]] | None = None) -> tuple[bool, str]:
     """Put back a seat that is in for more than the pot ever held.
 
     This one is a RULE, not a filter: the pot contains every chip committed,
@@ -581,9 +610,22 @@ def _cap(out: Commitments, target: float, base: float
     commitment is usually a few big blinds, not zero.
 
     So each impossible seat is put back to a level it was actually SEEN at.
-    The trajectory holds the levels it passed through, and one of them is
-    where the reading went wrong; the candidates are those levels and nothing
-    at all, bounded by what the pot can hold. Measured, the right answer is
+    The candidates are those levels and nothing at all, bounded by what the
+    pot can hold. They come from `_levels_seen` over the RAW reads rather than
+    from the trajectory, which was the first version of this and was too
+    narrow to repair anything: the trajectory is built from the filtered
+    series, so on an impossible seat it holds two levels -- nothing and the
+    impossible one -- and capping could then only ever charge the seat zero.
+    That is why half the capped hands went on to undershoot the pot by about a
+    big blind: the seat did commit, and the list had no word for it. Reading
+    the levels off the raw series instead is worth 10 hands in 687 and widens
+    nothing else: a level the frames showed is still the only thing on offer,
+    and the pot still has to pick one out uniquely.
+
+    Taking the RUNGS the other seats stand on as candidates too was measured
+    on the same artifacts -- the same 10 hands, no more -- and declined. It
+    would put a seat on a level nothing ever read it at, which is the licence
+    to subtract until it fits that this function exists to refuse. Measured, the right answer is
     often nothing: of the hands where one seat is over by exactly the gap,
     half leave a commitment of 0 behind, which is a seat that folded or never
     acted being charged a stack.
@@ -607,8 +649,10 @@ def _cap(out: Commitments, target: float, base: float
                        f"pot ever held, which is a hand this channel misread "
                        f"rather than a stack it did")
     rest = out.total - sum(s.amount for s in impossible)
-    choices = [[lv for lv in [0.0] + [st.amount for st in s.steps]
-                if lv <= room + POT_SLACK]
+    choices = [sorted({round(lv, 4) for lv
+                       in [0.0] + [st.amount for st in s.steps]
+                       + (seen or {}).get(s.seat, [])
+                       if lv <= room + POT_SLACK})
                for s in impossible]
     fits = [combo for combo in itertools.product(*choices)
             if abs(target - (base + rest + sum(combo))) <= POT_SLACK]

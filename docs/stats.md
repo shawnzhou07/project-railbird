@@ -2194,3 +2194,118 @@ AFq Preflop (divides by checks, and there are no checks preflop), and
 anything needing action timing (v1.5). `relink` is also now the slow step in
 an ingest rather than the parse: 21677 observations over 13 artifacts resolve
 in 140 seconds, and it runs once per recording ingested.
+
+## 24. The overshoot is a long tail, and three of its shapes are now dead (2026-12-12)
+
+Measured over the 13 rebuilt artifacts, 2489 hands / 1379 clean. The money
+gate is no longer the top block and that is worth saying first, because every
+ranking above this one assumes it is:
+
+    clean, commitments reconciled     673 of 1379   48.8%
+    clean, positioned                 629 of 1379   45.6%
+    both                              299
+
+Reconciliation overtook the BUTTON when `_cap` shipped (§23.2 measured 465
+against 629). The two gates are close to independent -- 629 x 673 / 1379 is
+307 against an observed 299 -- so the binding constraint on the preflop
+battery is now positioning, not money, and `both` is what either one moves.
+
+### 24.1 What the residual is made of
+
+`scripts/resid_census.py` over the same artifacts. The 706 clean hands that
+fail split almost evenly, and the two halves are different faults:
+
+    plain miss                   380   gap median  +4.30   324 under,  56 over
+    cap found no fitting level   237   gap median -197.30  237 over
+    3+ impossible seats          43    gap median -506.90   43 over
+    no pot caption anywhere      43
+    fewer than two frames         3
+
+    OVER  (money > pot)  n=336  |gap| deciles  1.9  23.0  92.2 ... 585.9
+    UNDER (money < pot)  n=324   gap  deciles  1.5   2.5   3.2 ...  36.2
+
+The OVER half is the known one-buy-in fall and the cap already catches what
+it can: with ORACLE knowledge of which seat to drop, only 28 of 336 reconcile
+on dropping one seat and 48 on dropping two, so most of these hands have
+several seats wrong at once and no single-seat repair will ever reach them.
+Zeroing every impossible seat sends 209 of them UNDER by a median of 1.0 BB,
+which is the finding §24.3 acts on: the capped seat did commit, and the list
+of levels it could be put back to had no word for it.
+
+The UNDER half is new and it is NOT a repairable misread. On 835 of 1119
+dealt-seat-rows in these hands the stack series is FLAT -- the stack never
+moves at all -- while the caption says the pot grew. Whole hands look like
+this: six seats read 200.00, 199.30, 261.00, 38.50 for 36 frames each and the
+flop caption says 7.70. Nothing was misread; the money simply is not in the
+pixels this channel reads. 40 seat-rows were never read at all and 6 read
+once, so unreadable plates are a few hands of it and not the story.
+
+### 24.2 Two shapes measured and REFUTED, so they are not proposed again
+
+**The dip and return.** The impossible amounts have a visible mechanism and
+it is not seat turnover:
+
+    199.30 x11   3.00 x2   199.30 x40      ->  charged 196.30, pot held 17
+
+A stack reads true, dips to a small unrelated number for two to eleven
+frames, and comes back. The dip is wider than the 3-wide median window so
+`smooth` leaves it, and `monotone_keep` then latches its running floor onto
+3.00 and discards every true read after it. 473 impossible seats over five
+recordings, 418 of them with the first read as the series maximum.
+
+Chips do not come back to a stack mid-street, so the return looks like proof
+that the LOW read is the misread rather than the high ones after it, and the
+repair looks obvious: drop a level that later reads rose above. It was built
+three ways -- a rise confirmed by two later reads, a return to a level held
+before the dip, and a corroboration requirement on the closing read to match
+the one `_corroborated` puts on the opening read -- and every one of them
+scored WORSE than doing nothing:
+
+    base (monotone as shipped)                335 of 687 clean reconciled
+    drop a level two later reads rose above   313
+    corroborate the closing level             320
+    both                                      287
+    drop only a return to a level held before 333
+
+The reason is that these seats were being capped to zero already and ended in
+the same place, while the rules cost real falls elsewhere. The dip is a true
+description of the overshoot and a dead end as a repair: the pot does not care
+how the impossible number was made.
+
+**The two witnesses read at different times.** The stacks are read over the
+board-is-empty frames and the target comes from the flop's caption plateau, so
+a seat whose chips left after the last preflop frame would be missed. Keeping
+the first frames of the flop in the stack span -- nothing has acted on the new
+street yet, so a stack there still reads its preflop level -- is worth 2 hands
+in 687 at one extra frame and 3 at four. It is not the asymmetry.
+
+### 24.3 What did pay: the cap's candidate list was built from the wrong series
+
+`_cap` put an impossible seat back to a level from its TRAJECTORY, and the
+trajectory is built from the filtered series -- so on exactly the seats that
+need repairing it holds two levels, nothing and the impossible one, and
+capping could only ever charge the seat zero. `_levels_seen` reads the levels
+off the RAW series instead. A level the filter discarded is still a level the
+frames showed, which is the standard the function already stated; nothing else
+is widened, and the pot still has to pick one out uniquely.
+
+    reconciled   673 -> 691 of 1379 clean
+    both gates   299 -> 310
+
+Taking the RUNGS the other seats stand on as candidates as well was measured
+on the same artifacts and is worth the same 10 hands in 687 and no more, and
+it breaks three tests that exist to forbid it: it puts a seat on a level
+nothing ever read it at. Declined. Accepting a unique TOTAL rather than a
+unique combination is worth six more and closes the pot while leaving two
+answers to which seat paid, which is the one thing the replay cannot be
+handed. Declined.
+
+### 24.4 What to measure next, in this order
+
+1. **The button, not the money.** It is the top block now and `both` is what
+   every PATH_ONLY flag counts. 629 of 1379.
+2. **The flat-stack UNDER hands.** 324 hands where the pot grew and no stack
+   moved. Before any repair: is the caption right on them? A census of the
+   caption series against the dead money on hands whose stacks are all flat
+   says whether this is a caption fault or a span fault, and those want
+   opposite fixes. Nothing should be built for it until that has run.
