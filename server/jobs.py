@@ -107,8 +107,23 @@ def register(paths: Paths, video_path: Path) -> str:
 
 def run(paths: Paths, video_id: str, video_path: Path, *, fps: float = INGEST_FPS,
         workers: int | None = None, link_players: bool = True,
-        resume: bool = False, echo_progress=None, echo_phase=None) -> None:
+        resume: bool = False, reload_corpus: bool = True,
+        echo_progress=None, echo_phase=None) -> None:
     """Parse one video to completion, updating its row as it goes.
+
+    `reload_corpus=False` loads only the video just parsed, and leaves the
+    corpus-wide identity pass to a later call. It exists for a BATCH: that
+    pass reads every artifact in `out/` and resolves them together, so doing
+    it after every recording costs 1+2+...+n artifact loads instead of n. At
+    the 50-plus recordings the user is heading for that is hours of pure
+    re-resolving. The web app, which ingests one video at a time, leaves it
+    True and is unaffected.
+
+    Nothing is hidden by deferring it. The artifact carries the within-video
+    resolution (CLAUDE.md: each artifact stands on its own), so the recording
+    appears in the browser with its hands and its opponents straight away;
+    what waits is only the join of one recording's opponents to another's,
+    which no per-video pass could make anyway.
 
     `echo_progress` and `echo_phase` are for a caller with a terminal in front
     of it. The row is where the web page reads progress from, and the row is
@@ -179,17 +194,18 @@ def run(paths: Paths, video_id: str, video_path: Path, *, fps: float = INGEST_FP
         # videos already loaded -- their seats have to be rewritten too. The
         # hand tables are cleared and replayed from the artifacts; the videos
         # rows are left alone because they hold what no artifact carries.
-        on_phase("reloading the corpus")
-        if link_players:
-            hands, players = relink(paths.out)
-            on_phase("writing hands to the database")
-            rebuild(conn, HAND_TABLES)
-            load_hands(conn, hands)
-            load_players(conn, players)
-            purge_orphan_players(conn)
+        if link_players and reload_corpus:
+            reload_whole_corpus(paths, conn, on_phase)
         else:
-            # Identity off: load this video alone and touch nothing else.
+            # Either identity is off, or this is one recording of a batch and
+            # the corpus pass is deferred (see `reload_corpus`). Load this
+            # video alone and touch nothing else. The artifact already carries
+            # a within-video resolution, so its opponents are named; they are
+            # simply not yet joined to the other recordings'.
+            on_phase("writing hands to the database")
             load_hands(conn, result.hands)
+            if link_players:
+                load_players(conn, result.players)
         if result.saw_no_tables:
             # A parse that never found a table is a failure, not an empty
             # success. Reporting `done` here is what left two recordings
@@ -225,6 +241,33 @@ def run(paths: Paths, video_id: str, video_path: Path, *, fps: float = INGEST_FP
         conn.commit()
     finally:
         conn.close()
+
+
+def reload_whole_corpus(paths: Paths, conn, on_phase=None) -> int:
+    """Re-resolve identity over every artifact in `out/` and replay the lot.
+
+    Not just the video that was parsed. An opponent is only linked across
+    recordings by a resolution that can see every recording, so a new ingest
+    changes identities in the videos already loaded -- their seats have to be
+    rewritten too. The hand tables are cleared and replayed from the
+    artifacts; the `videos` rows are left alone because they hold what no
+    artifact carries.
+
+    Lifted out of `run` so a batch can pay for it once at the end rather than
+    once per recording. Returns the number of hands loaded.
+    """
+    def phase(name):
+        if on_phase is not None:
+            on_phase(name)
+
+    phase("reloading the corpus")
+    hands, players = relink(paths.out)
+    phase("writing hands to the database")
+    rebuild(conn, HAND_TABLES)
+    load_hands(conn, hands)
+    load_players(conn, players)
+    purge_orphan_players(conn)
+    return len(hands)
 
 
 def abandon_orphans(paths: Paths) -> int:
