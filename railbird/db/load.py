@@ -185,7 +185,8 @@ def load_video(conn: sqlite3.Connection, info, *, status: str,
     conn.commit()
 
 
-def load_players(conn: sqlite3.Connection, players) -> int:
+def load_players(conn: sqlite3.Connection, players, *,
+                 replace_aliases: bool = True) -> int:
     """Write the auto-resolved identities for the WHOLE corpus.
 
     Only ever writes `source = 'consensus'` rows. A manual alias or a verdict
@@ -199,8 +200,17 @@ def load_players(conn: sqlite3.Connection, players) -> int:
     resolved across the corpus now (pipeline.relink), so `players` already
     spans every video and the clear is global again -- a partial call would
     delete the identities it was not given.
+
+    `replace_aliases=False` is the one exception, and exists for exactly one
+    caller: a BATCH ingest, which parses each recording in turn and resolves
+    the corpus once at the end instead of once per file. Mid-batch the seats
+    of the recording just parsed still need a `players` row to point at, or
+    the foreign key refuses them -- but clearing the aliases there would
+    delete the identities of every recording not in this call. So mid-batch
+    loads add, and the relink at the end of the batch clears and rewrites.
     """
-    conn.execute("DELETE FROM player_aliases WHERE source = 'consensus'")
+    if replace_aliases:
+        conn.execute("DELETE FROM player_aliases WHERE source = 'consensus'")
     n = 0
     for p in players:
         # UPSERT, not INSERT OR REPLACE. REPLACE deletes the conflicting row
@@ -282,11 +292,11 @@ def _load_hand(conn, hand: Hand, seen_videos: set[str], seen_sessions: set[str])
     conn.execute(
         """INSERT OR REPLACE INTO hands
            (hand_id, video_id, table_session_id, frame_start, frame_end,
-            t_start_ms, t_end_ms, validity, confidence, hero_seat,
+            t_start_ms, t_end_ms, hand_no, validity, confidence, hero_seat,
             button_seat, board, pot)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         (hand.hand_id, hand.video_id, hand.table_session_id, hand.frame_start,
-         hand.frame_end, hand.t_start_ms, hand.t_end_ms,
+         hand.frame_end, hand.t_start_ms, hand.t_end_ms, hand.hand_no,
          hand.validity, hand.confidence, hand.hero_seat,
          hand.button_seat, " ".join(hand.board) if hand.board else None, hand.pot),
     )

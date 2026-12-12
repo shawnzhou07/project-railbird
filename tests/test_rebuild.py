@@ -135,6 +135,11 @@ def test_the_artifact_keeps_everything_the_new_stats_read():
     # And who won, which every rate in the money family reads.
     assert back.pot_result.trusted is True
     assert back.pot_result.nets[0].net == 12.5
+    # And where the hand sat in its table session. The order was implicit in
+    # the file and in t_start_ms; it has to survive the round trip, because
+    # the payout of a hand is read off the NEXT one's stacks.
+    h.hand_no = 14
+    assert Hand.from_dict(h.to_dict()).hand_no == 14
 
 
 # ------------------------------------------------------------- resuming
@@ -237,3 +242,39 @@ def test_a_header_from_an_older_writer_is_read_not_rejected(tmp_path):
     assert len(states) == 2
     assert report.header["ingest_version"] == "1.06"
     assert "0550671949bb" in report.summary()
+
+
+def test_a_mid_batch_player_load_keeps_the_other_recordings_identities():
+    """A batch loads each recording's own identities as it goes, and must not
+    clear the ones it was not given.
+
+    `load_players` clears every consensus alias by design: identity is
+    resolved corpus-wide, so a partial call with the clear on would delete
+    the identities of every recording it does not mention. A batch calls it
+    per recording precisely because the seats just loaded need a `players`
+    row to point at, and the relink at the END of the batch is what clears
+    and rewrites.
+    """
+    from railbird.db.load import connect, load_players
+    from railbird.registry import Player, Observation
+
+    conn = connect(":memory:")
+    first = [Player(player_id="p1", name="Fish_Slayer88", confidence=1.0,
+                    observations=[Observation(table_session_id="s0",
+                                              hand_id="h0", seat=1,
+                                              reads=["Fish_Slayer88"])])]
+    second = [Player(player_id="p2", name="LuckyJoker_2475", confidence=1.0,
+                     observations=[Observation(table_session_id="s1",
+                                               hand_id="h1", seat=2,
+                                               reads=["LuckyJoker_2475"])])]
+    load_players(conn, first)
+    load_players(conn, second, replace_aliases=False)
+    names = {r[0] for r in conn.execute("SELECT name FROM player_aliases")}
+    assert names == {"Fish_Slayer88", "LuckyJoker_2475"}, names
+
+    # The corpus relink at the end of the batch is the one that clears.
+    load_players(conn, second)
+    names = {r[0] for r in conn.execute("SELECT name FROM player_aliases")}
+    assert names == {"LuckyJoker_2475"}, names
+    conn.close()
+    print("mid-batch player load    ok (adds; the relink clears)")

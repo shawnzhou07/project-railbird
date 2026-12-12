@@ -292,7 +292,7 @@ def player_hands(conn: sqlite3.Connection, player_id: str,
     """Every hand this opponent was in, most recent first, flagged ones kept."""
     return _rows(conn.execute("""
         SELECT h.hand_id, h.video_id, h.validity, h.board, h.pot,
-               h.t_start_ms, h.frame_start,
+               h.t_start_ms, h.frame_start, h.hand_no,
                ts.pool, ts.table_no, ts.bb,
                hp.seat, hp.stack, hp.dealt_in, hp.has_cards, hp.hole_cards
           FROM hand_players hp

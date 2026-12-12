@@ -68,6 +68,12 @@ CREATE TABLE IF NOT EXISTS hands (
     -- comparable across parses at different --fps; t_* is.
     t_start_ms      INTEGER,
     t_end_ms        INTEGER,
+    -- Where the hand sits in its table session, from 1. The order was always
+    -- implicit in the artifact and in t_start_ms; this records it, because
+    -- pot attribution reads the NEXT hand's stacks and the button audit reads
+    -- the PREVIOUS hand's button, so an order silently lost is two families
+    -- of statistics silently wrong. NULL on an artifact parsed before it.
+    hand_no         INTEGER,
     validity        TEXT NOT NULL DEFAULT 'ok',   -- ok|partial|invalid
     confidence      REAL,
     hero_seat       INTEGER,

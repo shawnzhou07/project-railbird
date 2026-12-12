@@ -218,7 +218,9 @@ def _best_similarity(a: tuple[str, ...], b: tuple[str, ...]) -> float:
     return max(similarity(x, y) for x in a for y in b)
 
 
-def _compatible(a: list, b: list, threshold: float) -> bool:
+def _compatible(a: list, b: list, threshold: float,
+                sa_names: tuple[str, ...] | None = None,
+                sb_names: tuple[str, ...] | None = None) -> bool:
     """May these two groups be the same person?
 
     Two rules, and the difference between them is the whole point.
@@ -240,7 +242,15 @@ def _compatible(a: list, b: list, threshold: float) -> bool:
     # values, so the cross product collapses from |a|x|b| to a handful. The
     # result is unchanged by construction: a max over a multiset is the max
     # over its distinct values.
-    if _best_similarity(_consensus_set(a), _consensus_set(b)) < threshold:
+    # The consensus sets are passed in by `_reconcile`, which already holds
+    # them: rebuilding them here walked every observation of both groups on
+    # every pair of every pass, and was the largest single cost in resolution
+    # at corpus scale (563,250 calls on a synthetic 50-recording corpus).
+    if sa_names is None:
+        sa_names = _consensus_set(a)
+    if sb_names is None:
+        sb_names = _consensus_set(b)
+    if _best_similarity(sa_names, sb_names) < threshold:
         return False
     seats_by_hand = {}
     for o in a:
@@ -266,17 +276,37 @@ def _reconcile(groups: list[list], threshold: float) -> list[list]:
     moment it first sees one -- when both sides may be a single hand and there
     is no way to tell which is the misread. By the end there is: the counts are
     in. This pass revisits those decisions with the whole picture.
+
+    The scan restarts from the top after every merge, deliberately: a merged
+    group is a new group and the pairs it is half of have not been asked yet.
+    What it does NOT have to re-ask is a pair neither side of which has
+    changed, and at corpus scale that is almost all of them -- so each group
+    carries a version, bumped when it absorbs another, and a verdict of "not
+    the same person" is remembered against the pair of versions that produced
+    it. The merge order, and so the answer, is identical: the cache only skips
+    pairs already refused on exactly the same observations.
     """
+    sets = [_consensus_set(g) for g in groups]
+    version = list(range(len(groups)))
+    refused: set[tuple[int, int]] = set()
+    next_version = len(groups)
     merged = True
     while merged:
         merged = False
         for i in range(len(groups)):
             for j in range(i + 1, len(groups)):
-                if _compatible(groups[i], groups[j], threshold):
+                if (version[i], version[j]) in refused:
+                    continue
+                if _compatible(groups[i], groups[j], threshold,
+                               sets[i], sets[j]):
                     groups[i] = groups[i] + groups[j]
-                    del groups[j]
+                    sets[i] = _consensus_set(groups[i])
+                    version[i] = next_version
+                    next_version += 1
+                    del groups[j], sets[j], version[j]
                     merged = True
                     break
+                refused.add((version[i], version[j]))
             if merged:
                 break
     return groups
@@ -300,10 +330,24 @@ def resolve(observations: list[Observation], *,
     # Two indexes maintained alongside `groups`, both derived from it, so the
     # inner loop stops rescanning every member of every group for every
     # observation. `names` holds each group's DISTINCT consensus strings and
-    # `blocked` the (session, seat) pairs it already occupies -- which is what
-    # the veto below actually asks about.
+    # `blocked` maps each session it occupies to the seats it holds there --
+    # which is what the veto below actually asks about. A session->seats dict
+    # rather than a flat set of pairs because the veto is a lookup, not a
+    # search: scanning every pair a group has accumulated made the veto cost
+    # grow with the group's own size, and a group is every hand a regular was
+    # ever seen in.
     names: list[dict[str, None]] = []
-    blocked: list[set] = []
+    blocked: list[dict[str, set]] = []
+    # A third index, and the one that decides whether this finishes. The score
+    # between one name and one group is a pure function of the two, so it is
+    # worth computing once -- and the OCR error is systematic per seat, so a
+    # seat-session reads as a handful of distinct strings over hundreds of
+    # hands and almost every observation asks a question already answered.
+    # `version` counts the strings a group holds, so an entry computed before
+    # the group grew is recognised as stale instead of being invalidated by
+    # sweeping the cache.
+    scores: dict[tuple[str, int], tuple[int, float]] = {}
+    version: list[int] = []
 
     for obs in observations:
         if obs.is_hero:
@@ -313,20 +357,28 @@ def resolve(observations: list[Observation], *,
         for i, group in enumerate(groups):
             # Someone else at that table at that time: the group holds the
             # same session at a DIFFERENT seat.
-            if any(s == obs.table_session_id and seat != obs.seat
-                   for s, seat in blocked[i]):
+            seats = blocked[i].get(obs.table_session_id)
+            if seats and seats != {obs.seat}:
                 continue
-            score = max(similarity(obs.consensus, g) for g in names[i])
+            hit = scores.get((obs.consensus, i))
+            if hit is not None and hit[0] == version[i]:
+                score = hit[1]
+            else:
+                score = max(similarity(obs.consensus, g) for g in names[i])
+                scores[(obs.consensus, i)] = (version[i], score)
             if score >= best_score:
                 best, best_score, best_i = group, score, i
         if best is None:
             groups.append([obs])
             names.append({obs.consensus: None})
-            blocked.append({(obs.table_session_id, obs.seat)})
+            version.append(1)
+            blocked.append({obs.table_session_id: {obs.seat}})
         else:
             best.append(obs)
             names[best_i].setdefault(obs.consensus, None)
-            blocked[best_i].add((obs.table_session_id, obs.seat))
+            version[best_i] = len(names[best_i])
+            blocked[best_i].setdefault(obs.table_session_id,
+                                       set()).add(obs.seat)
 
     if hero_group:
         groups.insert(0, hero_group)

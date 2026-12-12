@@ -2194,3 +2194,104 @@ AFq Preflop (divides by checks, and there are no checks preflop), and
 anything needing action timing (v1.5). `relink` is also now the slow step in
 an ingest rather than the parse: 21677 observations over 13 artifacts resolve
 in 140 seconds, and it runs once per recording ingested.
+
+## 24. Ingest at 50+ recordings, and the order a hand came in (2026-12-12)
+
+Asked for: the hero's own statistics page (already shipped, section 19 --
+`/me`, `railbird/db/hero.py`, nothing to add), that ingest records hand order
+and action order, and that ingest survive 50+ recordings rather than the 23
+it has seen.
+
+### 24.1 What actually breaks at scale: identity, once per file
+
+Identity is resolved over the WHOLE corpus (CLAUDE.md, Player identity
+resolution), and `jobs.run` did that after every single parse: read every
+artifact in `out/`, cluster every observation in all of them, clear the hand
+tables and replay the lot. Correct, and on the wrong schedule -- N recordings
+paid N corpus resolutions and each was bigger than the last.
+
+MEASURED on a synthetic corpus built to the shape this one has (120 hands a
+recording, 4 table sessions each, 6 named opponents a session fixed in their
+seats, 24 new opponents per recording, and reads damaged by OCR confusion
+pairs -- SYSTEMATICALLY per seat, so a seat-session has three spellings rather
+than one per hand, which is what section 12 found on real footage):
+
+    recordings   hands   observations   players   resolve
+             8     960          6,720       117      0.9s
+            16   1,920         13,440       245      3.5s
+            32   3,840         26,880       479     12.4s
+            50   6,000         42,000       751     32.7s
+
+Quadratic, and that is per ingest: a 50-file batch pays about fifty of those,
+and all but the last are thrown away by the one after them.
+
+Two changes, measured on the same corpus. Resolution itself: 32.7s -> 20.2s at
+50 recordings, with every cluster bit-identical (pinned by
+`test_resolution_indexes_do_not_change_a_single_cluster`, which runs a
+reference implementation written from the rules beside it). Three indexes, all
+caches:
+
+  * the same-session seat veto was a scan over every (session, seat) pair the
+    group had accumulated, so its cost grew with the group's own size -- and a
+    group is every hand a regular was ever seen in. It is a session -> seats
+    dict now, so it is a lookup;
+  * one score per (name, group) pair rather than one per observation, with a
+    version counter per group so an entry computed before the group gained a
+    spelling is recognised as stale rather than swept;
+  * `_reconcile` restarts its whole O(G^2) scan after each merge, which it has
+    to -- a merged group is a new group. What it does not have to re-ask is a
+    pair neither side of which changed, so a "not the same person" verdict is
+    remembered against the pair of versions that produced it, and
+    `_consensus_set` is no longer rebuilt per pair per pass (563,250 calls at
+    32 recordings).
+
+REJECTED, and worth not rebuilding: difflib's own `quick_ratio` /
+`real_quick_ratio` bounds as a prefilter before the full match. They are
+admissible upper bounds, so skipping a pair below the floor cannot change an
+answer -- and it was 45% SLOWER (47.4s against 32.7s at 50 recordings),
+because `_ratio` is already memoised and the bound costs more than the cache
+hit it avoids. The matcher was never the bottleneck; the number of python-level
+comparisons was.
+
+### 24.2 The batch pays for the corpus once
+
+`jobs.run` takes `relink_corpus`. Default None asks the queue: a job with
+others still pending or running behind it loads its own hands (with the
+identities its own parse resolved within the video, which is what each
+artifact has always carried on its own) and leaves the corpus to whichever job
+finishes last -- the only one whose answer survives. `railbird ingest` passes
+False for every file in a multi-file batch and calls `jobs.link_corpus` once
+at the end, including on Ctrl-C after anything parsed.
+
+Two edges that would otherwise lose the relink: a job that FAILED never
+reached it, and a job that deferred to one that has since gone. The last job
+standing does it from `run`'s `finally` whatever happened to its own parse,
+and `load_players` grew `replace_aliases=False` for the mid-batch loads --
+its clear is global by design, so a partial call with the clear on would
+delete the identities of every recording not in that call.
+
+Not measured on footage: nothing in this container has a corpus. The numbers
+above are the synthetic one, and the shape of the curve is the claim, not its
+constant.
+
+### 24.3 Hand order and action order
+
+Both were already captured, and one of them was not written down.
+
+ACTION order is `actions.seq`, which is total over the HAND rather than per
+street (the primary key is (hand, street, seq), so a seq that restarted per
+street would keep every row and lose only the order), plus `order` on every
+action saying whether that place was witnessed, inferred, ambiguous or deduced
+-- section 11 and `model.Action` carry the measured accuracy of each.
+`test_action_order_is_total_over_the_hand_and_carries_its_provenance` pins both
+invariants.
+
+HAND order was implicit: hands come out of the tracker in the order they were
+played, and two readings take that adjacency on trust -- `pots.attribute`
+reads a hand's payout off the NEXT hand's opening stacks (section 15) and
+`_audit_buttons` checks a button against the PREVIOUS hand's. Neither could
+state the order it was relying on. `Hand.hand_no` records it, counting from 1
+within the table session, written in `tracker.build_hands` before anything
+downstream can re-sort: it is in the artifact, in `hands.hand_no`, in the hand
+API and at the head of the rendered hand. NULL on an artifact parsed before
+today, like every other column added since.

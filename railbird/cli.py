@@ -220,7 +220,16 @@ def cmd_ingest(args) -> int:
         return 1
 
     print(f"{len(videos)} recording(s) -> {root}")
+    # Identity resolution is corpus-wide, so every ingest used to re-read
+    # every artifact in out/ and re-cluster every observation in all of them.
+    # Done once per file that is N corpus resolutions for N recordings, and
+    # each is bigger than the last: MEASURED on a synthetic 50-recording
+    # corpus, one resolution is 20s against 1s at 8 recordings, and a batch
+    # of 50 pays about fifty of them. All but the last are thrown away by the
+    # next one, so a batch defers them and resolves once at the end.
+    batch = len(videos) > 1 and not args.no_link
     failed = 0
+    parsed = 0
     for n, video in enumerate(videos, 1):
         print(f"\n[{n}/{len(videos)}] {video.name}")
         try:
@@ -234,14 +243,33 @@ def cmd_ingest(args) -> int:
         # recording takes roughly three hours per hour of footage -- so a
         # working ingest and a hung one looked identical from the terminal.
         started = time.monotonic()
-        jobs.run(paths, video_id, video, workers=args.workers,
-                 link_players=not args.no_link, resume=not args.restart,
-                 echo_progress=_progress(started),
-                 echo_phase=lambda name: sys.stderr.write(f"\n  {name}\n"))
+        try:
+            jobs.run(paths, video_id, video, workers=args.workers,
+                     link_players=not args.no_link, resume=not args.restart,
+                     echo_progress=_progress(started),
+                     echo_phase=lambda name: sys.stderr.write(f"\n  {name}\n"),
+                     relink_corpus=False if batch else None)
+        except KeyboardInterrupt:
+            # Link what was parsed before going. The artifacts are on disk
+            # either way, but a database holding per-video identities for a
+            # batch that was meant to be resolved together is a trap.
+            sys.stderr.write("\n  interrupted\n")
+            if batch and parsed:
+                jobs.link_corpus(paths, lambda name: sys.stderr.write(
+                    f"  {name}\n"))
+            return 1
         sys.stderr.write("\n")
         row = _video_row(paths.db, video_id)
         print(f"  {row['status']}" + (f": {row['error']}" if row["error"] else ""))
         failed += row["status"] != "done"
+        parsed += row["status"] == "done"
+    if batch and parsed:
+        # Once, for the whole batch. Failures above do not change this: the
+        # relink reads the artifacts that exist.
+        print()
+        hands = jobs.link_corpus(
+            paths, lambda name: print(f"  {name}", flush=True))
+        print(f"  {hands} hands in the database")
     print(f"\n{len(videos) - failed} of {len(videos)} parsed")
     return 1 if failed else 0
 

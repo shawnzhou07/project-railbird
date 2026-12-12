@@ -3,6 +3,7 @@
 The strings here are real reads taken from the corpus, not invented noise.
 """
 
+import random
 import sys
 from pathlib import Path
 
@@ -217,3 +218,108 @@ def test_consensus_is_computed_once_per_observation():
     o = obs[0]
     assert o.consensus == o.consensus == real_vote(o.reads)
     print("consensus caching        ok (one vote per observation)")
+
+
+def test_resolution_indexes_do_not_change_a_single_cluster():
+    """The scaling work in `resolve` and `_reconcile` is bookkeeping only.
+
+    Identity is resolved over the WHOLE corpus on every ingest, so resolution
+    cost grows with the number of recordings and was measured at 33s on a
+    synthetic 50-recording corpus (6,000 hands, 42,000 observations) against
+    1s at 8 recordings. Three indexes now carry it: an O(1) same-session seat
+    veto, one score per (name, group) pair rather than per hand, and a
+    remembered "not the same person" verdict for a pair of groups neither side
+    of which has changed.
+
+    All three are caches, so the answer must be bit-identical to the obvious
+    implementation. This pins it against a reference written from the rules
+    rather than from the optimised code: greedy single pass, best scoring
+    group above the threshold, never merging two seats of one session, then
+    repeat `_compatible` merges until nothing moves.
+    """
+    import railbird.registry as R
+
+    def reference(observations, threshold=MERGE_THRESHOLD):
+        groups, hero = [], []
+        for obs in observations:
+            if obs.is_hero:
+                hero.append(obs)
+                continue
+            best, best_score = None, threshold
+            for group in groups:
+                if any(o.table_session_id == obs.table_session_id
+                       and o.seat != obs.seat for o in group):
+                    continue
+                score = max(R.similarity(obs.consensus, o.consensus)
+                            for o in group)
+                if score >= best_score:
+                    best, best_score = group, score
+            if best is None:
+                groups.append([obs])
+            else:
+                best.append(obs)
+        if hero:
+            groups.insert(0, hero)
+        merged = True
+        while merged:
+            merged = False
+            for i in range(len(groups)):
+                for j in range(i + 1, len(groups)):
+                    if R._compatible(groups[i], groups[j], threshold):
+                        groups[i] = groups[i] + groups[j]
+                        del groups[j]
+                        merged = True
+                        break
+                if merged:
+                    break
+        return [sorted((o.hand_id, o.seat) for o in g) for g in groups]
+
+    # A seeded pseudo-corpus, because the paths the indexes have to get
+    # right are the awkward ones: a group acquiring a new spelling AFTER
+    # something was scored against it, two seats of one session reading
+    # alike, and a name that only reaches its cluster through a third
+    # spelling. Hand-written fixtures do not reliably contain any of them.
+    rng = random.Random(20261212)
+    confusions = {"0": "O", "O": "0", "1": "l", "l": "1", "5": "S", "S": "5",
+                  "8": "B", "B": "8", "i": "1", "o": "0"}
+
+    def misread(name):
+        """Damage a name the way the OCR does: a confusion pair, not noise."""
+        chars = list(name)
+        for i, c in enumerate(chars):
+            if rng.random() < 0.12:
+                chars[i] = confusions.get(c, c)
+        return "".join(chars)
+
+    people = [f"{a}{b}_{n}" for a, b, n in
+              [("Fish", "Slayer", 88), ("Lucky", "Joker", 2475),
+               ("night", "Opia", 11), ("Stepan", "yan", 7),
+               ("Jay", "Bird", 321), ("Lady", "Luck", 1103),
+               ("Rail", "Bird", 42), ("Tilt", "Monkey", 909)]]
+    obs = []
+    for s_i in range(4):
+        cast = rng.sample(people, 5)
+        # The OCR error is systematic per seat, so a seat-session has a few
+        # spellings rather than one per hand.
+        spellings = {seat: [misread(who) for _ in range(3)]
+                     for seat, who in enumerate(cast, start=1)}
+        for hand in range(12):
+            for seat in spellings:
+                obs.append(Observation(
+                    table_session_id=f"sess{s_i}", hand_id=f"s{s_i}h{hand}",
+                    seat=seat, reads=[rng.choice(spellings[seat])]))
+        obs.append(Observation(table_session_id=f"sess{s_i}",
+                               hand_id=f"s{s_i}h99", seat=8,
+                               reads=[misread(cast[0])]))
+    obs += [Observation(table_session_id="sess0", hand_id=f"s0h{i}", seat=7,
+                        reads=[HERO_READS[i % len(HERO_READS)]], is_hero=True)
+            for i in range(8)]
+
+    want = sorted(reference(list(obs)))
+    got = sorted(sorted((o.hand_id, o.seat) for o in p.observations)
+                 for p in resolve(list(obs)))
+    assert got == want, (
+        f"{len(got)} clusters against the reference's {len(want)}")
+    assert len(got) >= 8, got
+    print("resolution indexes       ok (%d observations, %d clusters, "
+          "identical to the reference)" % (len(obs), len(got)))

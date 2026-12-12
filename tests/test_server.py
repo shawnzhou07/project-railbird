@@ -1018,3 +1018,120 @@ def test_a_terminal_ingest_is_told_about_progress_the_row_throttles():
     assert "reloading the corpus" in phases, phases
     assert len(phases) == len(set(phases)), phases
     print("ingest echo              ok (every tick, phases deduped)")
+
+
+def test_a_batch_resolves_the_corpus_once_not_once_per_recording():
+    """Identity is corpus-wide, so an ingest used to re-resolve everything.
+
+    That is the right answer and the wrong schedule. The relink reads every
+    artifact in out/ and clusters every observation in all of them, so N
+    recordings paid N corpus resolutions and each was bigger than the last --
+    MEASURED on a synthetic 50-recording corpus, one resolution runs 20s
+    against 1s at 8 recordings, and all but the last are thrown away by the
+    one after them. So a job with others still queued behind it loads its own
+    hands and leaves the corpus to whoever finishes last.
+    """
+    from railbird import pipeline
+    from server import jobs
+    import railbird.video as videomod
+
+    relinks = []
+    real_relink, real_parse = jobs.relink, jobs.parse
+
+    def fake_relink(out_dir):
+        relinks.append(str(out_dir))
+        return [], []
+
+    ids = []
+    conn = connect(appmod.paths.db)
+    for n in range(3):
+        sha = f"batch{n}" + "0" * 58
+        vid = sha[:16]
+        ids.append(vid)
+        conn.execute(
+            """INSERT OR REPLACE INTO videos
+               (video_id, path, sha256, width, height, fps, duration_s,
+                status, progress)
+               VALUES (?,?,?,?,?,?,?,'pending',0.0)""",
+            (vid, f"/tmp/b{n}.mov", sha, 2346, 1736, 57.6, 60.0))
+    conn.commit()
+    conn.close()
+
+    info = videomod.VideoInfo(path="/tmp/b.mov", sha256="x" * 64,
+                              width=2346, height=1736, fps=57.6, duration=60.0)
+    result = pipeline.ParseResult(video=info, sessions=[], hands=[],
+                                  frames_read=60, frames_with_tables=60,
+                                  players=[])
+    jobs.relink, jobs.parse = fake_relink, (lambda *a, **kw: result)
+    try:
+        # Two still queued behind the first: it must not relink.
+        jobs.run(appmod.paths, ids[0], Path("/tmp/b0.mov"))
+        assert relinks == [], relinks
+        jobs.run(appmod.paths, ids[1], Path("/tmp/b1.mov"))
+        assert relinks == [], relinks
+        # Last one standing, so this one does the corpus.
+        jobs.run(appmod.paths, ids[2], Path("/tmp/b2.mov"))
+        assert len(relinks) == 1, relinks
+
+        # An explicit batch runner (`railbird ingest`) says so and calls
+        # link_corpus itself, so no job in its batch relinks -- including the
+        # last, whose queue is empty.
+        relinks.clear()
+        for n, vid in enumerate(ids):
+            jobs.run(appmod.paths, vid, Path(f"/tmp/b{n}.mov"),
+                     relink_corpus=False)
+        assert relinks == [], relinks
+        jobs.link_corpus(appmod.paths)
+        assert len(relinks) == 1, relinks
+    finally:
+        jobs.relink, jobs.parse = real_relink, real_parse
+        conn = connect(appmod.paths.db)
+        for vid in ids:
+            conn.execute("DELETE FROM videos WHERE video_id=?", (vid,))
+        conn.commit()
+        conn.close()
+    print("batch relink             ok (3 recordings, 1 corpus resolution)")
+
+
+def test_a_failed_last_recording_still_links_what_the_batch_parsed():
+    """The relink has to happen even when the job that owed it failed.
+
+    Otherwise a batch whose final recording dies leaves every identity at the
+    per-video scope -- which is the state corpus-wide resolution exists to
+    replace, and nothing would ever revisit it.
+    """
+    from server import jobs
+
+    relinks = []
+    real_relink, real_parse = jobs.relink, jobs.parse
+    sha = "lastfail" + "0" * 56
+    vid = sha[:16]
+    conn = connect(appmod.paths.db)
+    conn.execute(
+        """INSERT OR REPLACE INTO videos
+           (video_id, path, sha256, width, height, fps, duration_s,
+            status, progress)
+           VALUES (?,?,?,?,?,?,?,'pending',0.0)""",
+        (vid, "/tmp/lf.mov", sha, 2346, 1736, 57.6, 60.0))
+    conn.commit()
+    conn.close()
+
+    def boom(*a, **kw):
+        raise RuntimeError("ffmpeg died")
+
+    jobs.relink = lambda out_dir: (relinks.append(str(out_dir)), ([], []))[1]
+    jobs.parse = boom
+    try:
+        jobs.run(appmod.paths, vid, Path("/tmp/lf.mov"))
+    finally:
+        jobs.relink, jobs.parse = real_relink, real_parse
+
+    conn = connect(appmod.paths.db)
+    status = conn.execute("SELECT status FROM videos WHERE video_id=?",
+                          (vid,)).fetchone()[0]
+    conn.execute("DELETE FROM videos WHERE video_id=?", (vid,))
+    conn.commit()
+    conn.close()
+    assert status == "failed", status
+    assert len(relinks) == 1, relinks
+    print("relink after a failure   ok (the parse failed, the corpus linked)")

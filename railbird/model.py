@@ -380,6 +380,16 @@ class Hand:
     # happen" at all; t_ms can, and it is what a session list is ordered by.
     t_start_ms: int | None = None
     t_end_ms: int | None = None
+    # Where this hand sits in its table session, counting from 1. The ORDER
+    # was always implicit -- hands come out of the tracker in the order they
+    # were played, and `pots.attribute` reads that adjacency as contiguity at
+    # the table -- but nothing recorded it, so every later reader had to
+    # re-derive it from `t_start_ms` and hope the artifact had not been
+    # re-sorted on the way. It is written down because two things depend on
+    # it being right: the money a hand paid out is read from the NEXT hand's
+    # opening stacks, and the button advances by one seat per hand, which is
+    # how `_audit_buttons` checks a button at all.
+    hand_no: int | None = None
     validity: Validity = "ok"
     confidence: float | None = None
     max_seats: int | None = None     # from seat-ring geometry, not from "[N]"
