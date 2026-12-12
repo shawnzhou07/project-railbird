@@ -664,20 +664,52 @@ def read_frame(frame: np.ndarray, frame_index: int, *,
     were measured on bright 2x footage and reject every unfocused window on a
     dim or 1x capture. See GREEN_V_MIN and RED_V_MIN in windows.py.
     """
-    h, w = frame.shape[:2]
-    state = FrameState(frame_index=frame_index, width=w, height=h)
-    found = windows_mod.detect_windows(frame, green_v_min=green_v_min,
-                                       red_v_min=red_v_min)
-    # Reading order, top row then bottom. Banded on y because two windows in the
-    # same row sit a few pixels apart vertically and a raw y sort interleaves
-    # them, which would make the slot number jump between frames.
-    band = max(1, int(0.05 * h))
-    found.sort(key=lambda win: (win.lights[0][1] // band, win.lights[0][0]))
+    return read_frames([(frame, frame_index)], green_v_min=green_v_min,
+                       red_v_min=red_v_min)[0]
+
+
+def read_frames(frames: list[tuple[np.ndarray, int]], *,
+                green_v_min: int = 80, red_v_min: int = 100) -> list[FrameState]:
+    """Read SEVERAL frames, with all of their windows driven in lockstep.
+
+    A tesseract call costs about 75ms before it has read a pixel and about 4ms
+    per crop after, and a frame's read has four dependent rounds -- so one
+    frame at a time pays 300ms of pure startup for roughly 290ms of reading.
+    The rounds of two frames are not dependent on each other at all, so the
+    whole batch's windows go into one set of four calls: eight frames pay the
+    same 300ms between them, not 2.4s.
+
+    This is only worth anything alongside ocr's crop cache. Batching makes the
+    calls bigger, and the cache is what keeps them from getting bigger in
+    proportion -- most of what a later frame in the batch asks for has already
+    been read for an earlier one.
+
+    Frames come back in the order they were given, each with its windows in
+    the same slot order as a one-at-a-time read would have found them.
+    """
+    states: list[FrameState] = []
+    plans, owner = [], []
+    for frame, frame_index in frames:
+        h, w = frame.shape[:2]
+        state = FrameState(frame_index=frame_index, width=w, height=h)
+        found = windows_mod.detect_windows(frame, green_v_min=green_v_min,
+                                           red_v_min=red_v_min)
+        # Reading order, top row then bottom. Banded on y because two windows in
+        # the same row sit a few pixels apart vertically and a raw y sort
+        # interleaves them, which would make the slot number jump between
+        # frames.
+        band = max(1, int(0.05 * h))
+        found.sort(key=lambda win: (win.lights[0][1] // band, win.lights[0][0]))
+        states.append(state)
+        for slot, win in enumerate(found):
+            plans.append(plan_table(frame, win, slot))
+            owner.append(len(states) - 1)
     # Titles first, for the whole frame at once: see title.read_titles. Every
     # window's strip goes through one tesseract call, and an unchanged strip
     # goes through none.
     # Every window's read is driven in lockstep, so each stage of it costs the
-    # frame one tesseract call rather than one per window. See ocr.drive.
-    state.tables = ocr_mod.drive([plan_table(frame, win, slot)
-                                  for slot, win in enumerate(found)])
-    return state
+    # batch one tesseract call rather than one per window per frame. See
+    # ocr.drive.
+    for i, table in zip(owner, ocr_mod.drive(plans)):
+        states[i].tables.append(table)
+    return states

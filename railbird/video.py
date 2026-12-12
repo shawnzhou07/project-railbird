@@ -37,6 +37,12 @@ import numpy as np
 #
 # Cost is dead linear: 0.10x realtime at 1 fps, 0.20x at 2, 0.39x at 4, 0.78x
 # at 8, 1.51x at 16. Per hour of footage that is 6, 12, 23, 46 and 90 minutes.
+# Those were measured before the reader stopped re-reading crops it had already
+# read and started driving a batch of frames through one tesseract call (see
+# ocr._CACHE and frame.read_frames), which took a frame read 3.1x faster on a
+# two-table recording and 1.8x on a four-table one. The ratios between the
+# rates are what this table is for and they are unchanged; the absolute figures
+# are now about a third of what they say.
 #
 # What the rate buys, as a share of the union of distinct actions found by all
 # five rates together (501 actions on one recording):

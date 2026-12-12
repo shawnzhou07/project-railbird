@@ -121,16 +121,19 @@ class _FakeFrame:
         return b"\0" * 192
 
 
-def _fake_read_one(job):
+def _fake_read_batch(job):
     """Stand-in for the CV worker. Module level because a pool pickles it."""
     import time
 
     from railbird.frame import FrameState
-    i, t_ms, _shape, _buf = job
-    time.sleep(0.005)          # make the workers lag the feeder
-    state = FrameState(frame_index=i, width=8, height=8, tables=[])
-    state.t_ms = t_ms
-    return state
+    _shape, items = job
+    out = []
+    for i, t_ms, _buf in items:
+        time.sleep(0.005)      # make the workers lag the feeder
+        state = FrameState(frame_index=i, width=8, height=8, tables=[])
+        state.t_ms = t_ms
+        out.append(state)
+    return out
 
 
 def test_frames_are_not_all_held_in_memory_before_the_first_result(monkeypatch):
@@ -147,33 +150,42 @@ def test_frames_are_not_all_held_in_memory_before_the_first_result(monkeypatch):
 
     The symptom is invisible to a correctness test: the output was right, just
     unreachable. So the bound itself is what is pinned here.
+
+    Frames now travel to the workers in batches rather than one at a time, so
+    the window is a constant number of BATCHES and the bound is bigger than it
+    was -- but it is still a constant, and that is the whole claim. It is
+    checked against a video long enough that buffering it whole would blow the
+    bound by an order of magnitude.
     """
     import railbird.pipeline as P
     from railbird.video import VideoInfo
 
+    length = 600
     pulled = []
 
     def fake_frames(*a, **kw):
-        for i in range(60):
+        for i in range(length):
             pulled.append(i)
             yield i, i * 1000, _FakeFrame()
 
     monkeypatch.setattr(P, "iter_frames", fake_frames)
-    monkeypatch.setattr(P, "_read_one", _fake_read_one)
-    info = VideoInfo(path="x", width=8, height=8, fps=1.0, duration=60.0,
+    monkeypatch.setattr(P, "_read_batch", _fake_read_batch)
+    info = VideoInfo(path="x", width=8, height=8, fps=1.0, duration=float(length),
                      sha256="a" * 64)
 
     workers = 4
     it = P.read_states("x", fps=1.0, info=info, workers=workers)
     first = next(it)
-    # The window is workers * 2; what matters is that it is a small constant
-    # and not the length of the video.
-    assert len(pulled) <= workers * 3, (
-        f"{len(pulled)} of 60 frames read before the first result -- the whole "
-        "video is being buffered again")
+    # The window is workers + 2 batches, each of at most BATCH_MAX frames, plus
+    # the batch being filled. What matters is that it is a small constant and
+    # not the length of the video.
+    cap = (workers + 3) * P.BATCH_MAX
+    assert len(pulled) <= cap, (
+        f"{len(pulled)} of {length} frames read before the first result "
+        f"(bound {cap}) -- the whole video is being buffered again")
 
     states = [first] + list(it)
-    assert [s.frame_index for s in states] == list(range(60)), \
+    assert [s.frame_index for s in states] == list(range(length)), \
         "frames must come back in video order whatever the workers do"
     print("frame window             ok (bounded, ordered)")
 

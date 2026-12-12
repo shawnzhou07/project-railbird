@@ -20,7 +20,7 @@ from pathlib import Path
 from .evidence import collect as collect_evidence
 from . import replay
 from .export import read_hands, write_hands
-from .frame import FrameState, read_frame
+from .frame import FrameState, read_frames
 from .model import Hand
 from .registry import Player, apply, link, observe, resolve
 from .tracker import TableSession, track
@@ -79,13 +79,25 @@ class ParseResult:
         return out
 
 
-def _read_one(job):
+# How many raw frames one worker task may carry. Batching is what amortises
+# tesseract's ~75ms startup over more than one frame (see frame.read_frames),
+# but a batch is held in memory twice -- once in the parent until the task is
+# submitted, once in the child -- so it is sized in BYTES rather than frames:
+# the corpus runs from 1436x1052 (4.5 MB a frame) to 2346x1736 (12 MB), and a
+# fixed count of eight would mean 36 MB on one recording and 98 MB on another.
+BATCH_BYTES = 48 << 20
+BATCH_MAX = 8
+
+
+def _read_batch(job):
     """Worker body. Must be module level so it can be pickled to a subprocess."""
-    index, t_ms, shape, buf = job
+    shape, items = job
     import numpy as _np
-    state = read_frame(_np.frombuffer(buf, _np.uint8).reshape(shape), index)
-    state.t_ms = t_ms
-    return state
+    states = read_frames([(_np.frombuffer(buf, _np.uint8).reshape(shape), index)
+                          for index, _t, buf in items])
+    for state, (_i, t_ms, _buf) in zip(states, items):
+        state.t_ms = t_ms
+    return states
 
 
 def read_states(path: str | Path, *, fps: float = INGEST_FPS, start: float = 0.0,
@@ -106,16 +118,33 @@ def read_states(path: str | Path, *, fps: float = INGEST_FPS, start: float = 0.0
 
     if workers is None:
         workers = max(1, min(8, (os.cpu_count() or 2) - 1))
-    if workers == 1:
-        for index, t_ms, frame in frames:
-            state = read_frame(frame, index)
-            state.t_ms = t_ms
-            if on_progress:
-                on_progress(ParseProgress(index + 1, total, t_ms, len(state.tables)))
-            yield state
-        return
 
     done = 0
+    batch_size = max(1, min(BATCH_MAX,
+                            BATCH_BYTES // max(1, info.width * info.height * 3)))
+
+    def _batches():
+        held: list = []
+        for item in frames:
+            held.append(item)
+            if len(held) >= batch_size:
+                yield held
+                held = []
+        if held:
+            yield held
+
+    if workers == 1:
+        for held in _batches():
+            states = read_frames([(f, i) for i, _t, f in held])
+            for state, (_i, t_ms, _f) in zip(states, held):
+                state.t_ms = t_ms
+                done += 1
+                if on_progress:
+                    on_progress(ParseProgress(done, total, t_ms,
+                                              len(state.tables)))
+                yield state
+        return
+
     with ProcessPoolExecutor(max_workers=workers) as pool:
         # NOT pool.map. Executor.map builds every future before it yields the
         # first result, so it drains this generator to the end of the video
@@ -126,25 +155,28 @@ def read_states(path: str | Path, *, fps: float = INGEST_FPS, start: float = 0.0
         # still on zero. Submitting into a bounded window keeps the promise
         # the docstring makes.
         inflight: collections.deque = collections.deque()
-        window = max(2, workers * 2)
+        window = max(2, workers + 2)
 
         def _finish():
             nonlocal done
-            state = inflight.popleft().result()
-            done += 1
-            if on_progress:
-                on_progress(ParseProgress(done, total, state.t_ms or 0,
-                                          len(state.tables)))
-            return state
+            states = inflight.popleft().result()
+            for state in states:
+                done += 1
+                if on_progress:
+                    on_progress(ParseProgress(done, total, state.t_ms or 0,
+                                              len(state.tables)))
+            return states
 
-        for i, t, f in frames:
-            inflight.append(pool.submit(_read_one, (i, t, f.shape, f.tobytes())))
+        for held in _batches():
+            shape = held[0][2].shape
+            inflight.append(pool.submit(
+                _read_batch, (shape, [(i, t, f.tobytes()) for i, t, f in held])))
             # Results are taken in submission order, so frames still come out
             # in video order however the workers interleave.
             if len(inflight) >= window:
-                yield _finish()
+                yield from _finish()
         while inflight:
-            yield _finish()
+            yield from _finish()
 
 
 def _resume(notes: Path | None, phase) -> tuple[list, int]:

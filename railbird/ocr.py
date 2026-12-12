@@ -8,6 +8,8 @@ stages share.
 
 from __future__ import annotations
 
+import collections
+import hashlib
 import subprocess
 import tempfile
 from pathlib import Path
@@ -17,22 +19,78 @@ import numpy as np
 
 TESSERACT = "tesseract"
 
+# --- The crop cache -----------------------------------------------------------
+# Tesseract is ~90% of what reading a frame costs, and at 8 fps most of the
+# screen does not change between frames: a seat's name never changes while they
+# sit there, the title strip never changes at all, and a stack only moves when
+# chips do. Measured over 40 consecutive frames of one recording, 75% of the
+# 2907 crops handed to tesseract were BYTE-IDENTICAL to one already read, and
+# 64% still were when the frames were taken a second apart (which is what one
+# worker of eight sees).
+#
+# Same pixels and same psm give the same text -- checked over those 2188
+# repeats, every one came back with the text already on file -- so remembering
+# the answer is not an approximation of the read, it IS the read.
+#
+# Keyed on the crop's bytes rather than on where it came from, deliberately: a
+# seat plate shifts a pixel when the window is dragged, and a key built from
+# window and seat would then be wrong rather than merely cold.
+_CACHE: collections.OrderedDict[tuple, str] = collections.OrderedDict()
+# At ~500 distinct crops per 20 frames of a two-table recording this holds
+# several minutes of footage; the values are short strings, so the whole thing
+# is a few megabytes per worker.
+_CACHE_MAX = 40000
+
+
+def _key(image: np.ndarray, psm: str) -> tuple:
+    buf = image if image.flags["C_CONTIGUOUS"] else np.ascontiguousarray(image)
+    return (psm, image.shape, image.dtype.str,
+            hashlib.blake2b(buf.tobytes(), digest_size=16).digest())
+
 
 def _ocr(image: np.ndarray, psm: str = "7") -> str:
     return ocr_batch([image], psm)[0]
 
 
 def ocr_batch(images: list[np.ndarray], psm: str = "7") -> list[str]:
-    """OCR several crops in ONE tesseract call.
+    """OCR several crops in ONE tesseract call, skipping ones already read.
 
     Spawning tesseract per crop dominated the parse: a frame costs ~160 process
     spawns at about 50ms each, which is 83% of its runtime. Tesseract takes a
     file of image paths and separates each result with a form feed, so the same
     crops cost one spawn. Measured on 20 crops: 1.08s -> 0.09s, 12x, with
     byte-identical output.
+
+    A call costs ~75ms before it has read anything and ~4ms per crop after, so
+    both halves are worth attacking. The cache above removes crops; driving
+    several FRAMES in lockstep (see frame.read_frames) removes calls.
     """
     if not images:
         return []
+    keys = [_key(im, psm) for im in images]
+    out: list[str | None] = [None] * len(images)
+    fresh: dict[tuple, int] = {}
+    for i, k in enumerate(keys):
+        got = _CACHE.get(k)
+        if got is not None:
+            _CACHE.move_to_end(k)
+            out[i] = got
+        elif k not in fresh:
+            fresh[k] = i
+    if fresh:
+        order = list(fresh)
+        for k, text in zip(order, _run([images[fresh[k]] for k in order], psm)):
+            _CACHE[k] = text
+        while len(_CACHE) > _CACHE_MAX:
+            _CACHE.popitem(last=False)
+        for i, k in enumerate(keys):
+            if out[i] is None:
+                out[i] = _CACHE[k]
+    return [t or "" for t in out]
+
+
+def _run(images: list[np.ndarray], psm: str) -> list[str]:
+    """One tesseract call over crops none of which has been read before."""
     with tempfile.TemporaryDirectory() as tmp:
         d = Path(tmp)
         paths = []
@@ -56,9 +114,11 @@ def drive(plans: list) -> list:
     """Run several OCR-staged plans in lockstep: one call per stage per psm.
 
     A plan is a generator that yields `(crops, psm)` and is sent back the texts
-    for exactly those crops, in order. Several plans -- one per table window --
-    are advanced TOGETHER, so the crops every window needs at the same stage of
-    the read go into the same tesseract call.
+    for exactly those crops, in order. Several plans -- one per table window,
+    and across several frames at once -- are advanced TOGETHER, so the crops
+    every window needs at the same stage of the read go into the same tesseract
+    call. Nothing about a plan knows which frame it came from, which is why
+    frame.read_frames can mix them freely.
 
     This is what ocr_batch cannot do on its own. Batching already collapsed the
     crops within one window and one stage, but a frame holds four windows and a
