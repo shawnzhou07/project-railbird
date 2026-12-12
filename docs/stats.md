@@ -2932,6 +2932,7 @@ Still blocked, in full: the rake, and inter-action timing, which is v1.5.
 436 tests pass. The two stats are pinned by synthetic hand shapes in
 `tests/test_post.py` and `tests/test_paths.py`, the witness itself by eight
 cases in `tests/test_commitments.py`, and the coverage above is from footage.
+
 ## 31. Only perfectly clean hands count, and what that costs (2026-12-12)
 
 DECIDED by the user: a hand carrying ANY flag counts in NO statistic.
