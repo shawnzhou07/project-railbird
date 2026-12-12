@@ -164,7 +164,7 @@ FLAGS = ("rfi", "rfi_opp",
          # trajectory already holds what every rung was TO, so the sizing
          # family is arithmetic over it and needs nothing else.
          "open_size", "p_3bet_size", "p_3bet_mult",
-         "af_p_agg", "af_p_call",
+         "af_p_agg", "af_p_call", "af_p_check", "af_p_fold",
          "path_read", "path_void")
 
 # Flags only the replay can fill, kept as a set so the fallback can state
@@ -187,7 +187,7 @@ PATH_ONLY = ("p_4bet", "p_4bet_opp", "fold_3bet", "fold_3bet_opp",
              "p_3bet_oop", "p_3bet_oop_opp",
              "p_3bet_steal", "p_3bet_steal_opp",
              "open_size", "p_3bet_size", "p_3bet_mult",
-             "af_p_agg", "af_p_call")
+             "af_p_agg", "af_p_call", "af_p_check", "af_p_fold")
 
 
 def _blank(hand: m.Hand) -> dict[int, dict]:
@@ -296,7 +296,7 @@ def flags(hand: m.Hand, order: list[int] | None,
     if levels is not None:
         path = paths.read(order, posted, totals, levels)
         if path is not None:
-            _from_path(out, order, path)
+            _from_path(out, order, path, _witness(hand))
             return out
         # A trajectory was there and the story would not close. That is a
         # fact about the hand worth recording: it is the difference between
@@ -387,8 +387,25 @@ def _steal_seats(order: list[int]) -> set[int]:
     return {s for s in (co, btn, sb) if s is not None}
 
 
+def _witness(hand: m.Hand) -> set[int]:
+    """Seats SEEN taking no preflop action. See commitments.witnessed_checks.
+
+    Preflop needs this far less often than a postflop street does, and the
+    reason is the blinds: the pot caption the commitments reconcile against is
+    an ABSOLUTE reading of a non-zero pot rather than a difference of two
+    captions, so a big blind that in fact raised and went unread would leave
+    the sum short of the caption and the hand would never reconcile. Every
+    preflop check is therefore witnessed by arithmetic -- except in a WALK,
+    where nobody entered voluntarily, the caption is just the dead money and
+    the big blind's check is as invisible as a check on an unbet street. That
+    one hand shape is what this is for.
+    """
+    c = hand.commitments
+    return {w.seat for w in c.checks} if c is not None else set()
+
+
 def _from_path(out: dict[int, dict], order: list[int],
-               path: paths.Path) -> None:
+               path: paths.Path, witness: set[int] | None = None) -> None:
     """Every preflop flag, read off a replayed betting round.
 
     Each flag below is one decision's shape. That is the point of the replay:
@@ -401,6 +418,10 @@ def _from_path(out: dict[int, dict], order: list[int],
     bb_seat, sb_seat, btn = order[-1], order[-2], order[-3]
     stealers = _steal_seats(order)
     opener = path.raisers[0] if path.raisers else None
+    # Did anybody put money in by choice. That is what makes the pot caption
+    # bound the round above the dead money, and so what witnesses a check.
+    _entered = bool(path.raisers) or any(d.kind == paths.CALL
+                                         for d in path.decisions)
     # A steal attempt is a first-in open from a stealing seat, which is the
     # same decision RFI scores -- so it is read off that decision, not
     # reconstructed from the amounts.
@@ -419,6 +440,15 @@ def _from_path(out: dict[int, dict], order: list[int],
         # `db/post._af` for why these counts are exact rather than seen.
         out[seat]["af_p_agg"] = 0
         out[seat]["af_p_call"] = 0
+        out[seat]["af_p_fold"] = 0
+        # AFq's fourth term. A preflop check happens in one place -- the big
+        # blind with nobody having raised -- and the caption witnesses it
+        # wherever anybody entered the pot voluntarily. In a walk nothing
+        # does, so the count is None there unless the frames saw the check,
+        # and AFq goes unobserved for that seat-hand rather than counting a
+        # check nobody watched. See `_witness`.
+        out[seat]["af_p_check"] = 0 if _entered or seat in (witness or set()) \
+            else None
 
     # How many seats have called since the standing raise was made. A raise
     # over an open that somebody has already called is a squeeze, which is a
@@ -443,6 +473,10 @@ def _from_path(out: dict[int, dict], order: list[int],
         elif d.kind == paths.RAISE:
             called_since = 0
             row["af_p_agg"] += 1
+        elif d.kind == paths.FOLD:
+            row["af_p_fold"] += 1
+        elif d.kind == paths.CHECK and row["af_p_check"] is not None:
+            row["af_p_check"] += 1
         first_in = (d.turn == 0 and d.raises_standing == 0
                     and d.entered_before == 0 and d.seat != bb_seat)
         if first_in:

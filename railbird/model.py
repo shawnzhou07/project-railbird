@@ -249,6 +249,44 @@ class SeatCommitment:
 
 
 @dataclass
+class SeatCheck:
+    """One seat positively SEEN taking no action on a betting round.
+
+    The money channel measures a FALL, so a seat that puts nothing in leaves
+    no trace in `Commitments.seats` at all -- and neither does a seat whose
+    stack was never read. On a round where somebody bet those two are told
+    apart by the pot caption: a missed fall makes the sum miss the caption and
+    the round is refused. On a round where NOBODY bet the caption difference
+    is zero, every seat reads zero, and the arithmetic has nothing to bite on.
+    That is the one check a replayed round cannot witness, and it is the whole
+    of what still blocks the aggression frequencies (docs/stats.md 22, 26.5).
+
+    This is the independent witness for it, and it is three observations of
+    one thing rather than an inference from the money:
+
+      ``badge``  GG painted an AMBER action pill over this seat during the
+                 round. Amber is the passive family -- check, call or post
+                 (seats.CLASS_PASSIVE) -- and the colour survives the rounded
+                 border that ruins the word, so it is present on far more
+                 seat-frames than the text. On a round where nothing was bet
+                 there is nothing to call and nothing to post, so amber can
+                 only be a check.
+      ``money``  the seat's stack was READ on at least CHECK_MIN_READS frames
+                 of the round and never fell, and it still had chips. That is
+                 the difference between a flat stack and a missing one, and it
+                 is the observation whose absence the whole problem is.
+      ``both``   both of the above.
+
+    A seat is only listed if its plate was also SEEN holding cards, so a seat
+    that was never dealt in or had already folded is never witnessed checking.
+    """
+
+    seat: int
+    basis: str
+    frames_read: int = 0
+
+
+@dataclass
 class RungRaiser:
     """Who put one rung of the preflop ladder up.
 
@@ -308,7 +346,19 @@ class Commitments:
     # and carry their own name, because what reconciles them is a DIFFERENCE
     # of pot captions rather than the caption itself.
     street: str = "preflop"
+    # Seats seen taking no action on this round -- the witness that separates
+    # a check from a stack nobody read. See SeatCheck, and `db/post._checks`
+    # for what it unblocks. Empty on an artifact written before it was kept,
+    # which is why every reader treats an absent witness as "not witnessed"
+    # rather than as "did not check".
+    checks: list[SeatCheck] = field(default_factory=list)
     note: str = ""
+
+    def checked(self, seat: int) -> SeatCheck | None:
+        for c in self.checks:
+            if c.seat == seat:
+                return c
+        return None
 
     @property
     def total(self) -> float:
@@ -438,6 +488,7 @@ class Hand:
             cm = dict(d["commitments"])
             cm["seats"] = [_seat_commitment(x) for x in cm.get("seats", [])]
             cm["raisers"] = [_fit(RungRaiser, x) for x in cm.get("raisers", [])]
+            cm["checks"] = [_fit(SeatCheck, x) for x in cm.get("checks", [])]
             d["commitments"] = _fit(Commitments, cm)
         else:
             d["commitments"] = None
@@ -478,6 +529,7 @@ def _commitments(d: dict[str, Any]) -> Commitments:
     d = dict(d)
     d["seats"] = [_seat_commitment(x) for x in d.get("seats", [])]
     d["raisers"] = [_fit(RungRaiser, x) for x in d.get("raisers", [])]
+    d["checks"] = [_fit(SeatCheck, x) for x in d.get("checks", [])]
     return _fit(Commitments, d)
 
 

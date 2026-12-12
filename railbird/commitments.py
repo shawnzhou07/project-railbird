@@ -85,7 +85,8 @@ from __future__ import annotations
 import itertools
 import statistics
 
-from .model import Commitments, RungRaiser, SeatCommitment, Step
+from .model import (Commitments, RungRaiser, SeatCheck, SeatCommitment,
+                    Step)
 
 # BB. Two commitments this close are the same rung, and a fall smaller than
 # this is noise rather than money. One tenth of a big blind is below the
@@ -108,6 +109,18 @@ MAX_CAPPED = 2
 # Width of the spike filter. Measured against 5, which is worse: a 5-wide
 # window spans a genuine step and smooths away the fall being measured.
 SMOOTH_WIDTH = 3
+
+# The amber action pill: seats.CLASS_PASSIVE. Mirrored rather than imported
+# because seats.py pulls in OpenCV and this module is pure arithmetic over
+# frame states -- tests/test_commitments.py pins the two strings equal, so the
+# copy cannot drift.
+PASSIVE = "passive"
+
+# How many stack reads a seat needs on one round before a flat series counts
+# as "this seat was watched and put nothing in" rather than "nothing was seen".
+# Two is the minimum that can distinguish a reading from a run of them, and it
+# is the same floor `_street` already applies before it will measure a fall.
+CHECK_MIN_READS = 2
 
 # The rate this channel reads stacks at, independent of INGEST_FPS.
 #
@@ -246,6 +259,83 @@ def _series(tables, frames, seat: int) -> list[tuple[int, float]]:
                 out.append((frame, s.stack))
                 break
     return out
+
+
+def witnessed_checks(tables, frames) -> list[SeatCheck]:
+    """Seats seen taking no action over these frames. See model.SeatCheck.
+
+    This is the only thing in the money channel that is not arithmetic over
+    stack sizes, and it exists because the arithmetic has one blind spot: a
+    round where nobody bet reconciles against the pot caption whether every
+    seat was read or none of them was. Zero money in, zero money expected,
+    nothing to check. So a check there has to be OBSERVED, and there are two
+    independent observations of it on the felt:
+
+      * the AMBER action pill, which says this seat acted passively. Postflop
+        on a round nobody bet there is nothing to call and nothing to post, so
+        amber is a check and nothing else. The pill's COLOUR is readable far
+        more often than its word -- the word reaches the matcher on about 60%
+        of badge reads -- which is why the colour is what this leans on.
+      * a stack that was READ repeatedly and never moved, with chips still
+        behind it. A seat all-in from an earlier street has no turn and checks
+        nothing, so a stack at zero is excluded rather than counted.
+
+    Either one alone is enough, and the basis is recorded so a later reader
+    can tell which, but both require the plate to have been SEEN holding
+    cards: a seat that folded earlier or was never dealt in does not check.
+
+    Trailing `has_cards` False reads are ignored on purpose. The river span
+    runs to the end of the record, so it includes the muck and the sweep, and
+    vetoing on a False there would cost every river witness. A False read
+    BEFORE the last frame the seat was seen holding cards is a different
+    thing -- the seat was gone while the betting was still going -- and it
+    does veto.
+    """
+    out: list[SeatCheck] = []
+    for seat in sorted({s.seat for t in tables for s in t.seats}):
+        cards: list[bool] = []
+        amber = False
+        for t in tables:
+            for s in t.seats:
+                if s.seat != seat:
+                    continue
+                if s.has_cards is not None:
+                    cards.append(s.has_cards)
+                if getattr(s, "action_class", None) == PASSIVE:
+                    amber = True
+                break
+        if True not in cards:
+            continue                    # never seen holding cards
+        if False in cards[:_last(cards)]:
+            continue                    # gone while the round was still live
+        raw = _series(tables, frames, seat)
+        money = _flat(raw)
+        if not (money or amber):
+            continue
+        basis = "both" if money and amber else ("money" if money else "badge")
+        out.append(SeatCheck(seat=seat, basis=basis, frames_read=len(raw)))
+    return out
+
+
+def _last(cards: list[bool]) -> int:
+    """Index of the last True in a seat's has_cards reads."""
+    return max(i for i, v in enumerate(cards) if v)
+
+
+def _flat(raw: list[tuple[int, float]]) -> bool:
+    """Was this stack watched long enough to say it never moved.
+
+    Filtered exactly as `_street` filters a stack it is measuring a fall from,
+    so the two cannot disagree about whether a seat put money in: a seat this
+    calls flat is a seat `_street` leaves out of `Commitments.seats`.
+    """
+    if len(raw) < CHECK_MIN_READS:
+        return False
+    smoothed = smooth([v for _, v in raw])
+    pairs = [smoothed[i] for i in monotone_keep(smoothed)]
+    if len(pairs) < 2:
+        return False
+    return pairs[0] - pairs[-1] <= RUNG_TOL and pairs[-1] > RUNG_TOL
 
 
 def preflop_span(tables, frames, start: int = 0, base: float = 0.0):
@@ -431,6 +521,11 @@ def reconstruct(tables, frames, *, dealt_in, sb: float, bb: float,
         out.pot_base = base
         pre_t, pre_f, target, source = preflop_span(tables, frames, start,
                                                     base)
+    # The check witness is taken BEFORE decimation, unlike everything else
+    # here: it reads the action badge, which is a transient the stack filters
+    # have no use for, and a pill painted for one second can fall in a frame
+    # the stride drops. Nothing it reads needs the lower rate.
+    out.checks = witnessed_checks(pre_t, pre_f)
     # Decimate AFTER the span is found, so the pot target still comes from the
     # true first flop frame: that caption is a narrow window, unlike the stacks.
     stride = max(1, round(fps / STACK_FPS)) if fps > 0 else 1
@@ -898,6 +993,9 @@ def reconstruct_streets(tables, frames, *, fps: float = STACK_FPS
             target, source = _final_target(pots, opening or 0.0), TARGET_LAST
         c = _street(st, sf, fps=fps)
         c.street = street
+        # Before any decimation, for the reason `reconstruct` states: the
+        # badge is a transient and the stride is sized for stacks.
+        c.checks = witnessed_checks(st, sf)
         # What the pot held when this street OPENED, kept rather than only
         # used: it is the denominator of a bet-as-a-share-of-the-pot, and the
         # caption it comes from is read here and nowhere else. The reading was

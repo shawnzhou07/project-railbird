@@ -22,8 +22,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from railbird import commitments as C
 from railbird.db import post, stats
 from railbird.frame import SeatState, TableState
-from railbird.model import (Commitments, Hand, Seat, SeatCommitment, Step,
-                            TableId)
+from railbird.model import (Commitments, Hand, Seat, SeatCheck,
+                            SeatCommitment, Step, TableId)
 
 T = TableId("NLHA", "Purple", "01", 0.25, 0.50, 0.10, bracket_n=9)
 FLOP = ["Ah", "Kd", "7c"]
@@ -112,7 +112,8 @@ SEATS = list(range(6))
 RING = [0, 1, 2, 3, 4, 5]       # button first, clockwise
 
 
-def _hand(street_paths, *, aggressor, live=None, boards=None, pots=None):
+def _hand(street_paths, *, aggressor, live=None, boards=None, pots=None,
+          checks=None):
     """A hand carrying per-street trajectories, as the channel records them.
 
     `street_paths` maps a street to {seat: [levels]}, in big blinds. The
@@ -148,7 +149,9 @@ def _hand(street_paths, *, aggressor, live=None, boards=None, pots=None):
             frames[(s, lv)] = frame
             frame += 2
         c = Commitments(street=street, trusted=True,
-                        pot_base=(pots or {}).get(street))
+                        pot_base=(pots or {}).get(street),
+                        checks=[SeatCheck(seat=x, basis="badge") for x in
+                                (checks or {}).get(street, ())])
         for s, lvs in by_seat.items():
             if not lvs:
                 continue
@@ -170,8 +173,9 @@ class _Path:
         self.raisers = [seat] if seat is not None else []
 
 
-def _flags(street_paths, *, aggressor, live=None, pots=None):
-    hand, agg = _hand(street_paths, aggressor=aggressor, live=live, pots=pots)
+def _flags(street_paths, *, aggressor, live=None, pots=None, checks=None):
+    hand, agg = _hand(street_paths, aggressor=aggressor, live=live, pots=pots,
+                      checks=checks)
     return post.flags(hand, stats.ring(hand), _Path(agg))
 
 
@@ -579,3 +583,65 @@ def test_with_no_opening_caption_there_is_no_size():
                live={3: True, 4: True})
     assert f[3]["bet_size_f"] is None, f[3]["bet_size_f"]
     assert f[3]["cbet_f"] == 1, f[3]
+
+
+# --------------------------------------------- the witnessed check, and AFq
+
+def test_a_check_on_a_street_nobody_bet_is_counted_only_where_it_was_seen():
+    """The whole of what blocked AFq, in one hand.
+
+    Nobody bets the flop. Both seats read zero, and zero is exactly what a
+    seat whose stack was never read reads too -- the caption difference is
+    zero, so the arithmetic that witnesses every other check has nothing to
+    bite on. Seat 3 was SEEN checking (an amber pill over its plate); seat 4
+    was not. So seat 3's check is counted and seat 4's is unknown, and AFq
+    goes unobserved for seat 4 rather than being scored with a term missing.
+    """
+    f = _flags({"flop": {3: [], 4: []}}, aggressor=None,
+               live={3: True, 4: True}, checks={"flop": [3]})
+    assert f[3]["af_f_check"] == 1, f[3]["af_f_check"]
+    assert f[3]["af_f_agg"] == 0 and f[3]["af_f_call"] == 0
+    assert f[4]["af_f_check"] is None, f[4]["af_f_check"]
+    # And the bet opportunity follows the same witness, for the same reason:
+    # a 0 there IS the check.
+    assert f[3]["bet_f"] == 0 and f[3]["bet_f_opp"] == 1
+    assert f[4]["bet_f"] is None and f[4]["bet_f_opp"] is None
+    print("witnessed check          ok (seen counted, unseen withheld)")
+
+
+def test_a_check_on_a_street_somebody_bet_needs_no_witness():
+    """Seat 3 checks, seat 4 bets, seat 3 folds. Nobody was SEEN checking and
+    it does not matter: the money reconciled against the caption, so a seat
+    holding cards whose total came out at zero put nothing in -- a missed
+    call would have broken the sum and the street would have been refused."""
+    f = _flags({"flop": {3: [], 4: [3.0]}}, aggressor=None,
+               live={3: "flop", 4: True})
+    assert f[3]["af_f_check"] == 1, f[3]["af_f_check"]
+    assert f[3]["af_f_fold"] == 1, f[3]["af_f_fold"]
+    assert f[4]["af_f_agg"] == 1 and f[4]["af_f_check"] == 0
+    # Both opportunities stand: seat 3 was asked on an open street and
+    # checked, seat 4 was asked on one and bet.
+    assert f[3]["bet_f"] == 0 and f[4]["bet_f"] == 1
+
+
+def test_the_bet_a_seat_made_is_never_withheld_for_want_of_a_witness():
+    """The 1s were always sound -- a bet is its own witness -- and only the
+    0s rested on an unseen check. A rate whose zeroes vanish reads too high,
+    so this is the direction the gate must NOT work in."""
+    f = _flags({"flop": {3: [3.0], 4: [3.0]}}, aggressor=None,
+               live={3: True, 4: True})
+    assert f[3]["bet_f"] == 1 and f[3]["bet_f_opp"] == 1
+    # The caller was asked with a bet standing, so it had no chance to lead.
+    assert f[4]["bet_f_opp"] is None, f[4]["bet_f_opp"]
+
+
+def test_afq_terms_sum_to_the_decisions_the_replay_made():
+    """AFq's denominator is every action taken. If the four counts do not add
+    up to the turns the replay walked, the rate is over the wrong base."""
+    f = _flags({"flop": {3: [], 4: [3.0]}}, aggressor=None,
+               live={3: "flop", 4: True})
+    total = sum(f[s][f"af_f_{k}"] for s in (3, 4)
+                for k in ("agg", "call", "check", "fold"))
+    # Seat 3 checks, seat 4 bets, seat 3 folds: three decisions, three counts.
+    assert total == 3, {s: f[s] for s in (3, 4)}
+    print("AFq terms                ok (they add up to the turns walked)")
