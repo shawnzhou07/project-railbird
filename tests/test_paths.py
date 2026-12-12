@@ -25,8 +25,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from railbird.db import ladder, paths, stats
-from railbird.model import (Commitments, Hand, Seat, SeatCommitment, Step,
-                            TableId)
+from railbird.model import (Commitments, Hand, Seat, SeatCheck,
+                            SeatCommitment, Step, TableId)
 
 TABLE = TableId("NLHA", "Purple", "08", 0.25, 0.50, 0.10, bracket_n=9)
 BUTTON = 0
@@ -35,7 +35,7 @@ ORDER = [3, 4, 5, 6, 7, 8, 0, 1, 2]     # UTG .. CO, BTN, SB, BB
 UTG, UTG1, MP, MP1, MP2, CO, BTN, SB, BB = ORDER
 
 
-def _hand(paths_by_seat, *, button=BUTTON, trusted=True):
+def _hand(paths_by_seat, *, button=BUTTON, trusted=True, checks=()):
     """A hand from TRAJECTORIES, written the way a reader thinks about them.
 
     `paths_by_seat` maps a seat to the TOTAL levels it passed through, in
@@ -75,7 +75,10 @@ def _hand(paths_by_seat, *, button=BUTTON, trusted=True):
     return Hand(hand_id="h1", video_id="v", table_session_id="s", table=TABLE,
                 frame_start=0, frame_end=99, max_seats=9, button_seat=button,
                 seats=[Seat(seat=n, dealt_in=True) for n in SEATS],
-                commitments=Commitments(seats=seats, trusted=trusted))
+                commitments=Commitments(
+                    seats=seats, trusted=trusted,
+                    checks=[SeatCheck(seat=x, basis="badge")
+                            for x in checks]))
 
 
 def _flags(hand):
@@ -456,3 +459,36 @@ def test_the_rungs_report_what_they_were_to():
     assert f[CO]["p_3bet_mult"] == 3.333
     assert f[UTG]["p_3bet_size"] is None         # it did not 3bet
     assert f[CO]["open_size"] is None
+
+
+# ------------------------------------------------ AFq's two extra terms
+
+def test_a_limped_pot_witnesses_the_big_blinds_check_with_no_frames_at_all():
+    """Preflop the pot caption is an ABSOLUTE reading of a non-zero pot, not a
+    difference of two, so a big blind that had in fact raised and gone unread
+    would leave the sum short of the caption and the hand would never
+    reconcile. Somebody limping is enough to make the check arithmetic."""
+    hand = _hand({UTG: [1.0], BB: []})
+    f = _flags(hand)
+    assert f[BB]["af_p_check"] == 1, f[BB]["af_p_check"]
+    assert f[UTG]["af_p_call"] == 1 and f[UTG]["af_p_check"] == 0
+    # The folds are AFq's fourth term and are witnessed the same way.
+    assert f[CO]["af_p_fold"] == 1, f[CO]["af_p_fold"]
+
+
+def test_a_walk_has_no_trajectory_to_replay_so_afq_is_absent_there():
+    """The one preflop shape with the postflop problem, and it never arrives.
+
+    In a walk nobody enters, the caption is just the dead money and every
+    seat reads zero -- so the big blind's check would be as invisible as a
+    check on a street nobody bet. But a walk also produces no stack fall for
+    anybody, so there is no trajectory, the replay never runs, and the hand
+    falls to the final-totals reading which fills none of AFq's terms. The
+    stat is therefore absent rather than wrong, by a different route than the
+    guard in `ladder._witness`, which stands for the frames that do catch it.
+    """
+    f = _flags(_hand({}))
+    assert f[BB]["af_p_check"] is None, f[BB]["af_p_check"]
+    assert f[BB]["af_p_agg"] is None and f[UTG]["af_p_fold"] is None
+    assert f[BB]["path_read"] == 0, f[BB]["path_read"]
+    print("AFq preflop              ok (limp witnessed, a walk is not scored)")

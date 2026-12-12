@@ -2802,3 +2802,133 @@ absorbs, so some of the reconciliations it costs were never evidence about a
 hand. Not measured, and nobody should quote it as fact; what IS measured is
 that the hands passing BOTH gates, which is what every PATH_ONLY flag needs,
 went up.
+
+## 30. The check nobody could witness, now witnessed (2026-12-12)
+
+AFq and `Bet <street>` were the last two stats on the postflop blocked list,
+and the reason given in section 26.5 was one sentence long: both divide by
+streets NOBODY bet, where the final level is zero, nothing is owed, and a seat
+that checked is indistinguishable from one whose stack was never read.
+
+That sentence is a statement about ARITHMETIC, and it is still true. What it
+is not is a statement about the pixels. A check leaves three marks on the felt
+and the money channel was reading none of them:
+
+  * GG paints an action pill over the seat, and the pill is AMBER for the
+    passive family -- check, call or post (`seats.CLASS_PASSIVE`). On a round
+    nobody bet there is nothing to call and nothing to post, so amber can only
+    be a check. The COLOUR is what matters: the word reaches the badge matcher
+    on about 60% of badge reads while the colour survives the rounded border
+    that ruins it, which is why `seats.SeatRead` has carried `action_class`
+    separately all along.
+  * the seat is still holding cards, which the presence channel already reads.
+  * no money moves, which is the one thing the money channel DID see -- and
+    could not tell from not looking.
+
+So the witness is the third of those put beside the first: a seat that was
+READ repeatedly and never fell, or one with an amber pill over it, having been
+seen holding cards. `commitments.witnessed_checks` records it per round on
+`Commitments.checks`, and it is not an inference from the money -- it is the
+observation whose ABSENCE was the whole problem.
+
+### 30.1 What it is gated on, and what it refuses
+
+Four things, each forced:
+
+  * **cards seen.** A seat never seen holding cards did not check. A seat seen
+    WITHOUT cards before the last frame it was seen with them was gone while
+    the betting ran, and is refused. Trailing `has_cards` False reads are
+    ignored on purpose: the river span runs to the muck and the sweep, so
+    vetoing on one would cost every river witness.
+  * **chips behind.** A flat stack at zero is a seat all-in from an earlier
+    street. It has no turn and checks nothing, and counting it would put an
+    action in the denominator that the seat was never offered.
+  * **two reads, filtered the same way.** `_flat` runs the same spike filter
+    and monotone walk `_street` runs before it will measure a fall, so the two
+    cannot disagree about whether a seat put money in.
+  * **the round, not the hand.** The witness is per `Commitments`, so preflop
+    and each street carry their own.
+
+Where it was not made, `af_<x>_check` is None and AFq goes UNOBSERVED for that
+seat-street -- counted beside the rate, never scored as a passive action. A
+denominator short by exactly the seats nobody read would bias AFq upward for
+every player, which is worse than not having the number.
+
+`Bet <street>` takes the same gate and only for the ZEROES. A seat that bet is
+witnessed by its own money; a seat that did not bet is a seat that checked. So
+the 1s were never in doubt and only the 0s were, which is the shape of error
+that would have made the rate read far too high.
+
+### 30.2 Measured on 22 recordings, 4771 hands
+
+One `check_census.py` over the stored notes, rebuilt with no video:
+
+    unbet seat-rounds                   3295
+      witnessed by both                 1112
+      witnessed by the money alone      1609
+      witnessed by the BADGE alone        86
+      not witnessed                      488   (14.8%)
+
+85.2% coverage, and the split is worth reading twice: the money basis carries
+it. The badge adds 86 seat-rounds nothing else could witness -- 2.6% of the
+total, real but small -- which is the opposite of what the badge channel's
+reputation would suggest and is explained by what each channel is good at. A
+stack is painted continuously; a pill lasts about a second. On a round where
+nobody acts for long, the stack is the better witness, and the pill only helps
+where the stack text was unreadable.
+
+What the two stats land on:
+
+    AFq Preflop   12.7% over 6294 actions, 6003 seat-hands, 0 unobserved
+    AFq postflop  12.3% over 2656 actions, 2352 seat-streets, 207 unobserved
+    Bet           15.3% over 2116 opportunities
+
+AFq Preflop needs the witness almost never, and the reason is the blinds: the
+preflop caption is an ABSOLUTE reading of a non-zero pot rather than a
+difference of two, so a blind that raised and went unread leaves the sum short
+of the caption and the hand never reconciles. Every preflop check is therefore
+witnessed by arithmetic. The one exception is a WALK -- nobody enters, the
+caption is just the dead money -- and a walk produces no stack fall for
+anybody, so there is no trajectory, the replay never runs and the hand is not
+scored at all. The guard in `ladder._witness` stands for the frames that do
+catch such a check; nothing in this corpus needed it.
+
+### 30.3 The number is a FLOOR, and the reason is the read rate
+
+This is the finding that came out of the measurement rather than the one it was
+looking for, and it belongs on the page rather than in a commit message.
+Of the streets this corpus holds, split by whether anybody bet:
+
+                    read      refused    read rate
+    bet streets      651        1020        39.0%
+    unbet streets   1574         331        82.6%
+
+A bet is one more stack fall to get right, and a missed one refuses the street.
+So the streets that survive the gate over-represent the CHECKED ones by about
+two to one, and any rate whose numerator lives on bet streets while its
+denominator spans both is pulled down by the mix. Correcting crudely for the
+read rate puts postflop AFq near 19% rather than 12.3%.
+
+AF is immune and the contrast is the clearest way to see the effect: both of
+AF's terms live on bet streets, so the mix cancels out of the ratio. AFq's
+does not. Worse, it is not a uniform scale factor -- it is the player's OWN
+betting that makes a street hard to read, so AFq is depressed furthest for
+exactly the aggressive players the stat exists to find.
+
+Both new stats therefore ship with `battery.MIX_BIAS` on them, saying this in
+the page's own words. The fix is upstream, in the street channel's
+reconciliation rate, and it is now the highest-value thing left in the
+postflop battery: it does not add a stat, it corrects three of them and
+roughly doubles the sample under every one.
+
+### 30.4 One guard relaxed, deliberately
+
+`tests/test_opponents.py` asserted that every tab carries something blocked.
+The three street tabs now carry nothing, which is a true state rather than a
+claim that the whole battery works, so the assertion is now that SOMETHING is
+blocked somewhere -- the rake is not painted on the felt and never will be.
+Still blocked, in full: the rake, and inter-action timing, which is v1.5.
+
+436 tests pass. The two stats are pinned by synthetic hand shapes in
+`tests/test_post.py` and `tests/test_paths.py`, the witness itself by eight
+cases in `tests/test_commitments.py`, and the coverage above is from footage.

@@ -195,6 +195,51 @@ AF_NOTE = (
     "not have one.")
 AF_MIN_N = 30
 
+# MEASURED, and it is the reason AFq carries a warning rather than just a
+# minimum sample. A street is read only where its money reconciled, and over
+# 22 recordings a street somebody BET reconciled 39.0% of the time against
+# 82.6% for a street nobody bet -- a bet is another stack fall to get right,
+# and a missed one refuses the street. So the streets that get read
+# over-represent the checked ones two to one (1574 unbet against 651 bet), and
+# any rate whose numerator lives on bet streets while its denominator spans
+# both is pulled DOWN by the mix.
+#
+# AF is not affected: both its terms live on bet streets, so the mix cancels.
+# AFq and Bet are, and worse for an aggressive player than for a passive one,
+# since it is their own betting that makes a street hard to read. The measured
+# 12.3% postflop AFq is therefore a floor rather than an estimate -- correcting
+# for the read rate puts it near 19% -- and the fix is upstream, in the street
+# channel's reconciliation rate, not here.
+MIX_BIAS = (
+    "READ AS A FLOOR, not an estimate. A street is scored only where its "
+    "money reconciled, and a street somebody BET reconciles far less often "
+    "than a street nobody bet -- 39% against 83% over this corpus, because a "
+    "bet is one more stack fall to get right and a missed one refuses the "
+    "street. The streets that survive therefore over-represent the checked "
+    "ones about two to one, which pulls this rate down, and pulls it down "
+    "furthest for the players who bet most, since their own betting is what "
+    "makes a street hard to read. AF beside it is immune -- both its terms "
+    "live on bet streets, so the mix cancels. The fix is upstream in the "
+    "street channel's reconciliation rate, not in this number.")
+
+# The witness that took AFq and Bet off the blocked list. It is one note,
+# because both stats were blocked on one observation and both now rest on it.
+CHECK_NOTE = (
+    "The CHECKS in this are witnessed rather than assumed, which is what took "
+    "it off the blocked list. On a round where somebody bet, arithmetic "
+    "witnesses them: the money reconciled against the pot caption, so a seat "
+    "seen holding cards whose own total came out at zero put nothing in -- a "
+    "missed call would have broken the sum and the round would have been "
+    "refused. On a round where NOBODY bet the caption says nothing, since "
+    "every seat reads zero whether it was watched or not, so the check has to "
+    "have been SEEN: an amber action pill over the seat, whose colour is "
+    "readable far more often than its word and which on an unbet round can "
+    "only be a check, or a stack read on two or more frames that never moved "
+    "with chips still behind it. Where neither was seen the seat-round is "
+    "UNOBSERVED, counted beside the rate -- not scored as a passive action. A "
+    "denominator short by exactly the seats nobody read would bias this "
+    "upward for every player.")
+
 ORDER = ("needs the ORDER of actions within a street, which this parser does "
          "not witness for every hand")
 # The one check a replayed street cannot witness, and so the whole of what is
@@ -493,6 +538,22 @@ def _street_tab(key, label, letter, saw, fold, fold_opp, saw_typical,
                   f"s.af_{letter}_call", min_n=AF_MIN_N, note=AF_NOTE +
                   " Counted on this street alone, over the seat-hands whose "
                   "street replayed."),
+            Rate(f"afq_{key}", f"AFq {label}", f"s.af_{letter}_agg",
+                 f"(s.af_{letter}_agg + s.af_{letter}_call "
+                 f"+ s.af_{letter}_check + s.af_{letter}_fold)", 0.15,
+                 "Aggression frequency: bets and raises as a share of every "
+                 "action taken on this street -- bets, raises, calls, checks "
+                 "and folds. Unlike AF beside it, it has a bounded "
+                 "denominator and so reads as a percentage. " + CHECK_NOTE +
+                 " The sample is actions rather than hands, so the minimum "
+                 "below is a binomial interval over actions. " + MIX_BIAS),
+            Rate(f"bet_{key}", f"Bet {label}", f"s.bet_{letter}",
+                 f"s.bet_{letter}_opp", 0.20, STREET_NOTE +
+                 " Asked with nobody having bet, and betting -- the betting "
+                 "LEAD on this street. It needs no aggressor named and no "
+                 "previous street read, so its denominator is the widest in "
+                 "this tab: CBet, Donk, Probe and Delayed CBet are each a "
+                 "slice of it. " + CHECK_NOTE + " " + MIX_BIAS),
             Count(f"path_{key}_read", "Seat-hands read from the replay",
                   f"s.path_{letter}_read",
                   "How many of the seat-hands above rest on this street's "
@@ -526,8 +587,12 @@ def _street_tab(key, label, letter, saw, fold, fold_opp, saw_typical,
             # They are worth more than that family rather than less, because
             # they need no preflop aggressor and so no preflop money gate.
 
-            (f"Bet {label}", UNBET_CHECKS),
-            (f"AFq {label}", UNBET_CHECKS),
+            # Bet <street> and AFq <street> moved out of this list and
+            # into the stats above. What blocked them was one observation --
+            # a check on a street nobody bet -- and it is now made rather
+            # than inferred (CHECK_NOTE, railbird/commitments.
+            # witnessed_checks). Where it was NOT made the seat-street is
+            # unobserved, which is reported beside the rate.
             *extra_blocked,
         ],
     }
@@ -852,6 +917,25 @@ def tabs() -> list[dict]:
                       "corroborated before the round could be replayed at "
                       "all. A blind that matched an open counts as a call, "
                       "which is PT3's reading too."),
+                Rate("afq_p", "AFq Preflop", "s.af_p_agg",
+                     "(s.af_p_agg + s.af_p_call + s.af_p_check "
+                     "+ s.af_p_fold)", 0.13,
+                     "Aggression frequency preflop: raises as a share of "
+                     "every action taken -- raises, calls, checks and folds. "
+                     "Dominated by the folds, which is why it reads far "
+                     "lower than the postflop ones and is not comparable "
+                     "with them. Preflop needs the check witness less often "
+                     "than a street does: the pot caption is an absolute "
+                     "reading of a non-zero pot rather than a difference of "
+                     "two, so a blind that raised and went unread would "
+                     "leave the sum short and the hand would never "
+                     "reconcile. The exception is a WALK, where nobody "
+                     "entered and the big blind's check is invisible unless "
+                     "the frames saw it. Unlike the postflop AFq this one "
+                     "carries no mix bias: there is one preflop round per "
+                     "hand and one gate on it, so the hands that are read "
+                     "are not selected by whether anybody raised. " +
+                     CHECK_NOTE),
                 Count("vpip_inferred", "VPIP from the flop rule",
                       "s.vpip_inferred",
                       "Of the VPIP hands above, how many were counted because "
@@ -879,7 +963,7 @@ def tabs() -> list[dict]:
                 # rows restricted to one position, and it was only blocked
                 # because nothing was split by position. It now appears in
                 # the positional breakdown, as does every other rate here.
-                ("AFq Preflop", UNBET_CHECKS),
+
             ],
             "note": COUNTS_NOTE,
         },

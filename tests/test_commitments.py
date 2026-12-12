@@ -516,3 +516,98 @@ def test_a_seat_put_back_to_nothing_leaves_the_hand_entirely():
     assert out.amount(2) is None
     assert out.amount(3) == pytest.approx(3.0)
     assert out.trusted, out.note
+
+
+# ------------------------------------------------- the check witness
+
+def _witness(rows):
+    """`rows` is a list of [(seat, stack, has_cards, action_class), ...]."""
+    tables = []
+    for row in rows:
+        seats = []
+        for seat, stack, cards, cls in row:
+            s = _seat(seat, stack, lit=cards)
+            s.action_class = cls
+            seats.append(s)
+        tables.append(TableState(slot=0, bbox=(0, 0, 100, 100), clipped=(),
+                                 title_text="", table=T, max_seats=9,
+                                 layout="", seats=seats, board=[], pot=None))
+    return C.witnessed_checks(tables, list(range(1, len(tables) + 1)))
+
+
+def test_the_passive_class_this_module_names_is_the_one_seats_detects():
+    """The string is copied rather than imported, so that this module stays
+    free of OpenCV. A copy that drifts would silently stop witnessing every
+    check, so the two are pinned equal here."""
+    from railbird import seats as S
+    assert C.PASSIVE == S.CLASS_PASSIVE
+
+
+def test_an_amber_pill_witnesses_a_check_on_its_own():
+    """The badge's COLOUR, not its word. Amber is the passive family, and on
+    a round where nothing was bet there is nothing to call and nothing to
+    post, so amber can only be a check. One frame of it is enough -- a pill
+    lasts about a second and the stride can drop every other frame of it."""
+    got = _witness([[(4, None, True, None)],
+                   [(4, None, True, "passive")],
+                   [(4, None, True, None)]])
+    assert [(w.seat, w.basis) for w in got] == [(4, "badge")]
+
+
+def test_a_stack_watched_and_never_moving_witnesses_a_check_too():
+    """The observation whose absence is the whole problem: this seat was READ,
+    repeatedly, and its stack did not fall. A seat nobody read is the case
+    that must come back empty."""
+    got = _witness([[(4, 100.0, True, None)], [(4, 100.0, True, None)],
+                   [(4, 100.0, True, None)]])
+    assert [(w.seat, w.basis) for w in got] == [(4, "money")]
+    assert got[0].frames_read == 3
+
+    nothing = _witness([[(4, None, True, None)], [(4, None, True, None)]])
+    assert nothing == []
+
+
+def test_a_stack_that_fell_is_not_a_check():
+    got = _witness([[(4, 100.0, True, None)], [(4, 97.0, True, None)],
+                   [(4, 97.0, True, None)]])
+    assert got == []
+
+
+def test_a_seat_already_all_in_checks_nothing():
+    """It has no turn. A flat stack at zero is an all-in from an earlier
+    street, and counting it as a check would put an action in the denominator
+    that the seat was never offered."""
+    got = _witness([[(4, 0.0, True, None)], [(4, 0.0, True, None)]])
+    assert got == []
+
+
+def test_a_seat_never_seen_holding_cards_is_not_witnessed():
+    got = _witness([[(4, 100.0, None, "passive")],
+                   [(4, 100.0, None, None)]])
+    assert got == []
+
+
+def test_cards_gone_while_the_round_was_live_vetoes_the_witness():
+    """Seen without cards, then with them: one of the two reads is wrong, and
+    a seat that was out while the betting ran did not check."""
+    got = _witness([[(4, 100.0, False, None)], [(4, 100.0, True, None)],
+                   [(4, 100.0, True, None)]])
+    assert got == []
+
+
+def test_cards_gone_after_the_round_does_not():
+    """The river span runs to the muck and the sweep, so trailing False reads
+    are the cards being taken away rather than the seat being absent."""
+    got = _witness([[(4, 100.0, True, None)], [(4, 100.0, True, None)],
+                   [(4, 100.0, False, None)]])
+    assert [(w.seat, w.basis) for w in got] == [(4, "money")]
+    print("check witness            ok (badge, flat stack, all-in, cards)")
+
+
+def test_the_witness_rides_on_the_preflop_record():
+    """`reconstruct` fills it, so an artifact carries the witness and a
+    rebuild is what populates it -- no re-parse and no video."""
+    out = _run([{1: 100.0, 2: 100.0}, {1: 100.0, 2: 99.0},
+                {1: 100.0, 2: 99.0}], dealt_in=[1, 2], flop_pot=4.3)
+    assert 1 in {w.seat for w in out.checks}
+    assert 2 not in {w.seat for w in out.checks}

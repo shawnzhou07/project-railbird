@@ -73,14 +73,32 @@ off the same walk ship with it: Fold to Open, BB/SB Defend vs an open,
 Isolate, Over-limp, Call 3Bet, Fold to 4Bet, Fold to Squeeze, 3Bet IP/OOP and
 the open/3bet sizing family.
 
-Still blocked, and on evidence rather than on wiring: the aggression
-FREQUENCY, which counts checks on streets NOBODY bet -- there the final
-level is zero, nothing is left owing, and a seat that checked is
-indistinguishable from one whose stack was never read. Check-raise and
-float were listed here on the same grounds and should not have been: both
-require a bet on the street by definition, and a check inside a street
-whose money reconciled and whose replay closed is WITNESSED rather than
-inferred (docs/stats.md 20). Inter-action timing is still v1.5.
+The aggression FREQUENCY was the last thing blocked here, and it is now
+RUNNING. What blocked it was a statement about arithmetic -- on a street
+NOBODY bet the final level is zero, nothing is owing, and a seat that checked
+is indistinguishable from one whose stack was never read -- and not a
+statement about the pixels. A check leaves marks: the action pill is AMBER for
+the passive family, and on an unbet street there is nothing to call and
+nothing to post, so amber is a check; the seat still holds cards; and a stack
+READ repeatedly and never falling is a different observation from a stack
+nobody read. `commitments.witnessed_checks` records that per round, and where
+it was not made the seat-street is UNOBSERVED rather than scored as passive.
+Measured on 22 recordings: 85.2% of unbet seat-rounds are witnessed, and AFq
+and `Bet <street>` ship on it (docs/stats.md 30).
+
+Read AFq as a FLOOR, and the reason is the next thing worth fixing: a street
+somebody BET reconciles 39% of the time against 83% for a street nobody bet,
+so the streets that get read over-represent the checked ones two to one. That
+pulls AFq down, and furthest for the players who bet most. AF is immune --
+both its terms live on bet streets, so the mix cancels. Raising the street
+channel's reconciliation rate corrects three stats and doubles the sample
+under every one; it is worth more than any new stat (docs/stats.md 30.3).
+
+Check-raise and float were once listed as blocked on the same grounds and
+should not have been: both require a bet on the street by definition, and a
+check inside a street whose money reconciled and whose replay closed is
+WITNESSED rather than inferred (docs/stats.md 20). Inter-action timing is
+still v1.5.
 
 RFI's one wrong answer -- an opener that gets 3bet and calls reading as a
 limper -- is fixed by the replay and NOT by a gate in the fallback. Refusing
