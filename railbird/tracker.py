@@ -737,6 +737,90 @@ def _opening_stack(values):
     return top, n / len(run)
 
 
+def _record_board(g: list[Observation]) -> list[str]:
+    """The fullest board this run of frames showed, ignoring the impossible
+    ones. No street deals one or two cards, so a read of that length is a
+    misread and is no evidence about what is on the felt (the same rule
+    `hand_boundaries` and `_validity` apply to it)."""
+    cand = [o.table.board for o in g if len(o.table.board) not in (1, 2)]
+    return max(cand, key=len, default=[])
+
+
+def _one_hand(a: list[Observation], b: list[Observation]) -> bool:
+    """Are these two adjacent records one hand that got cut in two?
+
+    The button advances exactly one occupied seat per hand and never stands
+    still, so two ADJACENT records reading the SAME button cannot be two
+    hands. That is the same rule `_audit_buttons` applies, read the other way
+    round: instead of refusing both halves for contradicting each other,
+    rejoin them, which is the repair the contradiction actually points at.
+
+    Two guards, each a rule rather than a threshold:
+
+    - **The board may not un-deal cards.** Within one hand the later frames
+      show at least as much board as the earlier ones and the cards already
+      out stay out, so the earlier record's board must be a PREFIX of the
+      later record's. A fresh deal brings a fresh flop, so two records whose
+      boards disagree ARE two hands and one of the two buttons is misread;
+      those stay split and the audit refuses them exactly as before, because
+      fusing two real hands into one record is worse than two refused ones.
+      The direction matters and is not symmetric: a later record showing
+      LESS board than the one before it cannot be the same hand continuing,
+      whatever the cards say.
+    - **The joined span may hold at most one deal.** A hand is dealt once. A
+      disc that reads the same seat across a whole orbit -- stuck, or dark and
+      carried -- would otherwise swallow the orbit, which is the chaining that
+      kept an earlier rejoin out of the tree (docs/stats.md 10).
+    """
+    btn_a, _ = _modal([o.table.dealer_seat for o in a])
+    btn_b, _ = _modal([o.table.dealer_seat for o in b])
+    if btn_a is None or btn_a != btn_b:
+        return False
+    before, after = _record_board(a), _record_board(b)
+    if list(after[:len(before)]) != list(before):
+        return False
+    tables = [o.table for o in a + b]
+    return len(_deal_indices(_lit_series(tables))) <= 1
+
+
+def _rejoin_one_hand(groups: list[list[Observation]]
+                     ) -> list[list[Observation]]:
+    """Rejoin the records that `_one_hand` says are one hand.
+
+    One spurious boundary costs TWO hands, not one: the audit flags the
+    fragment for sharing a button with its neighbour and flags the neighbour
+    for the same reason, and neither gets a position. Measured over 22
+    artifacts before this ran, 893 of 3746 adjacent pairs read the same button
+    and the audit refused 1147 of 2439 clean hands -- the single biggest block
+    on every positional stat in the project, ahead of the money.
+
+    This is not the rejoin docs/stats.md 10 rejected. That one moved BUTTONS
+    to make room for slivers, overruling unanimous per-frame reads on 10 of
+    its 15 changes; this moves no read at all, it regroups frames before any
+    record is built, which is what the boundary should have produced in the
+    first place.
+
+    Measured on the same 22 artifacts, rebuilt from their stored notes at
+    8 fps (docs/stats.md 28.4):
+
+                                      before   after
+        hand records                    5213    4771
+        records witnessing no action     928     736
+        clean                           2439    2193
+        the audit refuses the button    1147     728
+        POSITIONED                      1083    1267
+        money reconciles                1189    1040
+        BOTH GATES                       530     620
+    """
+    out: list[list[Observation]] = []
+    for g in groups:
+        if out and _one_hand(out[-1], g):
+            out[-1] = out[-1] + g
+        else:
+            out.append(g)
+    return out
+
+
 def build_hands(session: TableSession, *,
                 fps: float = 1.0) -> list[Hand]:
     """Split a session into hands and fold each hand's frames into one record."""
@@ -749,6 +833,7 @@ def build_hands(session: TableSession, *,
             groups.append([])
         groups[-1].append(o)
     groups = [g for g in groups if g]
+    groups = _rejoin_one_hand(groups)
 
     # Was the hero sitting at this table at all? A recording can be made of
     # tables the hero is only watching -- on the waiting list, or just filming

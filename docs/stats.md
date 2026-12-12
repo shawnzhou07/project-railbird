@@ -2584,3 +2584,127 @@ not reason about it.
 Check hands on the review page. Every number in this document except §26 is
 the parser marking its own homework, and two hands were enough to find a
 defect that eight sections of self-consistency had missed.
+
+---
+
+## 28. The button gate was one spurious boundary counted twice (2026-12-12)
+
+The button is the top gate. Re-measured on the 13 rebuilt recordings after
+§25 landed, the money reconciled on 691 of 1379 clean hands while only 629
+were positioned -- so the ordering §16.4 and §23.2 both assume is stale, and
+the disc rather than the money is what blocks every positional and preflop
+stat. The two gates are near independent (629 x 691 / 1379 = 315 against an
+observed 310), so `both`, which every PATH_ONLY flag counts, moves on either
+one. This section is what refuses those buttons, and it is one fault with one
+shape.
+
+### 28.1 The census: nine hands in ten that lose a position lose it to a neighbour
+
+`stats.ring` has six ways to refuse. Over 22 artifacts, 2439 clean hands:
+
+    POSITIONED                                   1083
+    neighbours contradict the button             1056
+    button on a seat that was not dealt in        255
+    more dealt than the table has chairs           34
+    fewer than three dealt                         11
+
+So it is not a reading problem at all. The disc is READ on 2184 of 2439 clean
+hands and read onto a dealt seat; what loses 1056 of them is
+`tracker._audit_buttons`, the adjacency rule that says the button advances
+exactly one occupied seat per hand and never stands still.
+
+And the pairs it judges mostly agree. Of 3746 adjacent pairs, 1898 step by
+exactly one and 893 do not move at all -- and a zero step flags BOTH members,
+the fragment for sharing a button with its neighbour and the neighbour for the
+same reason. One spurious boundary costs two hands.
+
+### 28.2 The zero steps are one hand cut in two, and the board says so
+
+Sorting the 893 by what the two records show on the felt:
+
+    A has no board, B has one (cut inside preflop)      378
+    both boards empty                                   268
+    A's board is longer than B's                        112
+    boards CONFLICT -- two real hands, one misread       94
+    B's board EXTENDS A's (cut after the flop)           32
+    same board                                            9
+
+Only 94 of 893 are what the audit assumes: two real consecutive hands with a
+misread disc. In the rest the board either never contradicts the earlier
+record or picks up exactly where it left off, which is one hand's board, not
+two.
+
+### 28.3 The repair: rejoin them, do not refuse them
+
+`tracker._rejoin_one_hand` reads the same contradiction the other way round.
+Two adjacent records on the same disc cannot be two hands, so they are one
+hand cut in two, and the repair is to put the frames back in one group and
+rebuild the record from them.
+
+This is NOT the rejoin §10 rejected. That one moved BUTTONS to make room for
+slivers and was caught overruling unanimous per-frame reads on 10 of its 15
+changes. This moves no read at all: it regroups frames before any record is
+built, which is what the boundary should have produced in the first place.
+
+Two guards, each a rule rather than a threshold:
+
+- **The board may not un-deal cards.** The earlier record's board must be a
+  PREFIX of the later record's. A fresh deal brings a fresh flop, so two
+  records whose boards disagree are two hands and one disc is misread; those
+  stay split and the audit refuses them exactly as before. The direction is
+  not symmetric, and the first draft had it symmetric and was wrong: a record
+  showing LESS board than the one before it is not the same hand continuing.
+- **The joined span may hold at most one deal.** A hand is dealt once. A disc
+  that reads one seat across a whole orbit -- stuck, or dark and carried --
+  would otherwise swallow the orbit, which is the chaining that kept the §10
+  rejoin out of the tree.
+
+### 28.4 Measured on the corpus, both gates, before and after
+
+22 artifacts rebuilt from their stored notes at 8 fps, no video:
+
+                                  before   after
+    hand records                       5213    4771
+    records witnessing no action        928     736
+    clean                              2439    2193
+    the audit refuses the button       1147     728
+    POSITIONED                         1083    1267
+    money reconciles                   1189    1040
+    BOTH GATES                          530     620
+
+442 records are rejoined, the audit's refusals fall by 419, and positioned
+hands rise from 44% of clean hands to 58%. The number that matters to the
+battery is the last line: hands passing both gates, which is what every
+PATH_ONLY flag counts, go from 530 to 620 -- 22% of clean hands to 28%.
+
+Records witnessing no action fall by 192 on the way, which is the same fault
+seen from the other side: a sliver that saw nothing is half of a hand whose
+other half saw everything.
+
+### 28.5 The guard was chosen by measurement, and the loose one scored better
+
+Dropping the one-deal guard scores HIGHER on the gate and is still not what
+shipped. On four recordings:
+
+               records  positioned  money  both gates  records with 2 deals
+    off            400         126    122          59                    41
+    one deal <= 1  365         147    113          68                    41
+    no guard       335         162    100          74                    62
+
+The loose form buys six more hands through both gates and makes 21 records
+that hold two deals, which is two hands in one record -- the exact fault
+`_validity` has a rule against. The project's standing rule is to refuse a
+hand rather than guess at it, so the guard stays, and the claim it earns is
+exact: the rejoin never produces a record holding a second deal, 41 before and
+41 after.
+
+### 28.6 The money went DOWN, and that is worth knowing
+
+Reconciled hands fall while positioned hands rise. The likely reason is already written
+down in `tracker._validity`: a record that opens on a fresh pot and witnesses nothing
+reconciles TRIVIALLY -- every commitment is zero, the caption shows the dead
+money, and the sum agrees. Those fragments are exactly what the rejoin
+absorbs, so some of the reconciliations it costs were never evidence about a
+hand. Not measured, and nobody should quote it as fact; what IS measured is
+that the hands passing BOTH gates, which is what every PATH_ONLY flag needs,
+went up.

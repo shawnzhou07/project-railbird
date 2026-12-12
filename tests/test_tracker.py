@@ -197,8 +197,8 @@ def test_waiting_for_blinds_is_not_a_fold():
     blinds reach them. Counting that as a fold would put a hand in their
     VPIP/PFR denominator that they were never offered.
     """
-    def row(*lit):
-        return _table(T1, dealer=2, seats=[
+    def row(dealer, *lit):
+        return _table(T1, dealer=dealer, seats=[
             SeatState(seat=i, anchor=(0.1 + 0.3 * i, 0.9), name=f"p{i}",
                       name_text="", stack=None, stack_text="", is_hero=False,
                       is_dealer=False, action=None, has_cards=v)
@@ -206,9 +206,17 @@ def test_waiting_for_blinds_is_not_a_fold():
 
     # Hand one, then a deal that lights two of the three seats. Seat 1 sat
     # down during hand one and is still waiting for the blinds.
-    rows = [row(True, True, True), row(False, False, False),
-            row(False, False, False), row(True, False, True),
-            row(True, False, True), row(False, False, True)]
+    #
+    # The button ADVANCES between the two, which it used not to in this
+    # fixture: the disc read seat 2 in both hands, and two consecutive hands
+    # on one button is a thing poker cannot do. `_rejoin_one_hand` reads it
+    # the way the rules do -- as one hand cut in two -- and rejoined them, so
+    # the fixture was asserting against a table state that cannot occur. What
+    # the test is actually about, seat 1 being seated and not dealt in, is
+    # untouched by moving the disc.
+    rows = [row(2, True, True, True), row(2, False, False, False),
+            row(2, False, False, False), row(0, True, False, True),
+            row(0, True, False, True), row(0, False, False, True)]
     s = table_sessions(_states(rows), "vid")[0]
     hands = build_hands(s)
     assert len(hands) == 2, [(h.frame_start, h.frame_end) for h in hands]
@@ -1212,3 +1220,69 @@ def test_the_money_channel_can_witness_a_hand_the_badges_missed():
                 if "no action of any kind" in f[1]] == [("incomplete record",
                                                          ACTIONS)], faults
     print("money channel witness    ok (trusted commitments are evidence)")
+
+
+def _lit_row(dealer, board, n_lit, total=9):
+    """One frame: `n_lit` of `total` plates holding cards, one board, one disc."""
+    return _table(T1, dealer=dealer, board=board, pot=3.0, seats=[
+        _seat(i, f"p{i}", 100.0, hero=(i == 0), lit=(i < n_lit))
+        for i in range(total)])
+
+
+def test_two_records_on_one_button_are_one_hand_rejoined():
+    """One spurious boundary costs two hands, not one: the positions audit
+    refuses the fragment for sharing a button with its neighbour and refuses
+    the neighbour for the same reason. The button advances one occupied seat
+    per hand and never stands still, so two adjacent records reading the SAME
+    disc are one hand cut in two, and the repair is to rejoin them.
+
+    Here the board goes dark for three frames between the flop and the turn
+    and sticks, so 'board cleared' fires mid-hand. The disc reads seat 3 on
+    both sides of the cut and the board only grows across it, so the two
+    records are one hand.
+    """
+    rows = ([_lit_row(3, [], 0)] * 3                    # empty felt, the sweep
+            + [_lit_row(3, [], 9)] * 4                  # dealt, preflop
+            + [_lit_row(3, FLOP, 4)] * 4                # the flop
+            + [_lit_row(3, [], 4)] * 8                  # the board goes dark
+            + [_lit_row(3, FLOP + ["2d"], 4)] * 4)      # the turn
+    s = table_sessions(_states(rows), "vid")[0]
+    assert any("board cleared" in r
+               for b in hand_boundaries(s.observations, fps=2.0)
+               for r in b.reasons)
+    built = build_hands(s, fps=2.0)
+    assert len(built) == 1, [(h.frame_start, h.frame_end, h.board)
+                             for h in built]
+    assert built[0].board == FLOP + ["2d"]
+    assert not any(o.region == "button" for o in built[0].occlusions)
+    print("rejoin one hand          ok (same disc, board only grew)")
+
+
+def test_two_hands_whose_boards_disagree_stay_two_records():
+    """The other reading of the same contradiction: these really are two
+    hands and one of the two discs is misread. Rejoining would fuse two real
+    hands into one record, which is worse than two refused ones, so the
+    boards get the veto -- a fresh deal brings a fresh flop."""
+    rows = ([_lit_row(3, [], 0)] * 2
+            + [_lit_row(3, FLOP, 5)] * 4                # hand one's flop
+            + [_lit_row(3, [], 0)] * 2                  # swept
+            + [_lit_row(3, ["2d", "9s", "Qh"], 5)] * 4)  # a DIFFERENT flop
+    built = build_hands(table_sessions(_states(rows), "vid")[0], fps=2.0)
+    assert len(built) == 2, [(h.frame_start, h.frame_end, h.board)
+                             for h in built]
+    print("conflicting boards       ok (two hands, not rejoined)")
+
+
+def test_a_second_deal_stops_the_rejoin_chaining():
+    """The chaining bound. A disc that reads one seat across an orbit --
+    stuck, or dark and carried -- would otherwise swallow the orbit. A hand is
+    dealt once, so a joined span holding two deals is not one hand."""
+    rows = ([_lit_row(3, [], 0)] * 2
+            + [_lit_row(3, [], 9)] * 4                  # first deal
+            + [_lit_row(3, [], 2)] * 2
+            + [_lit_row(3, [], 0)] * 2
+            + [_lit_row(3, [], 9)] * 4                  # second deal
+            + [_lit_row(3, [], 2)] * 2)
+    built = build_hands(table_sessions(_states(rows), "vid")[0], fps=2.0)
+    assert len(built) == 2, [(h.frame_start, h.frame_end) for h in built]
+    print("rejoin chaining          ok (two deals are two hands)")
