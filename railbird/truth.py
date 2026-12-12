@@ -74,12 +74,30 @@ COMMENT_COL = 24
 # two sampled frames of boundary movement must not orphan a label.
 SLACK_MS = 4000
 
-_VIDEO = re.compile(r"^video\s+(\S+)\s*$")
-_HAND = re.compile(r"^hand\s+(\S+)\s+(\S+)\s+at\s+(\S+)\s*$")
-_BOARD = re.compile(r"^board\s+(.*)$")
-_NAME = re.compile(r"^name\s+s(\d+)\s+(.*)$")
-_ACTION = re.compile(r"^s(\d+)\s+([A-Za-z_-]+)\s*(\S+)?\s*$")
-_TIME = re.compile(r"^(?:(\d+):)?(\d+):(\d+(?:\.\d+)?)$")
+# Reading is deliberately more tolerant than writing. The file is meant to be
+# edited by hand, and the lost original was tolerant in these exact ways --
+# recovered from the dropped stash and matched here so anything it would have
+# written still reads:
+#
+#   indentation ignored, blank lines skipped, `#` stripped MID-line
+#   keywords and the `at` separator case-insensitive, `S4` as well as `s4`
+#   a video name may contain spaces
+#   a table name may be any number of words; the last one is the number
+#   three time shapes: `34.2`, `00:34.2`, `12:05`
+_VIDEO = re.compile(r"^video\s+(.+)$", re.I)
+# Non-greedy name plus a greedy `at` would split on an `at` INSIDE the name,
+# so the separator is anchored to the last one on the line.
+_HAND = re.compile(r"^hand\s+(.+)\s+at\s+(\S+)$", re.I)
+_BOARD = re.compile(r"^board\s+(.*)$", re.I)
+_NAME = re.compile(r"^name\s+s(\d+)\s+(.*)$", re.I)
+_UNSURE = re.compile(r"^unsure\s+s(\d+)\s*$", re.I)
+_ACTION = re.compile(r"^s(\d+)\s+([A-Za-z_-]+)\s*(\S+)?\s*$", re.I)
+_TIME = re.compile(r"^(?:(\d+):)?(?:(\d+):)?(\d+(?:\.\d+)?)$")
+
+# An amount these actions cannot be read without. A `bet` with no number is a
+# line someone left half-typed, and recording it as "bet, amount unknown"
+# would put a hole in the one file that is supposed to have none.
+NEEDS_AMOUNT = {"post", "ante", "call", "bet", "raise"}
 
 
 class TruthError(ValueError):
@@ -114,6 +132,11 @@ class TruthHand:
     actions: list[TruthAction] = field(default_factory=list)
     # Seat -> corrected name. Only seats the reviewer actually typed.
     names: dict[int, str] = field(default_factory=dict)
+    # Seats the reviewer could not read either. Excluded from scoring for
+    # this hand rather than counted against the parse: a reviewer who cannot
+    # tell must not be made to guess, and a guess in here is worse than a
+    # gap, because nothing downstream can tell the two apart.
+    unsure: set[int] = field(default_factory=set)
 
     @property
     def key(self) -> tuple[str, str]:
@@ -165,8 +188,13 @@ def parse_timestamp(raw: str) -> int:
     m = _TIME.match(raw.strip())
     if not m:
         raise TruthError(f"not a timestamp: {raw!r}")
-    h = int(m.group(1) or 0)
-    return round((h * 3600 + int(m.group(2)) * 60 + float(m.group(3))) * 1000)
+    # Trailing groups are the small units, so a two-part stamp is mm:ss and a
+    # bare number is seconds.
+    h, mins, secs = m.group(1), m.group(2), m.group(3)
+    if mins is None:
+        h, mins = None, h
+    return round((int(h or 0) * 3600 + int(mins or 0) * 60
+                  + float(secs)) * 1000)
 
 
 def _money(v: float | None) -> str:
@@ -193,10 +221,10 @@ def parse_text(text: str, video_id: str | None = None) -> TruthFile:
             continue
         try:
             if m := _VIDEO.match(line):
-                out.video_id = m.group(1)
+                out.video_id = m.group(1).strip()
             elif m := _HAND.match(line):
-                hand = TruthHand(pool=m.group(1), table_no=m.group(2),
-                                 t_ms=parse_timestamp(m.group(3)))
+                hand = TruthHand(*_table(m.group(1)),
+                                 t_ms=parse_timestamp(m.group(2)))
                 street = "preflop"
                 out.hands.append(hand)
             elif hand is None:
@@ -205,12 +233,16 @@ def parse_text(text: str, video_id: str | None = None) -> TruthFile:
                 hand.board = m.group(1).split()
             elif m := _NAME.match(line):
                 hand.names[int(m.group(1))] = m.group(2).strip()
-            elif line in STREETS:
-                street = line
+            elif m := _UNSURE.match(line):
+                hand.unsure.add(int(m.group(1)))
+            elif line.lower() in STREETS:
+                street = line.lower()
             elif m := _ACTION.match(line):
-                amount = m.group(3)
+                kind, amount = m.group(2).lower(), m.group(3)
+                if amount is None and kind in NEEDS_AMOUNT:
+                    raise TruthError(f"{kind!r} needs an amount")
                 hand.actions.append(TruthAction(
-                    street=street, seat=int(m.group(1)), kind=m.group(2),
+                    street=street, seat=int(m.group(1)), kind=kind,
                     amount=float(amount) if amount is not None else None,
                     label=comment))
             else:
@@ -234,6 +266,20 @@ def parse_file(path: str | Path) -> TruthFile:
 # ----------------------------------------------------------------------
 # Writing
 # ----------------------------------------------------------------------
+
+def _table(name: str) -> tuple[str, str]:
+    """Split a table name into pool and number.
+
+    The last word is the number and everything before it is the pool, so a
+    pool whose name is two words still reads. The original treated the whole
+    thing as one opaque name; keeping them separate is what lets a label pair
+    with a parsed hand, whose TableId has the two apart.
+    """
+    words = name.split()
+    if len(words) < 2:
+        raise TruthError(f"table needs a pool and a number: {name!r}")
+    return " ".join(words[:-1]), words[-1]
+
 
 def format_hand(hand: TruthHand) -> str:
     lines = [f"hand {hand.pool} {hand.table_no} "
@@ -259,6 +305,8 @@ def format_hand(hand: TruthHand) -> str:
                          if label else f"{pad}{body}")
     for seat in sorted(hand.names):
         lines.append(f"  name s{seat} {hand.names[seat]}")
+    for seat in sorted(hand.unsure):
+        lines.append(f"  unsure s{seat}")
     return "\n".join(lines)
 
 

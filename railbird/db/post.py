@@ -28,6 +28,12 @@ and the order:
                   the three answers to one question, sharing its denominator
     Donk          the first seat to act bets into the aggressor instead
 
+    Fold to Bet   the same three answers against ANY bettor, and Fold to
+                  Raise beside them. Wider than the cbet family on two
+                  counts: no preflop aggressor has to be named, so a street
+                  can be scored on a hand whose preflop money never
+                  reconciled. See `_any_bet`.
+
     Check-Raise   checked with nobody having bet, then faced a bet and
                   raised it -- fold and call on the same denominator
     Float T/R     called a bet last street, then bet this one after the seat
@@ -85,7 +91,12 @@ FLAGS = tuple(
                          ("fold_cbet", ""), ("fold_cbet", "_opp"),
                          ("call_cbet", ""), ("raise_cbet", ""),
                          ("donk", ""), ("donk", "_opp"),
-                         ("checkraise", ""), ("checkraise", "_opp"))
+                         ("checkraise", ""), ("checkraise", "_opp"),
+                         ("fold_bet", ""), ("fold_bet", "_opp"),
+                         ("call_bet", ""), ("raise_bet", ""),
+                         ("fold_raise", ""), ("fold_raise", "_opp"))
+) + tuple(f"af_{letter}_{k}" for letter in LETTERS.values()
+          for k in ("agg", "call")
 ) + tuple(f"float_{letter}{suffix}" for letter in ("t", "r")
           for suffix in ("", "_opp")) + tuple(
     f"path_{letter}_{k}" for letter in LETTERS.values()
@@ -242,9 +253,79 @@ def _score(out: dict[int, dict], letter: str, live: list[int],
             and first.raises_standing == 0):
         _mark(out[first.seat], f"donk_{letter}", first.kind == paths.RAISE)
 
+    _any_bet(out, letter, path)
+    _af(out, letter, path)
     _check_raise(out, letter, path)
     if letter in ("t", "r") and prev is not None:
         _float(out, letter, path, prev)
+
+
+def _any_bet(out: dict[int, dict], letter: str, path: paths.Path) -> None:
+    """Facing a bet, and facing a raise, whoever made it.
+
+    These were blocked on ORDER, which stopped being the reason when the
+    replay landed: `raises_standing` on a decision IS the order, and it is
+    the same field the cbet family already reads.
+
+    They are not the cbet family with a wider name. A continuation bet needs
+    the PREFLOP aggressor named, so it inherits both preflop money gates and
+    the whole preflop ladder; this asks only that THIS street's money
+    reconciled and its own round replayed, which is a gate the flop can pass
+    on a hand whose preflop never reconciled. So the denominator is wider on
+    two counts -- more hands, and every bettor rather than one -- and it is
+    what PT3 calls Fold to Flop Bet beside Fold to Flop CBet.
+
+    Fold, call and raise share one denominator, as they do for the cbet: they
+    are the three answers to one question and they sum to the opportunity.
+    Facing a RAISE is a different question with its own denominator, since a
+    seat that called a bet and then faced a raise has been asked twice.
+    """
+    for d in path.decisions:
+        row = out[d.seat]
+        if d.raises_standing == 1:
+            _mark(row, f"fold_bet_{letter}", d.kind == paths.FOLD)
+            row[f"call_bet_{letter}"] = int(
+                d.kind == paths.CALL or row.get(f"call_bet_{letter}") == 1)
+            row[f"raise_bet_{letter}"] = int(
+                d.kind == paths.RAISE or row.get(f"raise_bet_{letter}") == 1)
+        elif d.raises_standing >= 2:
+            _mark(row, f"fold_raise_{letter}", d.kind == paths.FOLD)
+
+
+def _af(out: dict[int, dict], letter: str, path: paths.Path) -> None:
+    """AF's two terms, counted off the replay instead of off the badges.
+
+    AF is (bets + raises) / calls. It was blocked as COUNTS_BIAS, and that
+    reason was about the badge channel: `cnt_<x>_bet` and friends count what
+    was SEEN, a chip label is legible on about 13% of lit seat-frames, and
+    bets, raises and calls are not under-detected at the same rate -- so the
+    ratio was skewed by an unknown factor rather than merely noisy.
+
+    Inside a street the replay read, those counts are not a lower bound. The
+    street is read only where the seats' falls reconciled against the
+    difference of two pot captions and `_closes` accounted for every chip, so
+    a missed bet or a missed call makes the money not add up and the street is
+    refused. Every call and every raise in a street that passed is therefore
+    witnessed, and the ratio over them is exact arithmetic.
+
+    What this does NOT fix is AFq, which divides by checks as well. A check on
+    a street nobody bet is the one action the self-check cannot see, so AFq
+    stays blocked -- a narrower and truer reason than AF's was. AF never
+    touches a check.
+
+    Both counts are 0 rather than None for a seat in a read street: a seat
+    that was asked and did neither contributes a real zero, and dropping it to
+    None would quietly shrink the denominator of a per-player total.
+    """
+    for seat in {d.seat for d in path.decisions}:
+        row = out[seat]
+        row[f"af_{letter}_agg"] = 0
+        row[f"af_{letter}_call"] = 0
+    for d in path.decisions:
+        if d.kind == paths.RAISE:
+            out[d.seat][f"af_{letter}_agg"] += 1
+        elif d.kind == paths.CALL:
+            out[d.seat][f"af_{letter}_call"] += 1
 
 
 def _check_raise(out: dict[int, dict], letter: str, path: paths.Path) -> None:

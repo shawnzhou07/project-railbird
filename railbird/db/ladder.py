@@ -148,7 +148,7 @@ FLAGS = ("rfi", "rfi_opp",
          # The other answers to questions the replay already asks. Every one
          # of them is one decision's shape off the same walk -- no new
          # evidence, no new gate -- and they are the widest denominators the
-         # battery was missing (docs/stats.md 21).
+         # battery was missing (docs/stats.md 23).
          "fold_rfi", "fold_rfi_opp",
          "defend_bb", "defend_bb_opp",
          "defend_sb", "defend_sb_opp",
@@ -163,6 +163,7 @@ FLAGS = ("rfi", "rfi_opp",
          # trajectory already holds what every rung was TO, so the sizing
          # family is arithmetic over it and needs nothing else.
          "open_size", "p_3bet_size", "p_3bet_mult",
+         "af_p_agg", "af_p_call",
          "path_read", "path_void")
 
 # Flags only the replay can fill, kept as a set so the fallback can state
@@ -183,7 +184,8 @@ PATH_ONLY = ("p_4bet", "p_4bet_opp", "fold_3bet", "fold_3bet_opp",
              "call_3bet", "call_3bet_opp",
              "p_3bet_ip", "p_3bet_ip_opp",
              "p_3bet_oop", "p_3bet_oop_opp",
-             "open_size", "p_3bet_size", "p_3bet_mult")
+             "open_size", "p_3bet_size", "p_3bet_mult",
+             "af_p_agg", "af_p_call")
 
 
 def _blank(hand: m.Hand) -> dict[int, dict]:
@@ -409,6 +411,12 @@ def _from_path(out: dict[int, dict], order: list[int],
         # rate keeps meaning what it says.
         out[seat]["open_from_timing"] = 0
         out[seat]["p_3bet_void"] = 0
+        # AF's two terms. Zero, not None: a seat that was asked and never
+        # raised contributes a real zero to the numerator, and a seat that
+        # never called contributes a real zero to the denominator. See
+        # `db/post._af` for why these counts are exact rather than seen.
+        out[seat]["af_p_agg"] = 0
+        out[seat]["af_p_call"] = 0
 
     # How many seats have called since the standing raise was made. A raise
     # over an open that somebody has already called is a squeeze, which is a
@@ -429,8 +437,10 @@ def _from_path(out: dict[int, dict], order: list[int],
                 squeezed.add(d.raises_standing)
         if d.kind == paths.CALL:
             called_since += 1
+            row["af_p_call"] += 1
         elif d.kind == paths.RAISE:
             called_since = 0
+            row["af_p_agg"] += 1
         first_in = (d.turn == 0 and d.raises_standing == 0
                     and d.entered_before == 0 and d.seat != bb_seat)
         if first_in:

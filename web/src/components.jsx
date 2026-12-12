@@ -143,6 +143,31 @@ export function StatCell({ stat }) {
       </>
     )
   }
+  // A ratio of two counts, not a proportion: AF is routinely above 1, so
+  // the percent formatting below would show 2.5 as 250 and read as a bug.
+  // The sample line counts the DENOMINATOR, which for AF is calls.
+  if (stat.kind === 'ratio') {
+    if (!stat.n) {
+      return (
+        <>
+          <span className="dim">—</span>
+          <div className="sub-line dim">no calls in a round that was read</div>
+        </>
+      )
+    }
+    return (
+      <>
+        <span className={stat.readable ? 'strong' : 'dim'}>
+          {stat.value.toFixed(2)}
+        </span>
+        {' '}
+        <span className="dim">({stat.k} agg / {stat.n} calls)</span>
+        {!stat.readable && (
+          <div className="sub-line dim">too few — {stat.min_n} needed</div>
+        )}
+      </>
+    )
+  }
   if (!stat.n) {
     return (
       <>

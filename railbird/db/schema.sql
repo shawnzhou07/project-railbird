@@ -334,6 +334,14 @@ CREATE TABLE IF NOT EXISTS hand_player_stats (
     p_3bet_size     REAL,
     p_3bet_mult     REAL,
 
+    -- AF's two terms, counted off the replayed round rather than off the
+    -- badge channel: (bets + raises) / calls. Exact inside a street or a
+    -- preflop round that was READ, because a missed bet or call would stop
+    -- the money reconciling and the round would be refused. These are counts
+    -- and not flags, so they sum across hands. AFq is NOT here: it divides
+    -- by checks too, and a check on a street nobody bet is the one action
+    -- the self-check cannot see. See db/post._af.
+    af_p_agg        INTEGER,  af_p_call       INTEGER,
     path_read       INTEGER,
     path_void       INTEGER,
 
@@ -364,6 +372,14 @@ CREATE TABLE IF NOT EXISTS hand_player_stats (
     -- aggression FREQUENCIES, which need a check on a street nobody bet,
     -- still are. db/post._check_raise carries the argument.
     checkraise_f    INTEGER,  checkraise_f_opp INTEGER,
+    -- Facing a bet from ANYONE, and facing a raise. Fold, call and raise
+    -- share fold_bet_f_opp; facing a raise is a second question and carries
+    -- its own. Wider than the cbet columns above, which need the preflop
+    -- aggressor named and so inherit the preflop money gates -- these need
+    -- only this street's own money and replay. See db/post._any_bet.
+    fold_bet_f      INTEGER,  fold_bet_f_opp  INTEGER,
+    call_bet_f      INTEGER,  raise_bet_f     INTEGER,
+    fold_raise_f    INTEGER,  fold_raise_f_opp INTEGER,
     cbet_t          INTEGER,  cbet_t_opp      INTEGER,
     fold_cbet_t     INTEGER,  fold_cbet_t_opp INTEGER,
     -- Call and raise share fold_cbet_t_opp: they are the three
@@ -371,6 +387,14 @@ CREATE TABLE IF NOT EXISTS hand_player_stats (
     call_cbet_t     INTEGER,  raise_cbet_t  INTEGER,
     donk_t          INTEGER,  donk_t_opp      INTEGER,
     checkraise_t    INTEGER,  checkraise_t_opp INTEGER,
+    -- Facing a bet from ANYONE, and facing a raise. Fold, call and raise
+    -- share fold_bet_t_opp; facing a raise is a second question and carries
+    -- its own. Wider than the cbet columns above, which need the preflop
+    -- aggressor named and so inherit the preflop money gates -- these need
+    -- only this street's own money and replay. See db/post._any_bet.
+    fold_bet_t      INTEGER,  fold_bet_t_opp  INTEGER,
+    call_bet_t      INTEGER,  raise_bet_t     INTEGER,
+    fold_raise_t    INTEGER,  fold_raise_t_opp INTEGER,
     cbet_r          INTEGER,  cbet_r_opp      INTEGER,
     fold_cbet_r     INTEGER,  fold_cbet_r_opp INTEGER,
     -- Call and raise share fold_cbet_r_opp: they are the three
@@ -378,6 +402,14 @@ CREATE TABLE IF NOT EXISTS hand_player_stats (
     call_cbet_r     INTEGER,  raise_cbet_r  INTEGER,
     donk_r          INTEGER,  donk_r_opp      INTEGER,
     checkraise_r    INTEGER,  checkraise_r_opp INTEGER,
+    -- Facing a bet from ANYONE, and facing a raise. Fold, call and raise
+    -- share fold_bet_r_opp; facing a raise is a second question and carries
+    -- its own. Wider than the cbet columns above, which need the preflop
+    -- aggressor named and so inherit the preflop money gates -- these need
+    -- only this street's own money and replay. See db/post._any_bet.
+    fold_bet_r      INTEGER,  fold_bet_r_opp  INTEGER,
+    call_bet_r      INTEGER,  raise_bet_r     INTEGER,
+    fold_raise_r    INTEGER,  fold_raise_r_opp INTEGER,
     -- Called last street's bet, then bet this one after its bettor checked.
     -- Turn and river only: there is no street before the flop whose bet
     -- could have been called. The denominator requires the previous bettor to
@@ -385,6 +417,9 @@ CREATE TABLE IF NOT EXISTS hand_player_stats (
     -- the rate is not comparable with it. See db/post._float.
     float_t         INTEGER,  float_t_opp     INTEGER,
     float_r         INTEGER,  float_r_opp     INTEGER,
+    af_f_agg        INTEGER,  af_f_call       INTEGER,
+    af_t_agg        INTEGER,  af_t_call       INTEGER,
+    af_r_agg        INTEGER,  af_r_call       INTEGER,
     path_f_read     INTEGER,  path_f_void     INTEGER,
     path_t_read     INTEGER,  path_t_void     INTEGER,
     path_r_read     INTEGER,  path_r_void     INTEGER,

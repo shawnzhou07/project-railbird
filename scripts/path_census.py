@@ -39,7 +39,7 @@ PRE_RATES = ("rfi", "p_3bet", "p_4bet", "fold_3bet", "cold_call",
              "steal_att", "steal_success", "fold_bb_steal", "fold_sb_steal",
              "squeeze",
              # The rest of the questions the same replay answers, added once
-             # the first census showed the replay closing (docs/stats.md 21).
+             # the first census showed the replay closing (docs/stats.md 23).
              "fold_rfi", "defend_bb", "defend_sb", "fold_4bet", "call_3bet",
              "fold_squeeze", "isolate", "over_limp",
              "p_3bet_ip", "p_3bet_oop",
@@ -49,7 +49,8 @@ PRE_RATES = ("rfi", "p_3bet", "p_4bet", "fold_3bet", "cold_call",
 # one, since there is no denominator to put them over.
 PRE_SIZES = ("open_size", "p_3bet_size", "p_3bet_mult")
 POST_RATES = (tuple(f"{n}_{s}" for s in "ftr"
-                    for n in ("cbet", "fold_cbet", "donk", "checkraise"))
+                    for n in ("cbet", "fold_cbet", "donk", "checkraise",
+                              "fold_bet", "fold_raise"))
               + ("float_t", "float_r"))
 
 

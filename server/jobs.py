@@ -16,6 +16,7 @@ import traceback
 from dataclasses import dataclass
 from pathlib import Path
 
+from railbird.db.queries import STALL_AFTER_S
 from railbird.db.load import (HAND_TABLES, connect, load_hands,
                              load_players, purge_orphan_players,
                              rebuild)
@@ -227,21 +228,55 @@ def run(paths: Paths, video_id: str, video_path: Path, *, fps: float = INGEST_FP
 
 
 def abandon_orphans(paths: Paths) -> int:
-    """Fail any job left mid-flight by a previous process.
+    """Fail a job whose owner is DEAD, and only that.
 
     The worker is a daemon thread, so it does not survive the server exiting.
     Nothing then ever updates its row and it reads 'running' for ever -- which
     in the browser is indistinguishable from a parse that is merely slow. The
     parse is cheap to repeat and writes no partial artifact, so the honest
-    thing at startup is to call these dead and let them be re-run.
+    thing at startup is to call those dead and let them be re-run.
+
+    WHAT THIS USED TO DO, and what it cost
+    --------------------------------------
+    It failed every row in 'running' or 'pending' unconditionally, at import
+    of `server.app`. Two things follow that were measured on the user's
+    machine rather than reasoned about:
+
+      * `railbird ingest` runs in its OWN process and does not care about the
+        web server. Starting the server while a batch was running therefore
+        marked the batch's rows failed under it, with "the server stopped
+        while this was parsing" -- a message that was simply false, since the
+        parse was alive and went on to finish.
+      * A 'pending' row is QUEUED, not mid-flight. Queuing 23 recordings from
+        the ingest page and then restarting the server failed all 23 at 0%
+        with "nothing was kept", when nothing had been attempted yet.
+
+    Both were reported as lost parses. The rows were wrong; the work was not.
+
+    THE TEST IS THE HEARTBEAT, which already exists
+    -----------------------------------------------
+    `run` stamps `heartbeat_at` on every progress tick and phase change, and
+    `db/queries` already calls a job stalled past STALL_AFTER_S. The same
+    clock answers this question: a row beating recently has a live owner,
+    whoever owns it, so it is left alone. Only a row that has gone quiet is
+    abandoned.
+
+    A 'pending' row that never started has no heartbeat and no
+    `run_started_at`. It is left PENDING rather than failed -- it is waiting,
+    and saying "nothing was kept" of work never begun is a lie that costs the
+    user a re-ingest they did not need.
     """
     conn = connect(paths.db)
     try:
         cur = conn.execute(
-            "UPDATE videos SET status='failed', error=? "
-            " WHERE status IN ('running','pending')",
-            ("interrupted: the server stopped while this was parsing. "
-             "Nothing was kept; ingest it again.",))
+            "UPDATE videos SET status='failed', error=?"
+            " WHERE status IN ('running','pending')"
+            "   AND run_started_at IS NOT NULL"
+            "   AND (heartbeat_at IS NULL"
+            "        OR strftime('%s','now') - strftime('%s', heartbeat_at)"
+            "           > ?)",
+            ("interrupted: the process parsing this stopped. Nothing was "
+             "kept; ingest it again.", STALL_AFTER_S))
         conn.commit()
         return cur.rowcount
     finally:

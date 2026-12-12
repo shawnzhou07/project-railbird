@@ -232,3 +232,74 @@ def test_prefill_claims_no_names():
     assert [a.label for a in t.actions] == ["bluffer111", "SlyShark_1BB"]
     assert t.label_for(7) == "SlyShark_1BB"
     print("prefill                  carries reads, claims nothing")
+
+
+# ----------------------------------------------------------------------
+# Tolerances the lost original implemented. Recovered from the dropped
+# stash and matched here, so a file that page would have written still
+# reads -- a label nobody can parse is a label that silently stops
+# counting, which is the one failure this file exists to prevent.
+# ----------------------------------------------------------------------
+
+def test_reads_what_the_original_would_have_written():
+    text = """\
+VIDEO my session 2026-12-09.mov
+HAND Deep Purple 08 AT 34.2
+  BOARD Jh 4d Qs
+  S4 RAISE 3            # drafted name
+  Flop
+    s7 Check
+  NAME S7 nncc
+  unsure S4
+"""
+    tf = truth.parse_text(text)
+    assert tf.video_id == "my session 2026-12-09.mov"
+    h = tf.hands[0]
+    # Any number of words before `at`; the last one is the number.
+    assert (h.pool, h.table_no) == ("Deep Purple", "08")
+    assert h.t_ms == 34200                        # bare seconds
+    assert [(a.street, a.seat, a.kind) for a in h.actions] == [
+        ("preflop", 4, "raise"), ("flop", 7, "check")]
+    assert h.actions[0].label == "drafted name"   # stripped mid-line
+    assert h.names == {7: "nncc"} and h.unsure == {4}
+    print("original's tolerances    case, words, mid-line #, bare seconds")
+
+
+def test_every_time_shape():
+    for raw, ms in [("34.2", 34200), ("00:34.2", 34200), ("12:05", 725000),
+                    ("23:05.5", 1385500), ("1:02:05.4", 3725400)]:
+        assert truth.parse_timestamp(raw) == ms, raw
+    print("timestamps               s, mm:ss, h:mm:ss, all read")
+
+
+def test_a_bet_with_no_amount_is_an_error():
+    """A half-typed line must not become "bet, amount unknown".
+
+    Fold and check carry no amount and never did; post, call, bet and raise
+    cannot be read without one, and a hole in the file that is supposed to
+    have none is worse than a refusal.
+    """
+    for kind in ("post", "call", "bet", "raise", "ante"):
+        with pytest.raises(truth.TruthError) as e:
+            truth.parse_text(f"video v\nhand Purple 08 at 1:00\n  s4 {kind}\n")
+        assert "amount" in str(e.value)
+    for kind in ("fold", "check"):
+        truth.parse_text(f"video v\nhand Purple 08 at 1:00\n  s4 {kind}\n")
+    print("amounts                  required where the action needs one")
+
+
+def test_unsure_round_trips_and_a_name_wins_over_it():
+    hand = truth.TruthHand("Purple", "08", 1000, names={7: "nncc"},
+                           unsure={4},
+                           actions=[truth.TruthAction("preflop", 4, "fold")])
+    out = truth.format_hand(hand)
+    assert "  name s7 nncc" in out and "  unsure s4" in out
+    back = truth.parse_text(f"video v\n{out}\n").hands[0]
+    assert back.names == {7: "nncc"} and back.unsure == {4}
+    print("unsure                   round-trips beside the corrections")
+
+
+def test_a_table_with_no_number_is_an_error():
+    with pytest.raises(truth.TruthError):
+        truth.parse_text("video v\nhand Purple at 1:00\n")
+    print("table name               needs a pool and a number")

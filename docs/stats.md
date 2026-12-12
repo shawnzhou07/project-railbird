@@ -1528,19 +1528,185 @@ grounds to trust the rest.
 
 ### 17.6 How to measure it
 
-`scripts/eval_commitments.py` runs the channel over a `dump_frames.py` cache
-twice — as it stands, and with `deal_index` disabled, which is the accounting
-the module had before — and prints the reconciliation rate, the gap
-distribution, the hands that changed verdict in each direction, and the number
-of ladder rows that carry a flag either way.
+`scripts/eval_commitments.py` runs the channel twice over the same frames — as
+it stands, and with `deal_index` disabled, which is the accounting the module
+had before — and prints the reconciliation rate, the gap distribution, both
+repair counts, the hands that changed verdict in each direction, and the
+number of ladder rows that carry a flag either way.
 
-    python scripts/dump_frames.py frames out/frame_states.json
+It reads the per-parse notes (`railbird.replay`), so the whole corpus is
+scored without a video and without re-extracting a frame:
+
+    python scripts/eval_commitments.py $RAILBIRD_DATA/out/*.notes.jsonl.gz --fps 8
     python scripts/eval_commitments.py out/frame_states.json --fps 8
 
-**Every number in 17.1 to 17.4 above is a count from the earlier sections or
-from the pot-shape measurement. Nothing in this section has been scored on
-footage yet** — the container has no frames, and the three changes are each
-capable of moving the rate on their own.
+A census over the stored ARTIFACTS cannot measure any of this: `Commitments`
+is serialised into each hand and `db/stats` reads what is there, so a census
+reports the parser that wrote them however good this module gets. Only a
+replay recomputes the channel. The exception is `scripts/slip_census.py`,
+which asks a question the stored numbers can answer on their own — whether a
+hand's recorded gap is a caption ten times high.
+
+Every number in 17.1 to 17.4 above is a count from the earlier sections, from
+the pot-shape measurement, or from the slip census over the stored artifacts.
+The replay comparison that separates the four changes from each other has not
+run yet.
+
+### 17.7 MEASURED: two of the four did not pay, and what that rules out
+
+`slip_census.py` over the first four recordings of the 2026-12-10 re-parse —
+artifacts written by the FIXED channel, so this is the after:
+
+    351 hands with a gap: 138 reconcile (39%), 135 overshoot (38%),
+    78 undershoot (22%), 0 lost a decimal in the caption
+    overshoot median 191.80 BB, 111 of 135 over 4 BB
+    undershoot median 4.45 BB
+
+Against the before, on the ten older artifacts: 287 of 618 reconciled (46%),
+198 overshoot (32%) at median 199.20 BB. The populations differ, so 46% → 39%
+is not a regression and must not be read as one. What IS comparable is the
+overshoot per hand, and it did not move: 199.20 → 191.80, under 4%.
+
+So, written down as refutations:
+
+- **The caption decimal slip is dead.** 4 of 618, then 0 of 351. 17.2 is still
+  correct about the caption's failure mode and the vote still costs nothing,
+  but it recovers nothing measurable in this corpus either.
+- **The uncorroborated opening read is not the cause of the overshoot.** 17.4
+  was aimed squarely at it and the reasoning holds — `smooth` does leave the
+  first read unprotected — but if it were the cause, 191.80 would have moved.
+- **Overshoot and undershoot are two different faults.** 191.80 BB is a
+  buy-in; 4.45 BB is ordinary stack-read noise. Fixing one will not touch the
+  other, and a single number for "hands that fail the check" hides that.
+
+**The live hypothesis, not yet a result:** something is scoring a seat's whole
+STACK as a commitment. A plate that vanishes, reads zero, or loses its leading
+digits is indistinguishable from a seat that put everything in, and that would
+give a near-constant magnitude rather than a spread, which is what the two
+medians look like. If so the fix is a refusal rather than a repair — a seat
+whose stack goes absent should contribute nothing, not its balance — and a
+real preflop all-in is the case that must survive it, since that is a
+whole-stack commitment the pot does account for.
+
+### 17.8 MEASURED: the whole-stack hypothesis is refuted too, and the rule that was missing
+
+`overshoot_census.py` over the same 135 overshooting hands:
+
+    hold a seat in for its whole opening stack     29   21%
+    reconcile if exactly one seat is dropped       44   33%
+    ...and that seat is the whole-stack one         8    6%
+    whole-stack seats: 29, amount/stack median 0.995
+      of those: 19 had folded, 0 had a plate nothing judged, 0 were the hero
+    dealt seats with no stack on record at all      3
+
+So a vanished stack read scored as a full commitment explains 8 hands of 135,
+and **zero** of the whole-stack seats had a plate nothing judged — occlusion
+is not the mechanism. 19 of the 29 had FOLDED, which is seat turnover: the
+plate reads fine, but the fall belongs to the person who left rather than the
+one sitting there now.
+
+**The test itself was the weak part, and this is the lesson worth keeping.**
+Dropping a seat removes its WHOLE amount, so "reconciles if one seat is
+dropped" only finds a seat whose true commitment was zero. A seat in for 200
+BB that really put in 3 fails that test and is still the whole story. Asked
+properly — is there exactly one seat whose amount is too big by the gap,
+leaving a sane commitment behind — the question stops assuming its answer.
+`residual_census.py` asks it that way, along with the shapes a systematic
+fault would have: a ratio clustering on a multiple, a constant offset, records
+that are longer than the ones that reconcile, and the residual differing by
+the table's big blind.
+
+What is now built is the one thing that needed no further measurement, because
+it is a rule rather than a guess: **the pot contains every chip committed, so
+a seat whose fall exceeds `target - base` is reading money that is not on the
+felt.** Nothing enforced that. 191.80 BB is one buy-in at these tables (shawn,
+2026-12-10), and a buy-in is exactly what a stack line reads when it goes
+wrong. `commitments._cap` puts such a seat back to a level its own trajectory
+was SEEN at — not to zero, which is what the drop test got wrong — and accepts
+the result only when the pot agrees and no other level would. A real all-in is
+untouched, because the pot accounts for it and nothing about it is impossible.
+Capped hands carry `capped_seat`.
+
+Unverified: how many of the 135 this recovers. `eval_commitments.py` and
+`residual_census.py` both answer it.
+
+### 17.9 MEASURED: what the overshoot is, asked properly
+
+`residual_census.py` over the same four pre-cap artifacts. Its checkable
+population is slightly wider than the slip census's (149 over, 89 under
+against 135 and 78), so the two are not in disagreement.
+
+    RATIO  money/target deciles 1.08 1.30 2.52 7.35 15.06 20.77 27.85 39.19 62.87
+           1 of 149 within 0.05 of 2x, 2 of 10x
+    OFFSET overshoot deciles   0.70 1.90 47.00 107.00 179.30 197.50 219.30 269.20 414.70
+    ONE TOO BIG  83 of 149 (56%), and what that seat should have committed:
+                 0 0 0 0.1 1.0 2.1 3.4 5.8 12.2
+    DROPS  one seat fixes 46, two 21, three 9, of 149
+    SEATS  in for more than the whole pot ever held: 162 across 149 hands
+    SPAN   247 frames over vs 261 reconciling; contributing seats 3 vs 2
+    BOARD  82 of 149 have no board at all
+    per recording: 70/141 and 49/113 over (medians 183.6, 191.8 BB) against
+                   12/47 and 18/50 (57.2, 47.3)
+
+Reading it:
+
+- **Not a scale error and not a constant.** The ratio runs 1.08 to 62.87 with
+  nothing at 2x or 10x, so no unit confusion and no doubled pot. The offset is
+  bimodal — a bottom fifth under 2 BB that is rounding, then a broad hump
+  centred near 200 — so not a fixed offset either.
+- **Not two hands in one record.** Overshooting records are if anything
+  SHORTER than reconciling ones (247 frames against 261), and 82 of 149 have
+  no board, so it is not postflop bleed. That kills the merged-boundary idea
+  before it cost anything.
+- **It is one seat, charged about a buy-in, that mostly should have committed
+  nothing.** 56% of hands have exactly one seat over by the gap, and the
+  median of what that seat should have put in is 1.0 BB with the bottom half
+  at zero. Against 57 of 135 whole-stack seats having folded, that is seat
+  turnover: the plate reads fine and the fall belongs to the player who left.
+- **Two of the four recordings carry most of it** (70/141 and 49/113 against
+  12/47 and 18/50) at the same per-hand magnitude, which is the same
+  mechanism happening more often rather than a different fault.
+
+So `_cap` caps EVERY impossible seat rather than the first: 162 of them fall
+across 149 hands, which is a ceiling built into any one-seat veto. Above
+`MAX_CAPPED` = 2 the hand is refused instead, because three stacks each
+reading more than the whole pot is a record this channel has misunderstood
+rather than three bad reads. Nothing is a level like any other, so a seat put
+back to zero leaves the hand entirely.
+
+**Declined, with the reason, so it is not proposed again:** voiding a seat's
+commitment when its occupant changes mid-hand, detected from the NAME reads.
+Seat turnover is the mechanism, so it looks like the clean upstream fix, and
+it is not. The caption already answers the question the names would vote on —
+a shove's chips are in the pot and a sit-out's are not, which is exactly the
+test `_cap` makes — so the name would be a weaker second witness to a settled
+question, and on the hands where the caption is unreadable there is no
+arithmetic left for it to veto. The numbers agree: name reads match their
+seat's modal name 78.2% of the time at a 1x capture, and a mid-hand occupant
+change is a one-or-two-frame disagreement inside a span, which is
+indistinguishable from the ordinary character damage.
+
+The better second witness, if the cap leaves a residue, is PRESENCE rather
+than identity: a seat that stood up loses its plate, a seat that shoved keeps
+it, and `has_cards` is judged per frame already. That is a tracker-side
+census over the notes files.
+
+One measured detail that shapes the cap: the bad fall is a single step read
+steadily over a median 44 frames at 96% of the opening stack. It is not a
+glitch frame — the plate genuinely reads the new value for a long time — so
+anything hunting read flicker will miss it, and the capped seat's trajectory
+holds only two levels, nothing and the impossible one. A seat that genuinely
+committed before turning over keeps its real level in that trajectory, which
+is how the pot can still pick it out.
+
+`scripts/overshoot_census.py` tests the whole-stack hypothesis from the artifacts alone: how many
+overshooting hands hold a seat in for its whole opening stack, whether
+dropping exactly one seat's commitment reconciles the hand, whether that is
+the same seat, and whether such a seat had folded, had a plate nothing judged,
+or was the hero. Those last two answers choose between an occluded stack line
+and a seat change, which want different fixes. **Nothing is built for this
+until that census has run** — the last change shipped on reasoning alone is
+the one measured above.
 
 ## 18. Measured on footage at last: what the new flags land on (2026-12-10)
 
@@ -1806,9 +1972,141 @@ AND replays AND contains a bet, which is the conjunction both stats need.
 it, and it was not run because the corpus is on the user's machine and a
 re-parse of all 23 recordings was occupying it.
 
-## 21. The rebuild lit the nine dark stats, and ten more came free (2026-12-12)
+## 21. Fold to Bet, Call, Raise and Fold to Raise: ORDER stopped being the reason (2026-12-11)
 
-### 21.1 One gunzip, nine stats
+Four stats per street, twelve in all, were on the blocked list against
+`ORDER`:
+
+    Fold to Flop Bet      Call Flop Bet      Raise Flop Bet
+    Fold to Flop Raise    ...and the turn and river versions
+
+That reason went stale the moment the betting-round replay landed (section
+16). A decision carries `raises_standing`, which IS the order: 0 means
+nobody has bet yet, 1 means facing a bet, 2 or more means facing a raise.
+It is the same field `_score` was already reading to find a continuation
+bet, so these were blocked on a sentence rather than on a missing fact.
+
+### They are worth MORE than the cbet family, not less
+
+The obvious reading is that these are the cbet stats with a looser name, and
+that is backwards. A continuation bet needs the previous street's aggressor
+named. Preflop that aggressor comes from `ladder.replay`, which needs the
+preflop money to reconcile AND a corroborated button — the two gates that
+section 16.4 measured as the ceiling on everything, 164 hands of 1507. So
+`cbet_f` and its three answers are withheld on every hand whose preflop did
+not reconcile, even when the flop's own money reconciled perfectly.
+
+`_any_bet` asks only that THIS street's commitments reconciled against the
+difference of two pot captions and that its own round replayed. It still
+needs the button, for the walk order, but it needs no preflop ladder and no
+preflop reconciliation. Given that the preflop overshoot alone refuses about
+38% of clean hands (section 17.7, `/overshoot.md`), that is the larger of
+the two widenings; "every bettor rather than one" is the smaller.
+
+So `fold_bet_f` should carry strictly more seat-hands than `fold_cbet_f`,
+and the ratio between them is a free measurement of what the preflop gates
+cost the postflop battery. `scripts/path_census.py` now reports both.
+
+### Two questions, not one
+
+Fold, call and raise to a bet share `fold_bet_<x>_opp`, for the reason the
+cbet family shares its denominator: they are the three answers to one
+question and they sum to the opportunity, so a reader sees where the rest of
+the mass went instead of one share of it.
+
+Facing a RAISE gets its own denominator. A seat that called a bet and then
+faced a raise has been asked twice, and the two answers are different facts
+about it — averaging them would describe neither. This is also why the
+cbet family deliberately scores only decisions where `bettor == aggressor`:
+a fold to a donk bet and a fold to a raise of the continuation bet are
+different questions that were never in that denominator either.
+
+### What is still blocked here, and why it is a different reason
+
+`Bet <street>` and the aggression frequencies stay blocked on `CHECKS`, and
+nothing in this section touches them. They need a check on a street NOBODY
+bet, where the final level is zero, nothing is owed, and a seat that checked
+is indistinguishable from one whose stack was never read. Every stat shipped
+here requires a bet on the street by definition, so none of them rests on
+that check — the same argument as section 20.
+
+Synthetic tests only; no corpus in this container. Four cases in
+`tests/test_post.py`, the load-bearing one being
+`test_facing_a_bet_is_scored_with_no_preflop_aggressor_at_all`, which runs
+the whole family with `aggressor=None` and asserts every cbet column comes
+back None while these come back scored. That is the claim above, pinned.
+
+## 22. AF comes off the replay, and only AFq was ever blocked on checks (2026-12-11)
+
+Aggression factor, `(bets + raises) / calls`, is off the blocked list on
+every street and preflop. Two different reasons were carrying it, and one of
+them was simply wrong:
+
+* **Preflop it was `COUNTS_BIAS`,** and that reason was correct about the
+  channel it was describing. `cnt_<x>_bet`, `cnt_<x>_raise` and
+  `cnt_<x>_call` count what the BADGE channel saw. A chip label is legible on
+  about 13% of lit seat-frames, the three kinds are not under-detected at the
+  same rate, and a ratio of three different lower bounds is skewed by an
+  unknown factor rather than merely noisy. That is a real objection and it
+  still stands against those columns.
+* **Per street it was `CHECKS`,** which AF does not touch. AF has no check in
+  either term. That was a mis-filed reason, in the same family as the three
+  found in section 13.
+
+What makes AF computable is that the replay's counts are not the badge
+channel's. A street or a preflop round is READ only where the seats' falls
+reconciled against the pot and `_closes` accounted for every chip. A missed
+bet or a missed call therefore cannot survive into a round that was read:
+the money would not add up and the round is refused. Inside a round that
+passed, every raise and every call is witnessed, and the ratio over them is
+exact arithmetic rather than a ratio of estimates.
+
+New columns, filled only where the round was read: `af_p_agg` / `af_p_call`
+in `db/ladder` and `af_{f,t,r}_agg` / `_call` in `db/post._af`.
+
+### Zero and None mean different things here, and both appear
+
+A seat in a round that was read gets `0` in both terms unless it raised or
+called. That is a real zero: the seat was asked and stayed passive, which is
+exactly the observation AF is a judgement about. A seat in a street the
+replay REFUSED gets `None` in both, because nothing about it was observed.
+Writing zero there would read as "was asked and stayed passive" on a street
+nobody could read, and it would pull every passive player's AF toward zero
+by exactly the hands the channel failed on. Two of the three new tests in
+`tests/test_post.py` pin that distinction.
+
+### A ratio is not a rate, and the page had no way to show one
+
+`battery.Ratio` is a third display kind beside `Rate` and `Mean`. It exists
+because the page formats a rate as a percentage, and an AF of 2.5 rendered
+as "250%" reads as a bug rather than as a number. `Ratio.read` returns the
+plain quotient to two decimals, with the DENOMINATOR as `n` — the calls,
+which is also the right thing to judge the sample on, since the numerator
+can be large while the denominator is two.
+
+Its `min_n` is 30 and is a **stated judgement, not a derived one**. Every
+other minimum in this file comes from a binomial interval (section 6), which
+a ratio of two unbounded counts does not have. The note on the stat says so
+rather than letting 30 look like it came from the same formula.
+
+`Ratio` is also excluded from the positional breakdown, which takes
+`kind == "rate"` only. That is the right default: nine AF cells off one
+corpus would each rest on a handful of calls.
+
+### AFq stays blocked, for a narrower and truer reason
+
+AFq divides by checks as well, so it counts the one action a closed round
+cannot witness: a check on a street NOBODY bet, where the final level is
+zero, nothing is owed, and a seat that checked is indistinguishable from one
+whose stack was never read. That is the same line section 20 drew for
+check-raise and float, and it is now the ONLY thing standing behind an
+aggression stat. `Bet <street>` stays blocked on the same check.
+
+Synthetic tests only. 382 pass.
+
+## 23. The rebuild lit the nine dark stats, and ten more came free (2026-12-12)
+
+### 23.1 One gunzip, nine stats
 
 §16.5 said a re-parsed recording was what exercised the replay. That was
 stale and it cost nothing to find out: `pipeline.rebuild` re-runs everything
@@ -1831,7 +2129,7 @@ of the nine `PATH_ONLY` flags went from zero rows to a number:
 The 29 without a trajectory are the artifacts whose NOTES also predate it;
 they fall back to the final-totals reading, as designed.
 
-### 21.2 What the gates cost, measured on 13 recordings
+### 23.2 What the gates cost, measured on 13 recordings
 
     clean, positioned                 629 of 1379
     clean, commitments reconciled     465 of 1379
@@ -1844,7 +2142,7 @@ hands, this is 13 and 2489, and the clean rate itself moved (43.5% -> 55.4%).
 A before/after on one artifact is the only honest way to price `_cap` and it
 has not been run.
 
-### 21.3 Ten stats that were one line each off the same walk
+### 23.3 Ten stats that were one line each off the same walk
 
 Every one of these is the shape of one `paths.Decision`. No new evidence, no
 new gate, no new attribution -- the replay already knew the answer and nobody
@@ -1876,7 +2174,7 @@ seat-hands read by the final-totals FALLBACK, which knows the rung but not
 the order, so it cannot split them. That is the gap closing as artifacts are
 re-parsed, not a bug.
 
-### 21.4 RFI's wrong answer: fixed by the replay, refused in neither reading
+### 23.4 RFI's wrong answer: fixed by the replay, refused in neither reading
 
 The known bug -- an opener that gets 3bet and calls reads as a limper -- is
 gone wherever the replay closes, because the trajectory shows the open and
@@ -1890,7 +2188,7 @@ leaves only the opens nobody called, which is not a sample of anything. The
 undercount stays bounded and counted by `open_from_timing` instead, and it
 shrinks to nothing as every artifact gains a trajectory.
 
-### 21.5 Still not measurable, and the reason is unchanged
+### 23.5 Still not measurable, and the reason is unchanged
 
 AFq Preflop (divides by checks, and there are no checks preflop), and
 anything needing action timing (v1.5). `relink` is also now the slow step in

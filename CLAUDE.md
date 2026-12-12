@@ -67,7 +67,7 @@ The whole preflop battery now RUNS on footage, and what turned it on was a
 the commitment trajectory included, is rebuilt from the stored
 `out/*.notes.jsonl.gz` in about ten seconds a recording. Reach for that
 before re-parsing anything -- the artifacts are the cheap layer, the video is
-not (docs/stats.md 21). On 13 recordings the replay closes 159 of the 167
+not (docs/stats.md 23). On 13 recordings the replay closes 159 of the 167
 gated hands that have a trajectory, and the ten stats that were one line each
 off the same walk ship with it: Fold to Open, BB/SB Defend vs an open,
 Isolate, Over-limp, Call 3Bet, Fold to 4Bet, Fold to Squeeze, 3Bet IP/OOP and
@@ -87,7 +87,7 @@ limper -- is fixed by the replay and NOT by a gate in the fallback. Refusing
 the ambiguous shape there was tried and reverted: it is every ordinary
 open-and-called hand, so voiding it keeps only the opens nobody called. Do
 not re-litigate that; `open_from_timing` counts what still rests on it
-(docs/stats.md 21.4).
+(docs/stats.md 23.4).
 
 **v3 — assisted review**
 Ask questions over the corpus ("any hands that stand out against this

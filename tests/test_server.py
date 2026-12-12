@@ -345,28 +345,56 @@ def test_a_running_job_reports_elapsed_and_a_stall():
     print("ingest liveness          ok (elapsed, eta, stall)")
 
 
-def test_jobs_left_running_by_a_dead_process_are_cleared_at_startup():
+def test_the_orphan_sweep_takes_the_dead_and_leaves_the_living():
     """A daemon thread cannot survive the server exiting, so nothing will ever
-    update its row again. Left alone it shows a progress bar for ever."""
+    update its row again; left alone it shows a progress bar for ever. But the
+    sweep used to fail EVERY running and pending row at import of server.app,
+    and that cost real work on the user's machine:
+
+      * `railbird ingest` runs in its own process and does not watch the web
+        server, so starting the server under a live batch marked the batch
+        failed with "the server stopped while this was parsing" -- false, and
+        the parse carried on and finished anyway;
+      * queuing 23 recordings from the ingest page and restarting the server
+        failed all 23 at 0% with "nothing was kept", when none had started.
+
+    The heartbeat tells the three cases apart, and it was already being
+    written on every progress tick.
+    """
+    from railbird.db.queries import STALL_AFTER_S
     from server.jobs import abandon_orphans
 
     conn = connect(appmod.paths.db)
-    conn.execute("INSERT OR REPLACE INTO videos (video_id, status, progress)"
-                 " VALUES ('orphan', 'running', 0.4)")
+    # Dead: started, and silent for longer than a job is allowed to be.
+    conn.execute(
+        "INSERT OR REPLACE INTO videos (video_id, status, progress,"
+        " run_started_at, heartbeat_at) VALUES ('orphan','running',0.4,"
+        " datetime('now','-1 hour'), datetime('now',?))",
+        (f"-{STALL_AFTER_S + 60} seconds",))
+    # Alive: another process is parsing this right now. Not ours to fail.
+    conn.execute(
+        "INSERT OR REPLACE INTO videos (video_id, status, progress,"
+        " run_started_at, heartbeat_at) VALUES ('live','running',0.4,"
+        " datetime('now','-1 hour'), datetime('now'))")
+    # Queued and never started: waiting, not lost.
     conn.execute("INSERT OR REPLACE INTO videos (video_id, status, progress)"
                  " VALUES ('queued', 'pending', 0.0)")
     conn.commit(); conn.close()
 
-    assert abandon_orphans(appmod.paths) >= 2
+    abandon_orphans(appmod.paths)
     conn = connect(appmod.paths.db)
     rows = dict(conn.execute(
-        "SELECT video_id, status FROM videos WHERE video_id IN ('orphan','queued')"))
+        "SELECT video_id, status FROM videos"
+        " WHERE video_id IN ('orphan','live','queued')"))
     err = conn.execute(
         "SELECT error FROM videos WHERE video_id='orphan'").fetchone()[0]
-    conn.close()
-    assert rows == {"orphan": "failed", "queued": "failed"}, rows
+    conn.execute("DELETE FROM videos WHERE video_id IN"
+                 " ('orphan','live','queued')")
+    conn.commit(); conn.close()
+    assert rows == {"orphan": "failed", "live": "running",
+                    "queued": "pending"}, rows
     assert "again" in err, "the row must say what to do about it"
-    print("orphan sweep             ok (no bar that never moves)")
+    print("orphan sweep             ok (dead only; a live batch survives)")
 
 
 def test_reingest_reparses_in_place_at_the_one_rate():

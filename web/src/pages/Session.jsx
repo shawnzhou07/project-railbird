@@ -117,7 +117,21 @@ export default function Session() {
       )}
 
       <section className="card">
-        <h2>Hands</h2>
+        <div className="head">
+          <h2>Hands</h2>
+          {/* The only way into the one page that asks rather than reports.
+              A parse nothing checks is a parse nobody can measure.
+
+              Gated on there being hands at all rather than on CLEAN hands:
+              a session whose every hand came back flagged is the one most
+              worth looking at by hand, since checking a flagged hand is how
+              a wrong flag gets caught. */}
+          {!!total && (
+            <Link className="btn" to={`/session/${id}/verify`}>
+              Check these hands yourself</Link>)}
+        </div>
+        <p className="note">Watch the recording back and correct what the
+        parse read — the only ground truth there is.</p>
         <div className="filters">
           {FILTERS.map((f) => (
             <button key={f} className={`chip ${validity === f ? 'on' : ''}`}

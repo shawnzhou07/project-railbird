@@ -376,6 +376,14 @@ def test_every_rate_is_a_value_with_the_counts_behind_it(tmp_path):
         if r["kind"] == "count":
             assert r["n"] is None and r["value"] is None
             continue
+        if r["kind"] == "ratio":
+            # AF is a ratio of two counts, not a proportion: the numerator may
+            # exceed the denominator -- that is what an AF above 1 means --
+            # and the value is the plain quotient rather than a percentage.
+            # The minimum-sample rule still applies, judged on the calls.
+            assert r["readable"] is (r["n"] >= r["min_n"])
+            assert r["value"] == (round(r["k"] / r["n"], 2) if r["n"] else None)
+            continue
         if r["kind"] == "mean":
             # bb/100 is the only item that is not `did / could have`: k is
             # big blinds won, n is hands attributed, and k is signed and
@@ -405,12 +413,17 @@ def test_every_rate_is_a_value_with_the_counts_behind_it(tmp_path):
             assert set(b) == {"label", "reason"}, "a blocked stat grew a value"
     labels = {b["label"] for tab in st["tabs"] for b in tab["blocked"]}
     # What stays blocked is what nothing in this system can witness: the rake,
-    # which is nowhere on the felt, and the aggression ratios, whose terms are
+    # which is nowhere on the felt, and the aggression FREQUENCY, which
+    # counts a check on a street nobody bet. AF came off that list because
+    # its two terms come off the replayed round rather than off chip
+    # labels, and inside a round that was read they are exact.
     # each a lower bound at a different rate. 4Bet+ and the steal family used
     # to stand here and now ship off the betting-round replay
     # (railbird/db/paths.py); Win % moved off it with pot attribution
     # (railbird/pots.py).
-    assert "AF Preflop" in labels
+    assert "AFq Preflop" in labels
+    assert "AF Preflop" not in labels, "AF ships off the replay"
+    assert flat["af_p"]["kind"] == "ratio"
     assert any(x.startswith("Rake") for x in labels)
     assert "Win %" not in labels
     assert "4Bet+ Preflop" in {s["label"] for s in flat.values()}
