@@ -132,7 +132,10 @@ def test_hand_consensus_and_validity():
     built = build_hands(table_sessions(_states(rows2), "vid")[0])
     assert len(built) == 3, [(h.frame_start, h.frame_end) for h in built]
     middle = built[1]
-    assert middle.validity == "ok", (middle.validity, middle.occlusions)
+    # A window clipped at the screen edge is recorded, but it is not a fault:
+    # the fields were read anyway, so it carries no `breaks` tag of its own.
+    assert not any(o.breaks == "record" or o.breaks == "actions"
+                   for o in middle.occlusions), middle.occlusions
     assert any(o.region == "window" for o in middle.occlusions)
     # Deterministic: the same parse yields the same ids.
     again = build_hands(table_sessions(_states(rows), "vid")[0])
@@ -282,7 +285,11 @@ def test_a_two_card_board_is_not_a_board():
         costs = [o.cost for o in h.occlusions if o.cause == INCOMPLETE]
         said = any("no street deals" in c for c in costs)
         assert said != legal, (board, h.validity, costs)
-        assert (h.validity == "ok") == legal, (board, h.validity, costs)
+        # Every fault demotes now, so the board's own legality is read off
+        # whether an ACTIONS fault blames the board rather than off validity.
+        board_fault = any("no street deals" in (o.cost or "")
+                          and o.breaks == "actions" for o in h.occlusions)
+        assert board_fault != legal, (board, costs)
     print("board legality           ok (1 and 2 card boards flagged)")
 
 
@@ -298,7 +305,8 @@ def test_a_card_cannot_be_in_two_places():
     assert h.seats[0].hole_cards == ["Ah", "2s"]     # kept, not scrubbed
 
     clean = _three_hands(FLOP, hole=["Qs", "2s"])
-    assert clean.validity == "ok", [o.cost for o in clean.occlusions]
+    assert not any("two places at once" in (o.cost or "")
+                   for o in clean.occlusions), [o.cost for o in clean.occlusions]
     print("duplicate card           ok (contradiction, not omission)")
 
 
@@ -448,11 +456,8 @@ def test_a_table_the_hero_never_sat_at_does_not_flag_for_a_missing_hero():
     assert hero_faults, \
         "a hero who was at the table and went unread is still a fault"
     assert hero_faults[0][2] == HERO, hero_faults
-    # Recorded, but it does NOT demote the hand: which seat was the hero's
-    # says nothing about how the opponents bet, and excluding the hand from
-    # an opponent's denominator for it biases the sample for no gain. The
-    # fault is in `occlusions` either way, so this is reversible.
-    assert seated == "ok", seated
+    # It demotes, as every fault now does (see tracker.DEMOTES).
+    assert seated == "partial", seated
 
     watching, faults = _validity(a_hand(), False, False, hero_seated=False)
     assert not any("hero" in cost for _, cost, _breaks in faults), \
@@ -628,23 +633,22 @@ def test_the_button_never_returns_to_a_seat_it_left():
     assert runs([3] * 4 + [None] * 3 + [3] * 4) == [3]
 
 
-def test_only_a_fault_that_breaks_the_betting_demotes_a_hand():
-    """`ok` answers "can I trust this for what I am asking", not "is every
-    field present".
+def test_any_fault_at_all_demotes_a_hand():
+    """`ok` means "nothing is wrong with this record", not "good enough".
 
-    This is the occlusion rule in CLAUDE.md turned on itself. Occlusion is not
-    random -- it follows particular tables and seats -- so excluding hands on
-    grounds that do not affect the question biases exactly the per-position
-    denominators the rule exists to protect. Measured over the corpus of 1694
-    hands: 165 were `partial` solely because one of the hero's two hole cards
-    went unread, and 147 solely because a seat plate could not be read. Not
-    one of those says anything about how the opponents bet.
+    DECIDED by the user, 2026-12-12: a flagged hand counts in no statistic.
+    Every tag in BREAKS demotes, so the peripheral faults that used to leave a
+    hand usable -- an unread hero hole card, a seat plate nobody could read,
+    an unknown outcome, an uncorroborated button -- now take it out of every
+    denominator. The reply to the bias that costs is to make flags rarer, not
+    to tolerate them.
 
     Every fault is still written to `occlusions` with its tag beside it, so
-    none of this is discarded and all of it is filterable.
+    none of this is discarded, all of it is filterable, and the per-flag cost
+    stays measurable.
     """
     from railbird.model import Action, Hand, Seat, TableId
-    from railbird.tracker import ACTIONS, CARDS, DEMOTES, HERO, IDENTITY, _validity
+    from railbird.tracker import ACTIONS, CARDS, DEMOTES, IDENTITY, _validity
 
     def a_hand(**kw):
         base = dict(hand_id="h", video_id="v", table_session_id="ts",
@@ -656,18 +660,23 @@ def test_only_a_fault_that_breaks_the_betting_demotes_a_hand():
                                     kind="fold")], board=[])
         return Hand(**(base | kw))
 
-    # Peripheral: recorded, tagged, and the hand stays usable.
+    # A clean record is still the only `ok` one.
+    v, faults = _validity(a_hand(), False, False)
+    assert v == "ok", (v, faults)
+    assert faults == [], faults
+
+    # Peripheral: recorded, tagged, and now demoting too.
     half = a_hand(seats=[Seat(seat=1, name_raw="x", hole_cards=["Ah"], has_cards=True)])
     v, faults = _validity(half, False, False)
-    assert v == "ok", (v, faults)
+    assert v == "partial", (v, faults)
     assert [f[2] for f in faults] == [CARDS], faults
 
     nameless = a_hand(seats=[Seat(seat=1, name_raw=None, has_cards=True)])
     v, faults = _validity(nameless, False, False)
-    assert v == "ok", (v, faults)
+    assert v == "partial", (v, faults)
     assert [f[2] for f in faults] == [IDENTITY], faults
 
-    # Betting: demotes, because the action record itself is incomplete.
+    # Betting: demotes, as it always did.
     v, faults = _validity(a_hand(), True, False)
     assert v == "partial", (v, faults)
     assert [f[2] for f in faults] == [ACTIONS], faults
@@ -681,9 +690,8 @@ def test_only_a_fault_that_breaks_the_betting_demotes_a_hand():
     assert v == "partial", (v, faults)
     assert [f[2] for f in faults] == [ACTIONS], faults
 
-    # Every tag a fault can carry is either known to demote or known not to.
-    assert set(DEMOTES) <= set(BREAKS)
-    assert HERO not in DEMOTES and CARDS not in DEMOTES and IDENTITY not in DEMOTES
+    # Nothing a fault can carry leaves a hand `ok`.
+    assert set(DEMOTES) == set(BREAKS)
 
 
 def test_a_record_with_no_action_at_all_did_not_witness_a_hand():
@@ -826,8 +834,12 @@ def test_a_record_that_never_shows_the_hand_ending_knows_no_street_never_came():
     tagged = [o for o in h.occlusions
               if o.cause == CONTRADICTION and o.breaks == OUTCOME]
     assert tagged, [(o.cause, o.breaks, o.cost) for o in h.occlusions]
-    # ...and it does not demote: the betting is still good evidence.
-    assert h.validity == "ok", (h.validity, [o.cost for o in h.occlusions])
+    # ...and it is the ONLY fault: what this pins is that an unfinished record
+    # is recognised as unknown rather than as "nobody got there". It demotes,
+    # like every fault now does.
+    assert h.validity == "partial", h.validity
+    assert {o.breaks for o in h.occlusions if o.breaks} == {OUTCOME}, \
+        [(o.breaks, o.cost) for o in h.occlusions]
 
     # One survivor on a three-card board IS a hand ending: the turn never came.
     rows2 = lead + [_table(T1, pot=3.3, dealer=2, board=[],
