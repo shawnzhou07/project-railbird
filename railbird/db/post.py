@@ -94,10 +94,13 @@ FLAGS = tuple(
                          ("checkraise", ""), ("checkraise", "_opp"),
                          ("fold_bet", ""), ("fold_bet", "_opp"),
                          ("call_bet", ""), ("raise_bet", ""),
-                         ("fold_raise", ""), ("fold_raise", "_opp"))
+                         ("fold_raise", ""), ("fold_raise", "_opp"),
+                         ("fold_cr", ""), ("fold_cr", "_opp"))
 ) + tuple(f"af_{letter}_{k}" for letter in LETTERS.values()
           for k in ("agg", "call")
-) + tuple(f"float_{letter}{suffix}" for letter in ("t", "r")
+) + tuple(f"bet_size_{letter}" for letter in LETTERS.values()
+) + tuple(f"{name}_{letter}{suffix}" for letter in ("t", "r")
+          for name in ("float", "probe", "dcbet")
           for suffix in ("", "_opp")) + tuple(
     f"path_{letter}_{k}" for letter in LETTERS.values()
     for k in ("read", "void"))
@@ -175,7 +178,7 @@ def flags(hand: m.Hand, ring: list[int] | None,
         for seat in live:
             out[seat][f"path_{letter}_read"] = 1
             out[seat][f"path_{letter}_void"] = 0
-        _score(out, letter, live, path, aggressor, prev)
+        _score(out, letter, live, path, aggressor, prev, c.pot_base)
         prev = path
         # Carry: the last raiser of this street, or the standing aggressor
         # where nobody bet. See the module docstring.
@@ -213,7 +216,8 @@ def _saw(hand: m.Hand, seat: int, street: str) -> bool | None:
 
 def _score(out: dict[int, dict], letter: str, live: list[int],
            path: paths.Path, aggressor: int | None,
-           prev: paths.Path | None = None) -> None:
+           prev: paths.Path | None = None,
+           pot_base: float | None = None) -> None:
     """The three flags, each one decision's shape.
 
     Nothing here is a heuristic. A continuation bet is the aggressor's first
@@ -256,8 +260,15 @@ def _score(out: dict[int, dict], letter: str, live: list[int],
     _any_bet(out, letter, path)
     _af(out, letter, path)
     _check_raise(out, letter, path)
+    _sizing(out, letter, path, pot_base)
     if letter in ("t", "r") and prev is not None:
         _float(out, letter, path, prev)
+        # Probe and delayed continuation bet are the two halves of what
+        # happens after a street NOBODY bet, which is why they are scored
+        # together and only where the previous street was read: whether it
+        # was checked through is the question both of them ask.
+        if not prev.raisers:
+            _after_a_checked_street(out, letter, path, aggressor)
 
 
 def _any_bet(out: dict[int, dict], letter: str, path: paths.Path) -> None:
@@ -370,6 +381,97 @@ def _check_raise(out: dict[int, dict], letter: str, path: paths.Path) -> None:
         d = later[0]
         row = out[seat]
         _mark(row, f"checkraise_{letter}", d.kind == paths.RAISE)
+        if d.kind == paths.RAISE:
+            _fold_to_it(out, letter, path, d)
+
+
+def _fold_to_it(out: dict[int, dict], letter: str, path: paths.Path,
+                raise_at: paths.Decision) -> None:
+    """The bettor's answer to being check-raised.
+
+    Its own question and not a slice of Fold to Raise: a seat that bet a
+    street nobody had bet and got raised by a seat that had CHECKED to it was
+    just told its bet was unwelcome by a player who could have bet itself,
+    which is the read players act on. Fold to Raise lumps that in with being
+    raised after a donk bet or a three-bet pot.
+
+    The seat answering is the one whose bet this raise went over --
+    `raises_standing` counts the raises that stood when this seat was asked,
+    so the raise it answered is the one below it on the list -- and the answer
+    is that seat's next turn. There may be none, when it is all-in or the
+    replay ended, and then no opportunity is recorded.
+    """
+    bettor = path.raisers[raise_at.raises_standing - 1]
+    at = next((i for i, d in enumerate(path.decisions) if d is raise_at), None)
+    if at is None:
+        return
+    answer = next((d for d in path.decisions[at + 1:] if d.seat == bettor),
+                  None)
+    if answer is None:
+        return
+    _mark(out[bettor], f"fold_cr_{letter}", answer.kind == paths.FOLD)
+
+
+def _sizing(out: dict[int, dict], letter: str, path: paths.Path,
+            pot_base: float | None) -> None:
+    """The opening bet as a percentage of the pot it was made into.
+
+    Arithmetic over two numbers that were already read, and the only reason
+    it was not available before is that the street's opening caption was used
+    to bound the street and then thrown away (`commitments.reconstruct_
+    streets` now keeps it as `pot_base`).
+
+    Scored for the FIRST bet of the street only, and that is what makes the
+    denominator exact rather than modelled: a seat asked with no raise
+    standing is facing a pot that holds the earlier streets and nothing else,
+    so the pot before the bet IS the opening caption. A raise later in the
+    street would need the chips put in since, which the replay knows, but a
+    raise-sizing is a different stat and is not claimed here.
+    """
+    if not pot_base or pot_base <= 0:
+        return
+    bet = next((d for d in path.decisions
+                if d.kind == paths.RAISE and d.raises_standing == 0), None)
+    if bet is None:
+        return
+    out[bet.seat][f"bet_size_{letter}"] = round(100 * bet.to_level / pot_base, 1)
+
+
+def _after_a_checked_street(out: dict[int, dict], letter: str,
+                            path: paths.Path, aggressor: int | None) -> None:
+    """Probe and delayed continuation bet: who bets after a checked street.
+
+    Called only where the PREVIOUS street was read and nobody bet on it, which
+    is the condition both stats are about. That condition is why they are not
+    slices of CBet and Bet: what players want to know is what a player does
+    when the betting stopped -- the aggressor that passed up its continuation
+    bet and comes back on the next street, and the seat that takes the pot at
+    once it was declined.
+
+        delayed cbet   the standing aggressor, asked with nobody having bet,
+                       bets this street after checking the last one
+        probe          any other seat doing the same
+
+    Together they partition the seats asked at `raises_standing == 0`, so the
+    two denominators sum to the street's openers and neither double-counts the
+    other. Both need the aggressor NAMED, which the probe does too -- without
+    one there is no declined continuation bet to probe at, only a street
+    nobody bet, and the opportunity is withheld rather than scored loosely.
+
+    Position is deliberately not part of either. PT4's probe is a bet after
+    the previous street's aggressor declined, whichever side of it the bettor
+    sits, and the one place this family does need the order -- that nobody has
+    bet yet when the seat is asked -- is already in `raises_standing`.
+    """
+    if aggressor is None:
+        return
+    for seat in {d.seat for d in path.decisions}:
+        first = next((d for d in path.decisions
+                      if d.seat == seat and d.raises_standing == 0), None)
+        if first is None:
+            continue                     # only ever asked facing a bet
+        key = "dcbet" if seat == aggressor else "probe"
+        _mark(out[seat], f"{key}_{letter}", first.kind == paths.RAISE)
 
 
 def _float(out: dict[int, dict], letter: str, path: paths.Path,

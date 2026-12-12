@@ -42,16 +42,21 @@ PRE_RATES = ("rfi", "p_3bet", "p_4bet", "fold_3bet", "cold_call",
              # the first census showed the replay closing (docs/stats.md 23).
              "fold_rfi", "defend_bb", "defend_sb", "fold_4bet", "call_3bet",
              "fold_squeeze", "isolate", "over_limp",
-             "p_3bet_ip", "p_3bet_oop",
+             "p_3bet_ip", "p_3bet_oop", "p_3bet_steal",
              "pfr", "vpip", "limp")
 
 # Amounts rather than rates: reported as a mean over the seat-hands that have
 # one, since there is no denominator to put them over.
-PRE_SIZES = ("open_size", "p_3bet_size", "p_3bet_mult")
+PRE_SIZES = ("open_size", "p_3bet_size", "p_3bet_mult",
+             # Postflop, a percentage of the street's opening pot rather than
+             # big blinds -- reported in the same block, since what it needs
+             # is a mean and not a denominator.
+             "bet_size_f", "bet_size_t", "bet_size_r")
 POST_RATES = (tuple(f"{n}_{s}" for s in "ftr"
                     for n in ("cbet", "fold_cbet", "donk", "checkraise",
-                              "fold_bet", "fold_raise"))
-              + ("float_t", "float_r"))
+                              "fold_bet", "fold_raise", "fold_cr"))
+              + ("float_t", "float_r", "probe_t", "probe_r",
+                 "dcbet_t", "dcbet_r"))
 
 
 def main(argv: list[str]) -> int:
@@ -162,7 +167,8 @@ def _report(c: Counter, rates: dict[str, list[int]],
         pct = f"{100 * num / den:5.1f}%" if den else "    --"
         print(f"  {k:18} {num:6} / {den:6}  {pct}")
     if sizes:
-        print("\nSIZES (mean over the seat-hands that have one, in bb)")
+        print("\nSIZES (mean over the seat-hands that have one; bb, except "
+              "bet_size_*, which is a percentage of the pot)")
         for k, vals in sizes.items():
             mean = f"{sum(vals) / len(vals):6.2f}" if vals else "    --"
             print(f"  {k:18} {mean}  over {len(vals)}")

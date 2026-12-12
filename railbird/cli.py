@@ -220,18 +220,15 @@ def cmd_ingest(args) -> int:
         return 1
 
     print(f"{len(videos)} recording(s) -> {root}")
-    # Identity resolution is corpus-wide, so every ingest used to re-read
-    # every artifact in out/ and re-cluster every observation in all of them.
-    # Done once per file that is N corpus resolutions for N recordings, and
-    # each is bigger than the last: MEASURED on a synthetic 50-recording
-    # corpus, one resolution is 20s against 1s at 8 recordings, and a batch
-    # of 50 pays about fifty of them. All but the last are thrown away by the
-    # next one, so a batch defers them and resolves once at the end.
-    batch = len(videos) > 1 and not args.no_link
-    failed = 0
-    parsed = 0
+    failed = skipped = parsed = 0
+    link = not args.no_link
     for n, video in enumerate(videos, 1):
         print(f"\n[{n}/{len(videos)}] {video.name}")
+        if not args.again and _already_parsed(paths, video):
+            print("  already parsed by this parser; skipping "
+                  "(--again to do it anyway)")
+            skipped += 1
+            continue
         try:
             video_id = jobs.register(paths, video)
         except Exception as exc:                     # unreadable file
@@ -242,36 +239,94 @@ def cmd_ingest(args) -> int:
         # between one recording and the next was the heading above, and a
         # recording takes roughly three hours per hour of footage -- so a
         # working ingest and a hung one looked identical from the terminal.
+        #
+        # The corpus-wide identity pass is NOT run per recording: see
+        # RELINK_EVERY. A failure in one recording still leaves the batch
+        # running -- jobs.run writes the reason on the row and returns -- so
+        # fifty recordings do not come down with one unreadable file.
         started = time.monotonic()
-        try:
-            jobs.run(paths, video_id, video, workers=args.workers,
-                     link_players=not args.no_link, resume=not args.restart,
-                     echo_progress=_progress(started),
-                     echo_phase=lambda name: sys.stderr.write(f"\n  {name}\n"),
-                     relink_corpus=False if batch else None)
-        except KeyboardInterrupt:
-            # Link what was parsed before going. The artifacts are on disk
-            # either way, but a database holding per-video identities for a
-            # batch that was meant to be resolved together is a trap.
-            sys.stderr.write("\n  interrupted\n")
-            if batch and parsed:
-                jobs.link_corpus(paths, lambda name: sys.stderr.write(
-                    f"  {name}\n"))
-            return 1
+        jobs.run(paths, video_id, video, workers=args.workers,
+                 link_players=link, resume=not args.restart,
+                 reload_corpus=False,
+                 echo_progress=_progress(started),
+                 echo_phase=lambda name: sys.stderr.write(f"\n  {name}\n"))
         sys.stderr.write("\n")
         row = _video_row(paths.db, video_id)
         print(f"  {row['status']}" + (f": {row['error']}" if row["error"] else ""))
-        failed += row["status"] != "done"
-        parsed += row["status"] == "done"
-    if batch and parsed:
-        # Once, for the whole batch. Failures above do not change this: the
-        # relink reads the artifacts that exist.
-        print()
-        hands = jobs.link_corpus(
-            paths, lambda name: print(f"  {name}", flush=True))
-        print(f"  {hands} hands in the database")
-    print(f"\n{len(videos) - failed} of {len(videos)} parsed")
+        if row["status"] == "done":
+            parsed += 1
+        else:
+            failed += 1
+        if link and parsed and (parsed % RELINK_EVERY == 0):
+            _relink(paths)
+
+    # Once at the end, and every RELINK_EVERY recordings above. Skipped
+    # recordings count too: a batch rerun that parses nothing still has to
+    # join the identities, because the last batch may have died before its
+    # own final pass.
+    if link and (parsed or skipped):
+        _relink(paths)
+
+    print(f"\n{parsed} of {len(videos)} parsed"
+          + (f", {skipped} already done" if skipped else "")
+          + (f", {failed} failed" if failed else ""))
     return 1 if failed else 0
+
+
+# How many recordings a batch parses between corpus-wide identity passes.
+# The pass reads EVERY artifact in out/ and resolves them together, so running
+# it after each recording costs 1+2+...+n artifact loads rather than n -- 140s
+# a pass at 13 artifacts, and growing. Deferring it costs nothing visible:
+# each recording's own hands and opponents are loaded as it finishes, and what
+# waits is only the join of one recording's opponents to another's.
+RELINK_EVERY = 10
+
+
+def _relink(paths) -> None:
+    from server import jobs
+
+    conn = connect(paths.db)
+    try:
+        sys.stderr.write("\n  joining opponents across the corpus\n")
+        n = jobs.reload_whole_corpus(
+            paths, conn,
+            on_phase=lambda name: sys.stderr.write(f"  {name}\n"))
+        print(f"  {n} hands in the database")
+    finally:
+        conn.close()
+
+
+def _already_parsed(paths, video: Path) -> bool:
+    """True when this exact file has a finished parse from THIS parser.
+
+    A batch of fifty recordings will be re-run -- after a crash, after a new
+    recording is added, after a CV change -- and without this every re-run
+    pays for the ones already done. Resuming spares the frame reading but not
+    the rest: the evidence pass alone re-decodes the whole video.
+
+    Three things all have to hold, so this never hides stale work: the row is
+    `done`, it was parsed by the parser running now, and the artifact it
+    claims to have written is on disk. A CV change moves PARSER_VERSION and
+    every recording is parsed again, which is the behaviour the project needs
+    -- footage is retained exactly so it can be re-read.
+    """
+    from .video import file_sha256
+
+    try:
+        video_id = file_sha256(video)[:16]
+    except OSError:
+        return False
+    conn = connect(paths.db)
+    try:
+        row = conn.execute(
+            "SELECT status, parser_version FROM videos WHERE video_id=?",
+            (video_id,)).fetchone()
+    finally:
+        conn.close()
+    return bool(row
+                and row["status"] == "done"
+                and row["parser_version"] == PARSER_VERSION
+                and (paths.out / f"{video_id}.jsonl").exists())
 
 
 def _data_root() -> Path:
@@ -398,6 +453,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--workers", type=int, default=None)
     p.add_argument("--restart", action="store_true",
                    help="re-read frames a previous attempt already kept")
+    p.add_argument("--again", action="store_true",
+                   help="re-parse recordings this parser has already finished")
     p.add_argument("--no-link", action="store_true",
                    help="skip opponent identity resolution (registry.py seam)")
     p.set_defaults(func=cmd_ingest)

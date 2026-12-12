@@ -82,6 +82,35 @@ def margin(hand: Hand) -> float:
     return 1.0 + ante + READ_EPS
 
 
+def conserved(total: float, pot: float, seats: int, hand: Hand) -> bool:
+    """Do these nets sum to nothing, less the rake, within the uncertainty?
+
+    The bound has to scale with the number of seats paired, and it did not.
+    `margin` is ONE seat's blind-phase ambiguity, and the sum of nine nets
+    carries nine of them: every dealt seat posts the ante, so every seat's net
+    is uncertain by the ante in either direction, the two blinds are uncertain
+    by their blind on top of that, and each net is a difference of two reads so
+    each carries the read granularity twice. Using the one-seat margin on the
+    sum demanded that nine independent uncertainties cancel exactly.
+
+    The corpus says that is what was happening. Of the 321 clean hands refused
+    for not conserving, 261 sum POSITIVE and the deciles run 1.4 2.2 3.0 4.0
+    6.0 9.1 -- a tight hump a few big blinds wide at eight and nine seats,
+    which is the shape of an uncertainty that was not allowed for rather than
+    of a rebuy. Per seat it is 0.2 to 1.0 BB, well inside one blind.
+
+    It is still a bound and still catches what it was written for: a rebuy or a
+    misread worth tens of big blinds is nowhere near it, and the negative tail
+    of the refusals sits at -181 BB. 111 of the 321 come inside.
+    """
+    t = hand.table
+    ante = (t.ante or 0.0) / t.bb if t and t.bb else 0.0
+    # The blinds themselves, once each: only two seats post them.
+    blinds = 1.0 + (t.sb / t.bb if t and t.bb else 0.5)
+    wide = seats * (ante + READ_EPS) + blinds
+    return -(RAKE_CAP * pot) - wide <= total <= wide
+
+
 def attribute(hands: list[Hand]) -> None:
     """Fill in `pot_result` on every hand whose successor can pay for it.
 
@@ -133,9 +162,21 @@ def _pair(cur: Hand, nxt: Hand) -> PotResult | None:
     res = PotResult(nets=nets, winner_seats=winners, margin_bb=m,
                     unreadable_seats=sorted(missing))
 
-    if missing:
-        return _refuse(res, f"{len(missing)} of {len(dealt)} dealt seats' "
-                             "stacks did not pair across the boundary")
+    # A hole used to refuse the hand outright, on the grounds that the seat
+    # that did not pair could be the one that won. The arithmetic below
+    # answers that better than the veto did, and it is the same arithmetic
+    # either way: if a seat the hand never read had WON, the readable nets
+    # would sum to the pot short rather than to nothing, and conservation
+    # refuses them; if it had LOST, they would sum that much long, and
+    # conservation refuses them too. What survives is a hand whose unread
+    # seats can be shown to have been in for nothing -- which is what a seat
+    # that folded before putting chips in looks like, and most seats fold.
+    #
+    # So the veto is gone and the three checks below do the work. 257 of 1379
+    # clean hands were refused by it; the ones whose money does not add up
+    # without those seats are still refused, just by the check that can say
+    # so. A seat whose occupant CHANGED is in `missing` for the same reason
+    # and gets the same treatment: the chair's money is not a pot either way.
     if not winners:
         return _refuse(res, "no seat's stack rose by more than the "
                             f"{m:g} BB blind-phase margin, so the pot was "
@@ -149,17 +190,21 @@ def _pair(cur: Hand, nxt: Hand) -> PotResult | None:
         return _refuse(res, f"a seat rose {biggest:g} BB against a pot of "
                             f"{cur.pot:g} BB, which is a top-up or a misread "
                             "rather than a pot")
-    floor = -(RAKE_CAP * cur.pot) - m
-    if not floor <= total <= m:
-        return _refuse(res, f"the nets sum to {total:+g} BB, outside the "
-                            f"[{floor:g}, {m:g}] a pot of {cur.pot:g} BB "
-                            "raked at most "
-                            f"{RAKE_CAP:.0%} can produce -- one of the stack "
-                            "reads is wrong and there is no telling which")
+    if not conserved(total, cur.pot, len(nets), cur):
+        return _refuse(res, f"the nets of {len(nets)} seats sum to "
+                            f"{total:+g} BB, which a pot of {cur.pot:g} BB "
+                            f"raked at most {RAKE_CAP:.0%} cannot produce "
+                            "even allowing each seat its blind-phase "
+                            "ambiguity -- one of the stack reads is wrong and "
+                            "there is no telling which")
 
     res.trusted = True
     res.basis = ("split between %s" % ", ".join(f"seat {s}" for s in winners)
                  if len(winners) > 1 else f"seat {winners[0]} alone rose")
+    if missing:
+        res.basis += (f"; {len(missing)} of {len(dealt)} dealt seats did not "
+                      f"pair, and the nets conserve without them, so they "
+                      f"were in for nothing")
     return res
 
 

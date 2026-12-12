@@ -107,19 +107,30 @@ def register(paths: Paths, video_path: Path) -> str:
 
 def run(paths: Paths, video_id: str, video_path: Path, *, fps: float = INGEST_FPS,
         workers: int | None = None, link_players: bool = True,
-        resume: bool = False, echo_progress=None, echo_phase=None,
-        relink_corpus: bool | None = None) -> None:
+        resume: bool = False, reload_corpus: bool | None = None,
+        echo_progress=None, echo_phase=None) -> None:
     """Parse one video to completion, updating its row as it goes.
 
-    `relink_corpus` says whether to re-resolve identity over the whole corpus
-    and replay the hand tables once this parse is done. That step costs more
-    the more recordings there are -- it reads every artifact and clusters
-    every observation in all of them -- so paying it once per file turns a
-    batch of N recordings into N corpus resolutions. Default None asks the
-    queue: a job with others still waiting behind it leaves the corpus to
-    whichever job finishes last, which is the only one whose answer survives.
-    A batch runner that knows its own length passes False and calls
-    `link_corpus` itself when the batch ends.
+    `reload_corpus=False` loads only the video just parsed, and leaves the
+    corpus-wide identity pass to a later call. It exists for a BATCH: that
+    pass reads every artifact in `out/` and resolves them together, so doing
+    it after every recording costs 1+2+...+n artifact loads instead of n. At
+    the 50-plus recordings the user is heading for that is hours of pure
+    re-resolving. The web app, which ingests one video at a time, leaves it
+    True and is unaffected.
+
+    The DEFAULT is None, which asks the queue rather than assuming one video:
+    a job with others still pending or running behind it defers, and the last
+    one standing pays for the corpus -- the only one whose answer survives
+    anyway. That is what makes a batch queued from the Ingest page cost one
+    corpus pass instead of one per file, the same as `railbird ingest`, which
+    says False outright because it knows its own length.
+
+    Nothing is hidden by deferring it. The artifact carries the within-video
+    resolution (CLAUDE.md: each artifact stands on its own), so the recording
+    appears in the browser with its hands and its opponents straight away;
+    what waits is only the join of one recording's opponents to another's,
+    which no per-video pass could make anyway.
 
     `echo_progress` and `echo_phase` are for a caller with a terminal in front
     of it. The row is where the web page reads progress from, and the row is
@@ -131,7 +142,7 @@ def run(paths: Paths, video_id: str, video_path: Path, *, fps: float = INGEST_FP
     """
     conn = connect(paths.db)
     last = [0.0]
-    linked = [False]
+    reloaded = [False]
 
     def on_progress(p: ParseProgress) -> None:
         import time
@@ -191,30 +202,28 @@ def run(paths: Paths, video_id: str, video_path: Path, *, fps: float = INGEST_FP
         # videos already loaded -- their seats have to be rewritten too. The
         # hand tables are cleared and replayed from the artifacts; the videos
         # rows are left alone because they hold what no artifact carries.
-        do_relink = relink_corpus
-        if do_relink is None:
-            do_relink = not _others_queued(conn, video_id)
-        if link_players and do_relink:
-            linked[0] = True
-            on_phase("reloading the corpus")
-            hands, players = relink(paths.out)
-            on_phase("writing hands to the database")
-            rebuild(conn, HAND_TABLES)
-            load_hands(conn, hands)
-            load_players(conn, players)
-            purge_orphan_players(conn)
-        elif link_players:
-            # Deferred: load THIS recording's hands so the database is usable
-            # as the batch runs, with the identities the parse resolved within
-            # the video. The corpus relink at the end of the batch supersedes
-            # them -- which is what `relink` has always done to a per-video
-            # resolution (CLAUDE.md, Player identity resolution).
-            on_phase("writing hands to the database")
-            load_players(conn, result.players, replace_aliases=False)
-            load_hands(conn, result.hands)
+        do_reload = reload_corpus
+        if do_reload is None:
+            do_reload = not _others_queued(conn, video_id)
+        if link_players and do_reload:
+            reloaded[0] = True
+            reload_whole_corpus(paths, conn, on_phase)
         else:
-            # Identity off: load this video alone and touch nothing else.
+            # Either identity is off, or this is one recording of a batch and
+            # the corpus pass is deferred (see `reload_corpus`). Load this
+            # video alone and touch nothing else. The artifact already carries
+            # a within-video resolution, so its opponents are named; they are
+            # simply not yet joined to the other recordings'.
+            on_phase("writing hands to the database")
             load_hands(conn, result.hands)
+            if link_players:
+                # ADDS this recording's identities without clearing the
+                # others'. `load_players` clears every consensus alias by
+                # design -- identity is corpus-wide, so a partial call with
+                # the clear on deletes the identities of every recording it
+                # was not given, and mid-batch that is all the earlier ones.
+                # The corpus pass at the end is what clears and rewrites.
+                load_players(conn, result.players, replace_aliases=False)
         if result.saw_no_tables:
             # A parse that never found a table is a failure, not an empty
             # success. Reporting `done` here is what left two recordings
@@ -249,21 +258,21 @@ def run(paths: Paths, video_id: str, video_path: Path, *, fps: float = INGEST_FP
             (traceback.format_exc(limit=3), video_id))
         conn.commit()
     finally:
-        # A deferred relink has to be picked up by somebody. The success path
-        # above does it, unless this job deferred to one still queued -- and
-        # if this job FAILED, it never got that far at all. So the last job
+        # A deferred corpus pass has to be picked up by somebody. The success
+        # path above does it, unless this job deferred to one still queued --
+        # and a job that FAILED never got that far at all. So the last job
         # standing does it here whatever happened to its own parse: otherwise
-        # a batch whose final recording failed would leave every identity at
+        # a queue whose final recording failed would leave every identity at
         # the per-video scope, which is the state corpus-wide resolution
-        # exists to replace. An explicit `relink_corpus=False` is excluded,
-        # because that caller said it would do it itself.
-        if (link_players and not linked[0] and relink_corpus is None
+        # exists to replace, and nothing would revisit it. A caller that said
+        # False is excluded -- it has its own end-of-batch call.
+        if (link_players and not reloaded[0] and reload_corpus is None
                 and not _others_queued(conn, video_id)):
             try:
-                link_corpus(paths, on_phase)
+                reload_whole_corpus(paths, conn, on_phase)
             except Exception:
-                # Best effort. The parse itself is recorded either way, and
-                # `railbird relink` re-runs this from the artifacts.
+                # Best effort. The artifact is written either way and
+                # `railbird relink` re-runs this from it.
                 pass
         conn.close()
 
@@ -271,11 +280,10 @@ def run(paths: Paths, video_id: str, video_path: Path, *, fps: float = INGEST_FP
 def _others_queued(conn, video_id: str) -> bool:
     """Is another ingest waiting or running behind this one?
 
-    Only rows that have not finished count. A job with company leaves the
-    corpus relink to the last one standing: the relink reads every artifact
-    in `out/`, so the one run after the final parse sees everything each
-    earlier run would have, and the earlier runs' answers would have been
-    thrown away by it anyway.
+    Only unfinished rows count. The corpus pass reads every artifact in
+    `out/`, so the one run after the LAST parse sees everything each earlier
+    run would have seen, and the earlier runs' answers would have been thrown
+    away by it in any case.
     """
     row = conn.execute(
         "SELECT COUNT(*) FROM videos WHERE video_id <> ?"
@@ -283,27 +291,31 @@ def _others_queued(conn, video_id: str) -> bool:
     return bool(row[0])
 
 
-def link_corpus(paths: Paths, on_phase=None) -> int:
-    """Resolve identity across every artifact and replay the hand tables.
+def reload_whole_corpus(paths: Paths, conn, on_phase=None) -> int:
+    """Re-resolve identity over every artifact in `out/` and replay the lot.
 
-    The tail of `run`, on its own, for a batch that deferred it. Returns the
-    number of hands loaded. Safe to call when nothing was deferred: it is
-    idempotent, which is the whole point of layer 2 being derived.
+    Not just the video that was parsed. An opponent is only linked across
+    recordings by a resolution that can see every recording, so a new ingest
+    changes identities in the videos already loaded -- their seats have to be
+    rewritten too. The hand tables are cleared and replayed from the
+    artifacts; the `videos` rows are left alone because they hold what no
+    artifact carries.
+
+    Lifted out of `run` so a batch can pay for it once at the end rather than
+    once per recording. Returns the number of hands loaded.
     """
-    conn = connect(paths.db)
-    try:
-        if on_phase:
-            on_phase("reloading the corpus")
-        hands, players = relink(paths.out)
-        if on_phase:
-            on_phase(f"writing {len(hands)} hands to the database")
-        rebuild(conn, HAND_TABLES)
-        load_hands(conn, hands)
-        load_players(conn, players)
-        purge_orphan_players(conn)
-        return len(hands)
-    finally:
-        conn.close()
+    def phase(name):
+        if on_phase is not None:
+            on_phase(name)
+
+    phase("reloading the corpus")
+    hands, players = relink(paths.out)
+    phase("writing hands to the database")
+    rebuild(conn, HAND_TABLES)
+    load_hands(conn, hands)
+    load_players(conn, players)
+    purge_orphan_players(conn)
+    return len(hands)
 
 
 def abandon_orphans(paths: Paths) -> int:

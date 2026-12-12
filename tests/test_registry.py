@@ -220,6 +220,88 @@ def test_consensus_is_computed_once_per_observation():
     print("consensus caching        ok (one vote per observation)")
 
 
+def test_reconcile_merges_the_same_clusters_as_the_naive_pass():
+    """[REGISTRY SEAM.] The fast second pass must decide what the slow one did.
+
+    `_reconcile` revisits every pair of groups and merges the first compatible
+    one it finds, then starts the scan again -- and the restart is what cost
+    the corpus. Measured on 10 recordings: 650 groups and 181 merges came to
+    10.1 million compatibility judgements, 92% of the whole resolution, and
+    the growth is worse than quadratic because the merges MULTIPLY the
+    quadratic scan rather than adding to it. At the fifty-plus recordings the
+    corpus is headed for, one pass would not finish in a working day.
+
+    The fix remembers which pairs have already been refused, and mints a new
+    token for a group whenever it changes so none of its old verdicts carry
+    over. That is bookkeeping and must not be a different answer, so this
+    pins it against the implementation it replaced, written out in full
+    below: same merges, same order, same clusters.
+    """
+    import railbird.registry as R
+
+    def naive(groups, threshold):
+        merged = True
+        while merged:
+            merged = False
+            for i in range(len(groups)):
+                for j in range(i + 1, len(groups)):
+                    if R._compatible(groups[i], groups[j], threshold):
+                        groups[i] = groups[i] + groups[j]
+                        del groups[j]
+                        merged = True
+                        break
+                if merged:
+                    break
+        return groups
+
+    # Names that chain: each reads close enough to its neighbour to merge, so
+    # the pass has to make several merges and re-judge the survivors. Mixed in
+    # with seat conflicts, which is the case the second pass exists for.
+    obs = []
+    for i in range(14):
+        for variant in ("Fish_Slayer88", "Fish_S1ayer88", "Fish_Slay3r88"):
+            obs.append(R.Observation(table_session_id=f"s{i // 3}",
+                                     hand_id=f"h{i}", seat=i % 5,
+                                     reads=[variant]))
+    for i in range(8):
+        obs.append(R.Observation(table_session_id=f"s{i // 3}",
+                                 hand_id=f"h{i}", seat=(i % 5) + 5,
+                                 reads=["Zayveapoker_777"]))
+
+    def clusters(players):
+        return sorted((p.name, tuple(sorted(p.hand_ids)), p.player_id)
+                      for p in players)
+
+    fast = clusters(R.resolve(obs))
+    real = R._reconcile
+    R._reconcile = naive
+    try:
+        slow = clusters(R.resolve(obs))
+    finally:
+        R._reconcile = real
+
+    assert fast == slow, (
+        "the fast reconcile clustered differently from the naive one\n"
+        f"fast: {fast}\nslow: {slow}")
+    assert fast, "nothing resolved, so this pins nothing"
+
+    # And the saving itself, counted rather than timed: a wall clock would be
+    # flaky on a loaded machine and would not say what went wrong.
+    calls = []
+    real_pair = R._compatible_facts
+    R._compatible_facts = lambda a, b, t: (calls.append(1),
+                                           real_pair(a, b, t))[1]
+    try:
+        R.resolve(obs)
+    finally:
+        R._compatible_facts = real_pair
+    groups = len(obs)            # the greedy pass's worst case
+    assert len(calls) <= groups * groups, (
+        f"{len(calls)} compatibility calls -- the scan is being restarted "
+        "from nothing after every merge again")
+    print("reconcile bookkeeping    ok (same clusters, no restart)")
+
+
 def test_resolution_indexes_do_not_change_a_single_cluster():
     """The scaling work in `resolve` and `_reconcile` is bookkeeping only.
 
@@ -232,7 +314,10 @@ def test_resolution_indexes_do_not_change_a_single_cluster():
     of which has changed.
 
     All three are caches, so the answer must be bit-identical to the obvious
-    implementation. This pins it against a reference written from the rules
+    implementation. `test_reconcile_merges_the_same_clusters_as_the_naive_pass`
+    pins the second pass; this one pins the GREEDY pass with it, because the
+    score cache and the seat veto live there and a swapped-out `_reconcile`
+    does not exercise either. This pins it against a reference written from the rules
     rather than from the optimised code: greedy single pass, best scoring
     group above the threshold, never merging two seats of one session, then
     repeat `_compatible` merges until nothing moves.

@@ -2195,94 +2195,476 @@ anything needing action timing (v1.5). `relink` is also now the slow step in
 an ingest rather than the parse: 21677 observations over 13 artifacts resolve
 in 140 seconds, and it runs once per recording ingested.
 
-## 24. Ingest at 50+ recordings, and the order a hand came in (2026-12-12)
+## 24. The overshoot is a long tail, and three of its shapes are now dead (2026-12-12)
+
+Measured over the 13 rebuilt artifacts, 2489 hands / 1379 clean. The money
+gate is no longer the top block and that is worth saying first, because every
+ranking above this one assumes it is:
+
+    clean, commitments reconciled     673 of 1379   48.8%
+    clean, positioned                 629 of 1379   45.6%
+    both                              299
+
+Reconciliation overtook the BUTTON when `_cap` shipped (§23.2 measured 465
+against 629). The two gates are close to independent -- 629 x 673 / 1379 is
+307 against an observed 299 -- so the binding constraint on the preflop
+battery is now positioning, not money, and `both` is what either one moves.
+
+### 24.1 What the residual is made of
+
+`scripts/resid_census.py` over the same artifacts. The 706 clean hands that
+fail split almost evenly, and the two halves are different faults:
+
+    plain miss                   380   gap median  +4.30   324 under,  56 over
+    cap found no fitting level   237   gap median -197.30  237 over
+    3+ impossible seats          43    gap median -506.90   43 over
+    no pot caption anywhere      43
+    fewer than two frames         3
+
+    OVER  (money > pot)  n=336  |gap| deciles  1.9  23.0  92.2 ... 585.9
+    UNDER (money < pot)  n=324   gap  deciles  1.5   2.5   3.2 ...  36.2
+
+The OVER half is the known one-buy-in fall and the cap already catches what
+it can: with ORACLE knowledge of which seat to drop, only 28 of 336 reconcile
+on dropping one seat and 48 on dropping two, so most of these hands have
+several seats wrong at once and no single-seat repair will ever reach them.
+Zeroing every impossible seat sends 209 of them UNDER by a median of 1.0 BB,
+which is the finding §24.3 acts on: the capped seat did commit, and the list
+of levels it could be put back to had no word for it.
+
+The UNDER half is new and it is NOT a repairable misread. On 835 of 1119
+dealt-seat-rows in these hands the stack series is FLAT -- the stack never
+moves at all -- while the caption says the pot grew. Whole hands look like
+this: six seats read 200.00, 199.30, 261.00, 38.50 for 36 frames each and the
+flop caption says 7.70. Nothing was misread; the money simply is not in the
+pixels this channel reads. 40 seat-rows were never read at all and 6 read
+once, so unreadable plates are a few hands of it and not the story.
+
+### 24.2 Two shapes measured and REFUTED, so they are not proposed again
+
+**The dip and return.** The impossible amounts have a visible mechanism and
+it is not seat turnover:
+
+    199.30 x11   3.00 x2   199.30 x40      ->  charged 196.30, pot held 17
+
+A stack reads true, dips to a small unrelated number for two to eleven
+frames, and comes back. The dip is wider than the 3-wide median window so
+`smooth` leaves it, and `monotone_keep` then latches its running floor onto
+3.00 and discards every true read after it. 473 impossible seats over five
+recordings, 418 of them with the first read as the series maximum.
+
+Chips do not come back to a stack mid-street, so the return looks like proof
+that the LOW read is the misread rather than the high ones after it, and the
+repair looks obvious: drop a level that later reads rose above. It was built
+three ways -- a rise confirmed by two later reads, a return to a level held
+before the dip, and a corroboration requirement on the closing read to match
+the one `_corroborated` puts on the opening read -- and every one of them
+scored WORSE than doing nothing:
+
+    base (monotone as shipped)                335 of 687 clean reconciled
+    drop a level two later reads rose above   313
+    corroborate the closing level             320
+    both                                      287
+    drop only a return to a level held before 333
+
+The reason is that these seats were being capped to zero already and ended in
+the same place, while the rules cost real falls elsewhere. The dip is a true
+description of the overshoot and a dead end as a repair: the pot does not care
+how the impossible number was made.
+
+**The two witnesses read at different times.** The stacks are read over the
+board-is-empty frames and the target comes from the flop's caption plateau, so
+a seat whose chips left after the last preflop frame would be missed. Keeping
+the first frames of the flop in the stack span -- nothing has acted on the new
+street yet, so a stack there still reads its preflop level -- is worth 2 hands
+in 687 at one extra frame and 3 at four. It is not the asymmetry.
+
+### 24.3 What did pay: the cap's candidate list was built from the wrong series
+
+`_cap` put an impossible seat back to a level from its TRAJECTORY, and the
+trajectory is built from the filtered series -- so on exactly the seats that
+need repairing it holds two levels, nothing and the impossible one, and
+capping could only ever charge the seat zero. `_levels_seen` reads the levels
+off the RAW series instead. A level the filter discarded is still a level the
+frames showed, which is the standard the function already stated; nothing else
+is widened, and the pot still has to pick one out uniquely.
+
+    reconciled   673 -> 691 of 1379 clean
+    both gates   299 -> 310
+
+Taking the RUNGS the other seats stand on as candidates as well was measured
+on the same artifacts and is worth the same 10 hands in 687 and no more, and
+it breaks three tests that exist to forbid it: it puts a seat on a level
+nothing ever read it at. Declined. Accepting a unique TOTAL rather than a
+unique combination is worth six more and closes the pot while leaving two
+answers to which seat paid, which is the one thing the replay cannot be
+handed. Declined.
+
+### 24.4 What to measure next, in this order
+
+1. **The button, not the money.** It is the top block now and `both` is what
+   every PATH_ONLY flag counts. 629 of 1379.
+2. **The flat-stack UNDER hands.** 324 hands where the pot grew and no stack
+   moved. Before any repair: is the caption right on them? A census of the
+   caption series against the dead money on hands whose stacks are all flat
+   says whether this is a caption fault or a span fault, and those want
+   opposite fixes. Nothing should be built for it until that has run.
+
+## 25. Gate C was refusing hands its own arithmetic could keep (2026-12-12)
+
+Pot attribution stood at 393 of 1379 clean hands over the 13 rebuilt
+artifacts, 28.5%, and the refusals were:
+
+    nets do not conserve          321
+    no rise beats the margin      280
+    a dealt seat did not pair     257
+    a rise bigger than the pot    126
+    no pot caption                  2
+
+Two of those four are now gone or smaller, and neither needed a detector.
+
+### 25.1 The conservation bound was a one-seat bound on a nine-seat sum
+
+`margin` is ONE seat's blind-phase ambiguity -- a big blind plus the ante plus
+the read granularity -- and `_pair` was applying it to the SUM of up to nine
+nets. That demanded nine independent uncertainties cancel exactly. Every dealt
+seat posts the ante, so every seat's net is uncertain by the ante either way;
+the two blinds carry their blind on top; and each net is a difference of two
+reads, so each carries the granularity twice.
+
+The corpus shows the shape of what that was refusing. Of the 321 hands, 261
+sum POSITIVE and the deciles run
+
+    1.4  2.2  3.0  4.0  6.0  9.1  15.4  31.7
+
+against a bound of 1.3 BB. Per seat that is 0.2 to 1.0 BB, inside one blind.
+A hump a few big blinds wide at eight and nine seats is an uncertainty nobody
+allowed for, not a rebuy -- and the negative tail of these refusals sits at
+-181 BB, which is what the check was written to catch and is nowhere near the
+new bound. `pots.conserved` scales it with the seats paired.
+
+    attributed   393 -> 504 of 1379 clean
+
+### 25.2 The hole veto was answered better by the money
+
+`_pair` refused any hand where a dealt seat's stack did not pair across the
+boundary, on the grounds that the seat that did not pair could be the one that
+won. True, and the arithmetic below it already says so, more precisely than
+the veto did:
+
+* if an unread seat had WON, the readable nets would sum the pot SHORT, and
+  conservation refuses them;
+* if it had LOST, they would sum that much LONG, and conservation refuses
+  them too;
+* what survives is a hand whose unread seats can be shown to have been in for
+  nothing, which is what a seat that folded before putting chips in looks
+  like -- and most seats fold.
+
+So the veto is gone and the three checks do the work. A seat whose OCCUPANT
+changed is in the same list for the same reason and gets the same treatment.
+`tests/test_pots` pins both directions: the hole that leaves +5 BB unaccounted
+is still refused, by the check that can name the reason, and the hole the rest
+of the table accounts for is attributed with the hole recorded in the basis.
+
+    attributed   504 -> 589 of 1379 clean   (28.5% -> 42.7% overall)
+
+### 25.3 What the money tab gets out of it
+
+The flags were already built (`db/stats._won`, the battery's Money tab); what
+they lacked was hands. Over the same 13 recordings, before and after:
+
+    won_hand     397 / 3369  ->  599 / 4949      +47% denominator
+    won_sd        65 /  112  ->  136 /  262     +134%
+    won_wsf      216 /  588  ->  334 /  897      +53%
+
+W$SD was the one that could not be quoted at all at 112 showdowns across
+thirteen recordings; at 262 it is still thin and is now at least the right
+order. The pooled mean of `amount_won` is -0.055 BB a seat-hand before and
++0.001 after, and NEITHER is evidence of anything: with nets whose spread is
+tens of big blinds the standard error on 4949 rows is about 0.14, so both
+readings are the zero that conservation requires. It is a check that passed,
+not a bias that was fixed.
+
+### 25.4 Still refused, and the reason is real
+
+`no rise beats the margin` is now the largest refusal at 362. Those are hands
+whose whole pot is smaller than one big blind of blind-phase ambiguity -- a
+walked big blind, mostly -- and the only fix is a corroborated button per seat
+so the blind can be subtracted rather than bounded. That is the same button
+§24 names as the top block, which is now two stats families waiting on one
+measurement.
+
+## 26. Six more off the same walk: the postflop set nobody had to detect (2026-12-12)
+
+Six stats, one new stored number between them, and no new detector. Each one
+is a shape of decision the street replay (`db/paths.read`, run per street by
+`db/post.flags`) was already producing and nothing was reading.
+
+    Fold to Check Raise   f/t/r   db/post._fold_to_it
+    Probe                 t/r     db/post._after_a_checked_street
+    Delayed CBet          t/r     db/post._after_a_checked_street
+    <street> bet size     f/t/r   db/post._sizing
+    3Bet vs Steal         preflop db/ladder._from_path
+
+### 26.1 Fold to a check-raise is not a slice of Fold to Raise
+
+`fold_raise_<x>` counts a seat folding with two or more raises standing,
+whoever made them. Being check-raised is a narrower and more informative
+spot: the raise came from a seat that had CHECKED to this bet and could have
+bet itself, which is the read players actually act on, and it is not the same
+as being raised after a donk bet or inside a reopened pot.
+
+The replay already names it. `_check_raise` finds the check-raiser; the seat
+answering is the one whose bet that raise went over, which is
+`path.raisers[d.raises_standing - 1]` -- the raise below it on the list is the
+one it answered -- and the answer is that seat's next turn. No opportunity is
+recorded where there is no next turn.
+
+The check in it is witnessed on exactly the argument section 20 makes: a
+check-raise requires a bet by definition, so neither this nor its denominator
+ever rests on the one check a closed street cannot see.
+
+### 26.2 Probe and delayed CBet partition one street
+
+Both ask what happens on a street after a street NOBODY bet, which is why
+they ship together and why both are withheld unless the PREVIOUS street was
+read. Whether it was checked through is the condition the stats are about;
+guessing it from a street that was refused would be guessing the stat.
+
+    delayed cbet   the standing aggressor, asked with nobody having bet,
+                   bets the street after checking the last one
+    probe          any other seat doing the same
+
+They partition the seats asked at `raises_standing == 0`, so the two
+denominators sum to the street's openers and neither double-counts the other.
+Both need the aggressor NAMED: with none there is no declined continuation
+bet to probe at, only a street nobody bet, and the opportunity is withheld.
+
+Delayed CBet is a subset of `cbet_<x>` -- the carry rule already credits the
+aggressor's turn on a checked-through street -- split out because players
+quote it on its own and because the carried case and the bet-again case are
+different decisions.
+
+Position is deliberately not in either definition, as it is not in PT4's: the
+one thing the stat needs from the order, that nobody has bet yet when the
+seat is asked, is `raises_standing` itself. This is the opposite call from the
+float (section 20), where the strict clause about who acted first is what
+separates a float from a lead-out -- there, position is the definition.
+
+### 26.3 Bet sizing needed one number kept, not read
+
+`commitments.reconstruct_streets` read each street's opening pot caption to
+bound the street, used it, and threw it away. It now keeps it as `pot_base`,
+and that is the whole change: a bet as a share of the pot is
+
+    100 * (the level the trajectory already holds) / (that caption)
+
+Only the street's FIRST bet is sized, and that is what makes the denominator
+exact rather than modelled: a seat asked with no raise standing faces a pot
+holding the earlier streets and nothing else, so the pot before the bet IS
+the opening caption. A later raise would need the chips put in since -- the
+replay knows them, but raise-sizing is a different stat and is not claimed.
+
+`bet_size_<x>` is NULL on every artifact built before `pot_base` was kept, so
+a `pipeline.rebuild` is what fills it. That is a gunzip per recording and no
+CV (section 23), which is the reason this was worth storing rather than
+re-deriving from a chain of captions.
+
+### 26.4 3Bet vs Steal asked nothing new of the replay
+
+The steal family already names the stealer: a steal is a first-in open from
+the cutoff, the button or the small blind, and it is the raise that put
+`raises_standing` at one. So 3betting it is the plain 3bet decision with the
+denominator restricted to those opens, and it needs no gate the 3bet column
+does not already pass. A raise over a steal somebody has already called is
+counted here too -- the open being a steal is a fact about the opener and does
+not stop being one when a caller arrives -- and `squeeze` is where that shape
+is told apart.
+
+Every rate in the battery is already split by position (section 19's
+`_positions`), so "fold to a 3bet by position" needed no column: it is
+`fold_3bet` in the positional table, greyed out per bucket until its sample
+clears `min_n`.
+
+### 26.5 What is left blocked, and the reason is now one sentence
+
+`Bet <street>` and `AFq` only. Both divide by streets NOBODY bet, where the
+final level is zero, nothing is owed, and a seat that checked is
+indistinguishable from one whose stack was never read. The battery's old
+blanket reason ("checks are the worst-detected action there is") was written
+against the badge channel and is gone; `battery.UNBET_CHECKS` replaces it and
+says which check is the problem. Inter-action timing is still v1.5.
+
+NOT MEASURED ON FOOTAGE. There is no corpus in this container; the six are
+pinned by synthetic hand shapes in `tests/test_post.py` and
+`tests/test_paths.py`, and `scripts/path_census.py` reports all of them, so
+one rebuild plus one census says what they land on.
+## 27. The battery against a human: 70 agreed, 2 wrong, and the fix is upstream (2026-12-12)
+
+`truth_compare.py` compares board, actions and names and deliberately nothing
+derived, so that one fault is not reported twice. Right rule, and it left the
+nineteen flags of §23 checked against nothing but their own arithmetic.
+`scripts/truth_stats.py` closes that without breaking the rule: it derives the
+expected flags FROM THE TRUTH TRANSCRIPT by the definitions in §5.1 and §5.2
+and reads neither `db/paths.py` nor `db/stats.py`, so two independent
+implementations of one definition are being made to agree.
+
+    TOTAL  agreed 70   missing 44   WRONG 2        over 2 checked hands
+
+**Two hands.** No percentage is printed anywhere and none should be quoted.
+What two hands can do is find a defect, and they did.
+
+### 27.1 What agreed
+
+One of the two hands carries a full three-bet pot -- open to 3, three-bet to
+11 from the cutoff, call -- and the parse has the whole sequence, with the
+amounts, and every flag on it:
+
+    call_3bet 2/2   fold_3bet 2/2   p_3bet 4/4   p_3bet_ip 1/1
+    p_3bet_size 1/1 p_3bet_mult 1/1 p_4bet 8/8   cold_call 4/4
+    fold_rfi 4/4    rfi 6/6         pfr 16/16    limp 6/6   open_size 1/1
+
+That is the first independent evidence that the §23 battery computes what it
+claims. `p_3bet_ip` agreeing matters more than its count suggests: in/out of
+position is the one thing in that family with no arithmetic check behind it.
+
+The 44 `missing` are the gate ladder working. The second hand's commitments do
+not reconcile and its button is refused, so it scores NOBODY -- which is why
+the steal family, both defend flags and `steal_success` have no reading at
+all, even though the hand IS a button steal folded out by both blinds. That is
+§24's ordering again, on a hand a person checked by eye.
+
+### 27.2 The defect: a seat recorded calling less than the level owed
+
+Both wrong flags are `vpip`, on the second hand, and both come from one
+upstream fault. Two seats that had FOLDED were each recorded calling -- 1.0
+and 1.7 BB against 3.5 owed -- and VPIP reads a voluntary action, so both
+scored 1 where the person saw a fold. The parse's own transcript contains the
+contradiction: `s0 fold` ... `s0 call 1.0`.
+
+A call MATCHES the level owed, so the classifier's `total <= to_match + EPS`
+is wrong in one direction: it takes any amount at or UNDER the level as a
+call, however far under. The obvious repair is the mirror of the table-stakes
+ceiling -- reject a call short of `to_match` unless it is an all-in.
+
+**That repair is REFUTED, and by a wide margin.** Over the 13 artifacts it
+rejects 596 preflop calls, a quarter of them all, and VPIP's numerator falls
+2907 -> 2645. The rejected amounts are not the suspect ones:
+
+    the amount     deciles  2.0  3.0  3.0  3.0  5.0  6.0  8.0  13.0  32.0
+    the level owed deciles  5.0  6.0 12.0 18.0 23.2 40.0 106.3 203.0 225.9
+    2442 of 6490 vetoes have more than 50 BB owed
+
+The calls are ordinary poker numbers and `to_match` is the absurd one -- a
+third of the time it is larger than a whole stack. So the veto throws away a
+real 3 BB call because a phantom 200 BB raise says 200 is owed, which is
+exactly the rule §this codebase already knows: the LARGEST amount is blamed
+for the money, not the newest
+(`tests/test_actions.test_the_largest_amount_is_blamed_for_the_money_not_the_newest`
+pins the 1 BB corner of it; this is the whole of it).
+
+So the defect is real and the fix is not here. It is upstream, on whatever
+produces a `to_match` of 200 BB, and `to_match` has to be made trustworthy
+before anything downstream is allowed to reason from it.
+
+### 27.3 Also not the fix: absorbing folds, on this evidence
+
+The seats in §27.2 could act after folding because `folded.discard` lets a
+plate that reads live again put a seat back in the hand. Making the fold
+absorbing is the obvious answer and it would fix that hand. It would also
+break the other one: there the parse emits a PHANTOM fold for seat 7 before
+the betting has reached it, and seat 7 then really does open to 3 and call 11
+-- both of which an absorbing fold would discard, losing a correct RFI and a
+correct call-three-bet. One hand each way is not a measurement. Whoever picks
+this up should score it with `scripts/truth_stats.py` over more checked hands,
+not reason about it.
+
+### 27.4 The cheapest thing anyone can do for this project
+
+Check hands on the review page. Every number in this document except §26 is
+the parser marking its own homework, and two hands were enough to find a
+defect that eight sections of self-consistency had missed.
+## 28. The greedy pass, the queue, and the order a hand came in (2026-12-12)
 
 Asked for: the hero's own statistics page (already shipped, section 19 --
-`/me`, `railbird/db/hero.py`, nothing to add), that ingest records hand order
-and action order, and that ingest survive 50+ recordings rather than the 23
-it has seen.
+`/me`, `railbird/db/hero.py`, nothing to add), that ingest record hand order
+and action order, and that ingest survive 50+ recordings rather than the 23 it
+has seen. This work landed beside the batch and `_reconcile` work above, which
+did the same two things first and on real footage (`railbird ingest` deferring
+the corpus pass, and the remembered refusals in the second pass); what follows
+is what is left after merging with it.
 
-### 24.1 What actually breaks at scale: identity, once per file
+### 28.1 The GREEDY pass was quadratic too
 
-Identity is resolved over the WHOLE corpus (CLAUDE.md, Player identity
-resolution), and `jobs.run` did that after every single parse: read every
-artifact in `out/`, cluster every observation in all of them, clear the hand
-tables and replay the lot. Correct, and on the wrong schedule -- N recordings
-paid N corpus resolutions and each was bigger than the last.
+Section 24's companion work fixed `_reconcile`, which was 92% of resolution on
+the real corpus. The first pass -- the greedy one that assigns each
+observation to a group -- still scanned every group for every observation,
+scored the observation against every DISTINCT name the group held, and asked
+its same-session veto by searching a flat set of every (session, seat) pair
+the group had ever occupied.
+
+Two indexes, both pure caches:
+
+  * the veto is a session -> seats dict, so it is a lookup rather than a
+    search whose cost grows with the group's own size -- and a group is every
+    hand a regular was ever seen in;
+  * one score per (name, group) pair instead of one per observation, with a
+    version counter per group so an entry computed before the group gained a
+    spelling is recognised as stale rather than swept. The OCR error is
+    systematic per seat (section 12), so a seat-session reads as a handful of
+    distinct strings over hundreds of hands and nearly every observation asks
+    a question already answered.
 
 MEASURED on a synthetic corpus built to the shape this one has (120 hands a
-recording, 4 table sessions each, 6 named opponents a session fixed in their
-seats, 24 new opponents per recording, and reads damaged by OCR confusion
-pairs -- SYSTEMATICALLY per seat, so a seat-session has three spellings rather
-than one per hand, which is what section 12 found on real footage):
+recording, 4 table sessions each, 6 opponents a session fixed in their seats,
+24 new opponents per recording, reads damaged by confusion pairs and
+systematic per seat). Resolution, with `_reconcile` already fixed:
 
-    recordings   hands   observations   players   resolve
-             8     960          6,720       117      0.9s
-            16   1,920         13,440       245      3.5s
-            32   3,840         26,880       479     12.4s
-            50   6,000         42,000       751     32.7s
+    recordings   observations   players   before    after
+            16         13,440       245     3.7s     2.9s
+            32         26,880       479    12.6s     8.4s
+            50         42,000       751    34.2s    21.4s
 
-Quadratic, and that is per ingest: a 50-file batch pays about fifty of those,
-and all but the last are thrown away by the one after them.
-
-Two changes, measured on the same corpus. Resolution itself: 32.7s -> 20.2s at
-50 recordings, with every cluster bit-identical (pinned by
-`test_resolution_indexes_do_not_change_a_single_cluster`, which runs a
-reference implementation written from the rules beside it). Three indexes, all
-caches:
-
-  * the same-session seat veto was a scan over every (session, seat) pair the
-    group had accumulated, so its cost grew with the group's own size -- and a
-    group is every hand a regular was ever seen in. It is a session -> seats
-    dict now, so it is a lookup;
-  * one score per (name, group) pair rather than one per observation, with a
-    version counter per group so an entry computed before the group gained a
-    spelling is recognised as stale rather than swept;
-  * `_reconcile` restarts its whole O(G^2) scan after each merge, which it has
-    to -- a merged group is a new group. What it does not have to re-ask is a
-    pair neither side of which changed, so a "not the same person" verdict is
-    remembered against the pair of versions that produced it, and
-    `_consensus_set` is no longer rebuilt per pair per pass (563,250 calls at
-    32 recordings).
+Every cluster is bit-identical at every size -- same names, same ids, same
+hands -- and `test_resolution_indexes_do_not_change_a_single_cluster` pins it
+against a reference implementation of BOTH passes written from the rules, as
+distinct from the test above it, which swaps `_reconcile` out and so cannot
+exercise the greedy pass at all.
 
 REJECTED, and worth not rebuilding: difflib's own `quick_ratio` /
-`real_quick_ratio` bounds as a prefilter before the full match. They are
-admissible upper bounds, so skipping a pair below the floor cannot change an
-answer -- and it was 45% SLOWER (47.4s against 32.7s at 50 recordings),
-because `_ratio` is already memoised and the bound costs more than the cache
-hit it avoids. The matcher was never the bottleneck; the number of python-level
-comparisons was.
+`real_quick_ratio` as a prefilter. They are admissible upper bounds on
+`ratio()`, so skipping a pair whose bound is below the merge threshold cannot
+change an answer -- and it was 45% SLOWER (47.4s against 32.7s at 50
+recordings), because `_ratio` is already memoised and the bound costs more
+than the cache hit it saves. The matcher was never the bottleneck; the number
+of python-level comparisons was.
 
-### 24.2 The batch pays for the corpus once
+### 28.2 A batch queued from the browser also pays once
 
-`jobs.run` takes `relink_corpus`. Default None asks the queue: a job with
-others still pending or running behind it loads its own hands (with the
-identities its own parse resolved within the video, which is what each
-artifact has always carried on its own) and leaves the corpus to whichever job
-finishes last -- the only one whose answer survives. `railbird ingest` passes
-False for every file in a multi-file batch and calls `jobs.link_corpus` once
-at the end, including on Ctrl-C after anything parsed.
+`railbird ingest` defers the corpus pass and calls it at the end, and that is
+section 24's companion work. A batch queued from the Ingest page had no such
+owner, so `jobs.run` still paid per file. Its `reload_corpus` default is now
+None, which asks the queue: a job with others still pending or running behind
+it defers, and the last one standing pays -- the only pass whose answer
+survives, since it reads every artifact in `out/` and supersedes each earlier
+one.
 
-Two edges that would otherwise lose the relink: a job that FAILED never
-reached it, and a job that deferred to one that has since gone. The last job
-standing does it from `run`'s `finally` whatever happened to its own parse,
-and `load_players` grew `replace_aliases=False` for the mid-batch loads --
-its clear is global by design, so a partial call with the clear on would
-delete the identities of every recording not in that call.
+Two edges that lost the pass entirely, both now covered from `run`'s
+`finally`: a job that FAILED never reached it, and a job that deferred to one
+that has since gone. And `load_players` grew `replace_aliases=False` for the
+mid-batch loads, because its clear is global by design -- a partial call with
+the clear on deletes the consensus aliases of every recording it was not
+given, which mid-batch is all the earlier ones.
 
-Not measured on footage: nothing in this container has a corpus. The numbers
-above are the synthetic one, and the shape of the curve is the claim, not its
-constant.
-
-### 24.3 Hand order and action order
+### 28.3 Hand order and action order
 
 Both were already captured, and one of them was not written down.
 
-ACTION order is `actions.seq`, which is total over the HAND rather than per
-street (the primary key is (hand, street, seq), so a seq that restarted per
-street would keep every row and lose only the order), plus `order` on every
-action saying whether that place was witnessed, inferred, ambiguous or deduced
--- section 11 and `model.Action` carry the measured accuracy of each.
+ACTION order is `actions.seq`, total over the HAND rather than per street (the
+primary key is (hand, street, seq), so a seq that restarted per street would
+keep every row and lose only the order), plus `order` on every action saying
+whether that place was witnessed, inferred, ambiguous or deduced -- section 11
+and `model.Action` carry the measured accuracy of each.
 `test_action_order_is_total_over_the_hand_and_carries_its_provenance` pins both
 invariants.
 
@@ -2290,7 +2672,7 @@ HAND order was implicit: hands come out of the tracker in the order they were
 played, and two readings take that adjacency on trust -- `pots.attribute`
 reads a hand's payout off the NEXT hand's opening stacks (section 15) and
 `_audit_buttons` checks a button against the PREVIOUS hand's. Neither could
-state the order it was relying on. `Hand.hand_no` records it, counting from 1
+state the order it relied on. `Hand.hand_no` records it, counting from 1
 within the table session, written in `tracker.build_hands` before anything
 downstream can re-sort: it is in the artifact, in `hands.hand_no`, in the hand
 API and at the head of the rendered hand. NULL on an artifact parsed before

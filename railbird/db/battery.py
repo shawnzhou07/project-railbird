@@ -177,8 +177,8 @@ class Mean:
 
 # AF, which is a ratio and not a rate, and whose terms come off the replayed
 # round rather than off the badge channel. The old blocked reasons were
-# COUNTS_BIAS preflop and CHECKS per street; the second was simply the wrong
-# reason, since AF = (bets + raises) / calls never touches a check.
+# COUNTS_BIAS preflop and unreadable checks per street; the second was simply
+# the wrong reason, since AF = (bets + raises) / calls never touches a check.
 AF_NOTE = (
     "Aggression factor: (bets + raises) / calls, counted off the REPLAYED "
     "betting round and not off chip labels. Inside a round that was read "
@@ -197,10 +197,25 @@ AF_MIN_N = 30
 
 ORDER = ("needs the ORDER of actions within a street, which this parser does "
          "not witness for every hand")
+# The one check a replayed street cannot witness, and so the whole of what is
+# left blocked postflop. It REPLACES the old blanket "checks are the worst-
+# detected action there is", which was written against the badge channel and
+# is now the wrong reason: inside a street whose money reconciled and whose
+# replay closed, a seat seen holding cards with nothing in and nothing owed
+# DID check. The exception is a street nobody bet -- the final level is zero,
+# nothing is left owing, and a seat that checked is indistinguishable from one
+# whose stack was never read. Every frequency that divides by checks needs
+# exactly those streets in its denominator.
+UNBET_CHECKS = (
+    "needs a CHECK on a street nobody bet, which is the one action a "
+    "replayed street cannot witness: with no bet the final level is zero and "
+    "nothing is owed, so a seat that checked looks identical to a seat whose "
+    "stack was never read. Every other check in this battery IS witnessed -- "
+    "the street's money reconciled against two pot captions and the replay "
+    "accounted for every chip -- which is how Check Raise and Float ship "
+    "while the frequencies that divide by checks do not")
 AGGRESSOR = ("needs to know who made the last bet on the previous street, "
              "which needs action order")
-CHECKS = ("needs checks, which leave no label on the felt and are the worst-"
-          "detected action there is -- a ratio over them is biased, not noisy")
 MONEY = ("needs the pot attributed to a player. No such field and no detector "
          "exists anywhere in this system (Gate C)")
 # AF is (bets + raises) / calls and so does not touch a check, which is why it
@@ -335,7 +350,7 @@ STREET_NOTE = (
 
 
 def _street_tab(key, label, letter, saw, fold, fold_opp, saw_typical,
-                fold_typical, cbet, extra_blocked=(), float_stat=False):
+                fold_typical, cbet, extra_blocked=(), prev_street=False):
     return {
         "key": key, "label": label,
         "stats": [
@@ -401,6 +416,16 @@ def _street_tab(key, label, letter, saw, fold, fold_opp, saw_typical,
                  "not part of the three above, because a seat that called a "
                  "bet and then faced a raise has been asked twice and the "
                  "two answers are different facts about it."),
+            Rate(f"fold_cr_{key}", f"Fold to {label} Check Raise",
+                 f"s.fold_cr_{letter}", f"s.fold_cr_{letter}_opp", 0.55,
+                 STREET_NOTE +
+                 " The bettor's answer to being check-raised. Its own "
+                 "question rather than a slice of Fold to Raise: the raise "
+                 "came from a seat that had CHECKED to this bet and could "
+                 "have bet itself, which is not the same spot as being "
+                 "raised after a donk bet or in a reopened pot. The "
+                 "opportunity needs the bettor to get another turn, so an "
+                 "all-in check-raise records none."),
             Rate(f"donk_{key}", f"Donk {label}", f"s.donk_{letter}",
                  f"s.donk_{letter}_opp", 0.08, STREET_NOTE +
                  " The FIRST seat to act betting into an aggressor still to "
@@ -420,7 +445,41 @@ def _street_tab(key, label, letter, saw, fold, fold_opp, saw_typical,
                  "it never rests on the one check that cannot be seen -- a "
                  "check on a street NOBODY bet, which is why the aggression "
                  "frequencies below are still blocked."),
-            *([Rate(f"float_{key}", f"Float {label}", f"s.float_{letter}",
+            Mean(f"bet_size_{key}", f"{label} bet size (% pot)",
+                 f"s.bet_size_{letter}", sd=25.0, half_width=5.0,
+                 note=STREET_NOTE +
+                 " The street's OPENING bet as a percentage of the pot it "
+                 "was made into. Exact arithmetic over two numbers already "
+                 "read: the bet is a level off the trajectory and the pot "
+                 "before it is the street's own opening caption, since "
+                 "nothing has gone in since the cards landed. Only the first "
+                 "bet of a street is sized -- a later raise would need the "
+                 "chips put in since, which is a different stat and is not "
+                 "claimed here. NULL on artifacts built before the opening "
+                 "caption was kept, so a rebuild is what fills it."),
+            *([Rate(f"probe_{key}", f"Probe {label}", f"s.probe_{letter}",
+                    f"s.probe_{letter}_opp", 0.25, STREET_NOTE +
+                    " Betting this street after a street NOBODY bet, as a "
+                    "seat that was not the standing aggressor -- taking the "
+                    "pot the aggressor declined. Scored only where the "
+                    "PREVIOUS street was read, since whether it was checked "
+                    "through is the condition the stat is about, and only "
+                    "where the aggressor is named. Position is not part of "
+                    "it, as it is not part of PT4's: what the stat needs "
+                    "from the order is that nobody has bet yet when the "
+                    "seat is asked."),
+               Rate(f"dcbet_{key}", f"Delayed CBet {label}",
+                    f"s.dcbet_{letter}", f"s.dcbet_{letter}_opp", 0.35,
+                    STREET_NOTE +
+                    " The standing aggressor coming back with the bet it "
+                    "passed up: it checked the previous street and bets this "
+                    "one. The other half of Probe above -- the two partition "
+                    "the seats asked with nobody having bet, so their "
+                    "denominators sum to the street's openers. It is the "
+                    "subset of CBet where the previous street was checked "
+                    "through, split out because players quote it on its "
+                    "own."),
+               Rate(f"float_{key}", f"Float {label}", f"s.float_{letter}",
                     f"s.float_{letter}_opp", 0.20, STREET_NOTE +
                     " Called a bet on the previous street, then bet this one "
                     "after the seat whose bet it called had already acted and "
@@ -429,7 +488,7 @@ def _street_tab(key, label, letter, saw, fold, fold_opp, saw_typical,
                     "PT3's, which does not ask who checked first -- so this "
                     "rate is not comparable with a PT3 float. A seat asked "
                     "before the previous bettor gets no opportunity rather "
-                    "than a loosely scored one.")] if float_stat else []),
+                    "than a loosely scored one.")] if prev_street else []),
             Ratio(f"af_{key}", f"AF {label}", f"s.af_{letter}_agg",
                   f"s.af_{letter}_call", min_n=AF_MIN_N, note=AF_NOTE +
                   " Counted on this street alone, over the seat-hands whose "
@@ -467,8 +526,8 @@ def _street_tab(key, label, letter, saw, fold, fold_opp, saw_typical,
             # They are worth more than that family rather than less, because
             # they need no preflop aggressor and so no preflop money gate.
 
-            (f"Bet {label}", CHECKS),
-            (f"AFq {label}", CHECKS),
+            (f"Bet {label}", UNBET_CHECKS),
+            (f"AFq {label}", UNBET_CHECKS),
             *extra_blocked,
         ],
     }
@@ -714,6 +773,18 @@ def tabs() -> list[dict]:
                      "s.p_3bet_oop_opp", 0.06, PATH_NOTE +
                      " The other half, which is mostly the blinds. The two "
                      "together are 3Bet Preflop exactly."),
+                Rate("p_3bet_steal", "3Bet vs Steal", "s.p_3bet_steal",
+                     "s.p_3bet_steal_opp", 0.12, PATH_NOTE +
+                     " 3betting an open made first-in from the cutoff, the "
+                     "button or the small blind -- the opens that are mostly "
+                     "position rather than cards, which is why the rate "
+                     "against them runs above the plain 3bet rate. Same "
+                     "decision as 3Bet Preflop with the denominator "
+                     "restricted to those opens; the stealing seat is named "
+                     "by the replay, since the steal IS the raise that put "
+                     "the standing count at one. A raise over a steal that "
+                     "somebody has already called is counted here too, and "
+                     "told apart by Squeeze."),
                 Mean("open_size", "Open size (bb)", "s.open_size",
                      sd=1.2, half_width=0.25, note=PATH_NOTE +
                      " What the open was TO, in big blinds, averaged over the "
@@ -808,7 +879,7 @@ def tabs() -> list[dict]:
                 # rows restricted to one position, and it was only blocked
                 # because nothing was split by position. It now appears in
                 # the positional breakdown, as does every other rate here.
-                ("AFq Preflop", CHECKS),
+                ("AFq Preflop", UNBET_CHECKS),
             ],
             "note": COUNTS_NOTE,
         },
@@ -816,10 +887,10 @@ def tabs() -> list[dict]:
                     "fold_flop_opp", 0.25, 0.35, "CBet Flop"),
         _street_tab("turn", "Turn", "t", "saw_turn", "fold_turn",
                     "fold_turn_opp", 0.15, 0.30, "CBet Turn",
-                    float_stat=True),
+                    prev_street=True),
         _street_tab("river", "River", "r", "saw_river", "fold_river",
                     "fold_river_opp", 0.10, 0.25, "CBet River",
-                    float_stat=True),
+                    prev_street=True),
         {
             "key": "showdown", "label": "Showdown",
             "stats": [

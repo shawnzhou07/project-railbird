@@ -218,9 +218,36 @@ def _best_similarity(a: tuple[str, ...], b: tuple[str, ...]) -> float:
     return max(similarity(x, y) for x in a for y in b)
 
 
-def _compatible(a: list, b: list, threshold: float,
-                sa_names: tuple[str, ...] | None = None,
-                sb_names: tuple[str, ...] | None = None) -> bool:
+@dataclass
+class _Facts:
+    """Everything `_compatible` asks of a group, worked out once.
+
+    All three are O(group) to build and none of them changes while the group
+    does not, but `_compatible` was rebuilding them on both sides of every
+    pair it judged -- and `_reconcile` judges millions of pairs. The hero
+    group alone holds thousands of observations, so it was walked thousands
+    of times to answer the same question.
+    """
+
+    names: tuple[str, ...]              # distinct consensus strings, in order
+    seats_by_hand: dict                 # hand_id -> {seat}
+    session_seats: dict                 # session -> Counter(seat -> hands)
+
+
+def _facts(group: list) -> _Facts:
+    seats_by_hand: dict = {}
+    for o in group:
+        seats_by_hand.setdefault(o.hand_id, set()).add(o.seat)
+    return _Facts(names=_consensus_set(group), seats_by_hand=seats_by_hand,
+                  session_seats=_session_seats(group))
+
+
+def _compatible(a: list, b: list, threshold: float) -> bool:
+    """May these two groups be the same person? See `_compatible_facts`."""
+    return _compatible_facts(_facts(a), _facts(b), threshold)
+
+
+def _compatible_facts(fa: _Facts, fb: _Facts, threshold: float) -> bool:
     """May these two groups be the same person?
 
     Two rules, and the difference between them is the whole point.
@@ -242,23 +269,13 @@ def _compatible(a: list, b: list, threshold: float,
     # values, so the cross product collapses from |a|x|b| to a handful. The
     # result is unchanged by construction: a max over a multiset is the max
     # over its distinct values.
-    # The consensus sets are passed in by `_reconcile`, which already holds
-    # them: rebuilding them here walked every observation of both groups on
-    # every pair of every pass, and was the largest single cost in resolution
-    # at corpus scale (563,250 calls on a synthetic 50-recording corpus).
-    if sa_names is None:
-        sa_names = _consensus_set(a)
-    if sb_names is None:
-        sb_names = _consensus_set(b)
-    if _best_similarity(sa_names, sb_names) < threshold:
+    if _best_similarity(fa.names, fb.names) < threshold:
         return False
-    seats_by_hand = {}
-    for o in a:
-        seats_by_hand.setdefault(o.hand_id, set()).add(o.seat)
-    for o in b:
-        if o.seat not in seats_by_hand.get(o.hand_id, {o.seat}):
+    for hand, seats in fb.seats_by_hand.items():
+        mine = fa.seats_by_hand.get(hand)
+        if mine is not None and not seats <= mine:
             return False        # both seats filled in the same hand
-    sa, sb = _session_seats(a), _session_seats(b)
+    sa, sb = fa.session_seats, fb.session_seats
     for session in set(sa) & set(sb):
         ca, cb = sa[session], sb[session]
         if ca.most_common(1)[0][0] == cb.most_common(1)[0][0]:
@@ -276,37 +293,42 @@ def _reconcile(groups: list[list], threshold: float) -> list[list]:
     moment it first sees one -- when both sides may be a single hand and there
     is no way to tell which is the misread. By the end there is: the counts are
     in. This pass revisits those decisions with the whole picture.
-
-    The scan restarts from the top after every merge, deliberately: a merged
-    group is a new group and the pairs it is half of have not been asked yet.
-    What it does NOT have to re-ask is a pair neither side of which has
-    changed, and at corpus scale that is almost all of them -- so each group
-    carries a version, bumped when it absorbs another, and a verdict of "not
-    the same person" is remembered against the pair of versions that produced
-    it. The merge order, and so the answer, is identical: the cache only skips
-    pairs already refused on exactly the same observations.
     """
-    sets = [_consensus_set(g) for g in groups]
-    version = list(range(len(groups)))
-    refused: set[tuple[int, int]] = set()
-    next_version = len(groups)
+    facts = [_facts(g) for g in groups]
+    # A token per group, minted fresh whenever a group CHANGES. `ruled_out`
+    # remembers the pairs already judged not-the-same, by the tokens the two
+    # groups carried when it was judged -- so a merged group's old verdicts
+    # are dropped along with its old token and nothing stale is believed.
+    #
+    # This is bookkeeping, not a different answer. The scan order and the
+    # merges are exactly what they were; the only pairs skipped are ones
+    # `_compatible` has already refused with both groups unchanged since.
+    # Measured on 10 recordings: 650 groups and 181 merges cost 10.1 MILLION
+    # compatibility judgements, because every merge sent the double loop back
+    # to the start over a corpus-sized list of groups. The work is quadratic
+    # in the groups and the merges MULTIPLIED it; now they add to it.
+    tokens = list(range(len(groups)))
+    fresh = len(groups)
+    ruled_out: set[tuple[int, int]] = set()
     merged = True
     while merged:
         merged = False
         for i in range(len(groups)):
             for j in range(i + 1, len(groups)):
-                if (version[i], version[j]) in refused:
+                pair = (tokens[i], tokens[j])
+                if pair in ruled_out:
                     continue
-                if _compatible(groups[i], groups[j], threshold,
-                               sets[i], sets[j]):
+                if _compatible_facts(facts[i], facts[j], threshold):
                     groups[i] = groups[i] + groups[j]
-                    sets[i] = _consensus_set(groups[i])
-                    version[i] = next_version
-                    next_version += 1
-                    del groups[j], sets[j], version[j]
+                    del groups[j]
+                    facts[i] = _facts(groups[i])
+                    del facts[j]
+                    tokens[i] = fresh
+                    fresh += 1
+                    del tokens[j]
                     merged = True
                     break
-                refused.add((version[i], version[j]))
+                ruled_out.add(pair)
             if merged:
                 break
     return groups
@@ -327,25 +349,23 @@ def resolve(observations: list[Observation], *,
     groups: list[list[Observation]] = []
     hero_group: list[Observation] = []
 
-    # Two indexes maintained alongside `groups`, both derived from it, so the
+    # Three indexes maintained alongside `groups`, all derived from it, so the
     # inner loop stops rescanning every member of every group for every
-    # observation. `names` holds each group's DISTINCT consensus strings and
-    # `blocked` maps each session it occupies to the seats it holds there --
-    # which is what the veto below actually asks about. A session->seats dict
-    # rather than a flat set of pairs because the veto is a lookup, not a
-    # search: scanning every pair a group has accumulated made the veto cost
-    # grow with the group's own size, and a group is every hand a regular was
-    # ever seen in.
+    # observation. `names` holds each group's DISTINCT consensus strings;
+    # `blocked` maps each session the group occupies to the seats it holds
+    # there, which is what the veto below actually asks -- a flat set of
+    # (session, seat) pairs made the veto a SEARCH whose cost grew with the
+    # group's own size, and a group is every hand a regular was ever seen in.
+    #
+    # `scores` is the third, and the one the greedy pass needed: the score
+    # between one name and one group is a pure function of the two, and the
+    # OCR error is systematic per seat (see the reads above), so a seat-session
+    # reads as a handful of distinct strings over hundreds of hands and nearly
+    # every observation asks a question already answered. `version` counts the
+    # strings a group holds, so an entry computed before the group grew is
+    # recognised as stale instead of being invalidated by sweeping the cache.
     names: list[dict[str, None]] = []
     blocked: list[dict[str, set]] = []
-    # A third index, and the one that decides whether this finishes. The score
-    # between one name and one group is a pure function of the two, so it is
-    # worth computing once -- and the OCR error is systematic per seat, so a
-    # seat-session reads as a handful of distinct strings over hundreds of
-    # hands and almost every observation asks a question already answered.
-    # `version` counts the strings a group holds, so an entry computed before
-    # the group grew is recognised as stale instead of being invalidated by
-    # sweeping the cache.
     scores: dict[tuple[str, int], tuple[int, float]] = {}
     version: list[int] = []
 

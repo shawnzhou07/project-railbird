@@ -218,6 +218,25 @@ def test_a_cold_caller_voids_the_blinds_steal_defence():
     assert f[SB]["fold_sb_steal_opp"] is None
 
 
+def test_3betting_a_late_open_is_a_3bet_against_a_steal():
+    """The same decision as a plain 3bet, over the opens that are mostly
+    position. The stealer is named by the replay -- it is the seat whose
+    first-in raise put the standing count at one."""
+    hand = _hand({BTN: [2.5], BB: [9.0]})
+    f = _flags(hand)
+    assert f[BB]["p_3bet_steal"] == 1 and f[BB]["p_3bet_steal_opp"] == 1
+    assert f[SB]["p_3bet_steal"] == 0 and f[SB]["p_3bet_steal_opp"] == 1
+    # The stealer is not in its own denominator.
+    assert f[BTN]["p_3bet_steal_opp"] is None
+
+
+def test_an_early_open_is_not_a_steal_to_3bet_against():
+    hand = _hand({UTG: [2.5], BB: [9.0]})
+    f = _flags(hand)
+    assert f[BB]["p_3bet"] == 1                   # still a 3bet
+    assert f[BB]["p_3bet_steal_opp"] is None      # just not against a steal
+
+
 def test_the_small_blind_cannot_be_stolen_from_by_itself():
     hand = _hand({SB: [2.5]})
     f = _flags(hand)
