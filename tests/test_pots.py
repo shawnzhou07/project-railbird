@@ -78,13 +78,32 @@ def test_a_rise_bigger_than_the_pot_is_not_a_pot():
     assert "top-up or a misread" in r.basis
 
 
-def test_a_seat_that_did_not_pair_refuses_the_whole_hand():
-    """A seat missing from the next hand could be the one that won it."""
+def test_a_seat_that_did_not_pair_is_refused_by_the_money_not_by_a_veto():
+    """A seat missing from the next hand could be the one that won it, and the
+    arithmetic says so better than a veto on the hole did.
+
+    Seat 2 was in for 5 and left; without it the nets sum to +5, which no
+    raked pot can produce. The hand is refused, and it is refused by the check
+    that can name the reason rather than by the fact of the hole."""
     r = _pair({0: 100, 1: 100, 2: 100},
               {0: 95, 1: 110}, pot=15)
     assert not r.trusted
     assert r.unreadable_seats == [2]
-    assert "did not pair" in r.basis
+    assert "sum to +5" in r.basis
+
+
+def test_a_hole_whose_money_conserves_without_it_is_attributed():
+    """The other side of the same rule: seat 2 did not pair, and the seats
+    that did account for the whole pot between them. An unread seat that can
+    be shown to have been in for nothing is a seat that folded, which is what
+    most seats do, and refusing the hand for it threw away 257 of 1379 clean
+    hands."""
+    r = _pair({0: 100, 1: 100, 2: 100},
+              {0: 95, 1: 105}, pot=10)
+    assert r.unreadable_seats == [2]
+    assert r.trusted
+    assert r.winner_seats == [1]
+    assert "did not pair" in r.basis and "in for nothing" in r.basis
 
 
 def test_a_new_occupant_in_the_same_chair_is_not_a_winner():

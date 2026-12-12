@@ -2309,3 +2309,87 @@ handed. Declined.
    caption series against the dead money on hands whose stacks are all flat
    says whether this is a caption fault or a span fault, and those want
    opposite fixes. Nothing should be built for it until that has run.
+
+## 25. Gate C was refusing hands its own arithmetic could keep (2026-12-12)
+
+Pot attribution stood at 393 of 1379 clean hands over the 13 rebuilt
+artifacts, 28.5%, and the refusals were:
+
+    nets do not conserve          321
+    no rise beats the margin      280
+    a dealt seat did not pair     257
+    a rise bigger than the pot    126
+    no pot caption                  2
+
+Two of those four are now gone or smaller, and neither needed a detector.
+
+### 25.1 The conservation bound was a one-seat bound on a nine-seat sum
+
+`margin` is ONE seat's blind-phase ambiguity -- a big blind plus the ante plus
+the read granularity -- and `_pair` was applying it to the SUM of up to nine
+nets. That demanded nine independent uncertainties cancel exactly. Every dealt
+seat posts the ante, so every seat's net is uncertain by the ante either way;
+the two blinds carry their blind on top; and each net is a difference of two
+reads, so each carries the granularity twice.
+
+The corpus shows the shape of what that was refusing. Of the 321 hands, 261
+sum POSITIVE and the deciles run
+
+    1.4  2.2  3.0  4.0  6.0  9.1  15.4  31.7
+
+against a bound of 1.3 BB. Per seat that is 0.2 to 1.0 BB, inside one blind.
+A hump a few big blinds wide at eight and nine seats is an uncertainty nobody
+allowed for, not a rebuy -- and the negative tail of these refusals sits at
+-181 BB, which is what the check was written to catch and is nowhere near the
+new bound. `pots.conserved` scales it with the seats paired.
+
+    attributed   393 -> 504 of 1379 clean
+
+### 25.2 The hole veto was answered better by the money
+
+`_pair` refused any hand where a dealt seat's stack did not pair across the
+boundary, on the grounds that the seat that did not pair could be the one that
+won. True, and the arithmetic below it already says so, more precisely than
+the veto did:
+
+* if an unread seat had WON, the readable nets would sum the pot SHORT, and
+  conservation refuses them;
+* if it had LOST, they would sum that much LONG, and conservation refuses
+  them too;
+* what survives is a hand whose unread seats can be shown to have been in for
+  nothing, which is what a seat that folded before putting chips in looks
+  like -- and most seats fold.
+
+So the veto is gone and the three checks do the work. A seat whose OCCUPANT
+changed is in the same list for the same reason and gets the same treatment.
+`tests/test_pots` pins both directions: the hole that leaves +5 BB unaccounted
+is still refused, by the check that can name the reason, and the hole the rest
+of the table accounts for is attributed with the hole recorded in the basis.
+
+    attributed   504 -> 589 of 1379 clean   (28.5% -> 42.7% overall)
+
+### 25.3 What the money tab gets out of it
+
+The flags were already built (`db/stats._won`, the battery's Money tab); what
+they lacked was hands. Over the same 13 recordings, before and after:
+
+    won_hand     397 / 3369  ->  599 / 4949      +47% denominator
+    won_sd        65 /  112  ->  136 /  262     +134%
+    won_wsf      216 /  588  ->  334 /  897      +53%
+
+W$SD was the one that could not be quoted at all at 112 showdowns across
+thirteen recordings; at 262 it is still thin and is now at least the right
+order. The pooled mean of `amount_won` is -0.055 BB a seat-hand before and
++0.001 after, and NEITHER is evidence of anything: with nets whose spread is
+tens of big blinds the standard error on 4949 rows is about 0.14, so both
+readings are the zero that conservation requires. It is a check that passed,
+not a bias that was fixed.
+
+### 25.4 Still refused, and the reason is real
+
+`no rise beats the margin` is now the largest refusal at 362. Those are hands
+whose whole pot is smaller than one big blind of blind-phase ambiguity -- a
+walked big blind, mostly -- and the only fix is a corroborated button per seat
+so the blind can be subtracted rather than bounded. That is the same button
+§24 names as the top block, which is now two stats families waiting on one
+measurement.
