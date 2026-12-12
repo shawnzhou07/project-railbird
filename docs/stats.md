@@ -2499,3 +2499,88 @@ NOT MEASURED ON FOOTAGE. There is no corpus in this container; the six are
 pinned by synthetic hand shapes in `tests/test_post.py` and
 `tests/test_paths.py`, and `scripts/path_census.py` reports all of them, so
 one rebuild plus one census says what they land on.
+## 27. The battery against a human: 70 agreed, 2 wrong, and the fix is upstream (2026-12-12)
+
+`truth_compare.py` compares board, actions and names and deliberately nothing
+derived, so that one fault is not reported twice. Right rule, and it left the
+nineteen flags of §23 checked against nothing but their own arithmetic.
+`scripts/truth_stats.py` closes that without breaking the rule: it derives the
+expected flags FROM THE TRUTH TRANSCRIPT by the definitions in §5.1 and §5.2
+and reads neither `db/paths.py` nor `db/stats.py`, so two independent
+implementations of one definition are being made to agree.
+
+    TOTAL  agreed 70   missing 44   WRONG 2        over 2 checked hands
+
+**Two hands.** No percentage is printed anywhere and none should be quoted.
+What two hands can do is find a defect, and they did.
+
+### 27.1 What agreed
+
+One of the two hands carries a full three-bet pot -- open to 3, three-bet to
+11 from the cutoff, call -- and the parse has the whole sequence, with the
+amounts, and every flag on it:
+
+    call_3bet 2/2   fold_3bet 2/2   p_3bet 4/4   p_3bet_ip 1/1
+    p_3bet_size 1/1 p_3bet_mult 1/1 p_4bet 8/8   cold_call 4/4
+    fold_rfi 4/4    rfi 6/6         pfr 16/16    limp 6/6   open_size 1/1
+
+That is the first independent evidence that the §23 battery computes what it
+claims. `p_3bet_ip` agreeing matters more than its count suggests: in/out of
+position is the one thing in that family with no arithmetic check behind it.
+
+The 44 `missing` are the gate ladder working. The second hand's commitments do
+not reconcile and its button is refused, so it scores NOBODY -- which is why
+the steal family, both defend flags and `steal_success` have no reading at
+all, even though the hand IS a button steal folded out by both blinds. That is
+§24's ordering again, on a hand a person checked by eye.
+
+### 27.2 The defect: a seat recorded calling less than the level owed
+
+Both wrong flags are `vpip`, on the second hand, and both come from one
+upstream fault. Two seats that had FOLDED were each recorded calling -- 1.0
+and 1.7 BB against 3.5 owed -- and VPIP reads a voluntary action, so both
+scored 1 where the person saw a fold. The parse's own transcript contains the
+contradiction: `s0 fold` ... `s0 call 1.0`.
+
+A call MATCHES the level owed, so the classifier's `total <= to_match + EPS`
+is wrong in one direction: it takes any amount at or UNDER the level as a
+call, however far under. The obvious repair is the mirror of the table-stakes
+ceiling -- reject a call short of `to_match` unless it is an all-in.
+
+**That repair is REFUTED, and by a wide margin.** Over the 13 artifacts it
+rejects 596 preflop calls, a quarter of them all, and VPIP's numerator falls
+2907 -> 2645. The rejected amounts are not the suspect ones:
+
+    the amount     deciles  2.0  3.0  3.0  3.0  5.0  6.0  8.0  13.0  32.0
+    the level owed deciles  5.0  6.0 12.0 18.0 23.2 40.0 106.3 203.0 225.9
+    2442 of 6490 vetoes have more than 50 BB owed
+
+The calls are ordinary poker numbers and `to_match` is the absurd one -- a
+third of the time it is larger than a whole stack. So the veto throws away a
+real 3 BB call because a phantom 200 BB raise says 200 is owed, which is
+exactly the rule §this codebase already knows: the LARGEST amount is blamed
+for the money, not the newest
+(`tests/test_actions.test_the_largest_amount_is_blamed_for_the_money_not_the_newest`
+pins the 1 BB corner of it; this is the whole of it).
+
+So the defect is real and the fix is not here. It is upstream, on whatever
+produces a `to_match` of 200 BB, and `to_match` has to be made trustworthy
+before anything downstream is allowed to reason from it.
+
+### 27.3 Also not the fix: absorbing folds, on this evidence
+
+The seats in §27.2 could act after folding because `folded.discard` lets a
+plate that reads live again put a seat back in the hand. Making the fold
+absorbing is the obvious answer and it would fix that hand. It would also
+break the other one: there the parse emits a PHANTOM fold for seat 7 before
+the betting has reached it, and seat 7 then really does open to 3 and call 11
+-- both of which an absorbing fold would discard, losing a correct RFI and a
+correct call-three-bet. One hand each way is not a measurement. Whoever picks
+this up should score it with `scripts/truth_stats.py` over more checked hands,
+not reason about it.
+
+### 27.4 The cheapest thing anyone can do for this project
+
+Check hands on the review page. Every number in this document except §26 is
+the parser marking its own homework, and two hands were enough to find a
+defect that eight sections of self-consistency had missed.
