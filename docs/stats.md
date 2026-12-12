@@ -2802,3 +2802,76 @@ absorbs, so some of the reconciliations it costs were never evidence about a
 hand. Not measured, and nobody should quote it as fact; what IS measured is
 that the hands passing BOTH gates, which is what every PATH_ONLY flag needs,
 went up.
+
+## 30. Only perfectly clean hands count, and what that costs (2026-12-12)
+
+DECIDED by the user: a hand carrying ANY flag counts in NO statistic.
+`tracker.DEMOTES` is now the whole of `BREAKS`, so the five tags that used to
+record without demoting -- CARDS, IDENTITY, HERO, OUTCOME, POSITION -- take a
+hand out of every denominator. Nothing downstream moved: every stat in
+`db/battery.py`, `db/queries.py` and `db/hero.py` already funnels through
+`WHERE h.validity = 'ok'`, and the hand browser reads the same column, so the
+page and the stats now agree about which hands count.
+
+The per-stat gates are deliberately NOT folded into this. Money reconciling, a
+corroborated button and a known pot winner are asked per stat, on top of a hand
+that is already clean. A hand with no flag whose money does not reconcile still
+counts toward VPIP. The user confirmed that split.
+
+The POSITION tag was queried on the grounds that it duplicates the per-stat
+button gate, and it does not: it fires only where the button read
+CONTRADICTS its neighbours (not one seat on from the hand before, not one
+seat before the hand after). A hand whose button was merely never corroborated
+carries no flag at all. So it demotes, because the alternative is scoring a
+hand whose button we know to be misread.
+
+### 30.1 The census (`scripts/clean_census.py`, 22 artifacts, 5169 hands)
+
+Measured mid-ingest -- an 11-recording run was writing into `out/` at the
+time -- so these are a snapshot and not a settled corpus. Hands with
+`validity = 'invalid'` are excluded throughout.
+
+    clean under the old rule (record/actions demote)   2439
+    clean under the new rule (any fault demotes)        404   (7.8%)
+    hands the new rule removes from every stat         2035
+
+Per fault, counted per hand. `sole` is the number of hands carrying ONLY that
+fault family, which is the ranking that matters: fix one of those and the hand
+turns clean on its own.
+
+     hands   sole  breaks     fault
+      2091    489  outcome    N players still holding cards, no showdown
+      1948    234  position   button not one seat on from its neighbours
+      1453    193  actions    hand ends after the observed span
+      1445    116  actions    hand begins before the observed span
+      1037    194  cards      only one of two hole cards read
+       882      2  actions    no action of any kind was observed
+       546      9  identity   seats present but unreadable
+       313     14  actions    board shows N cards, which no street deals
+       224     24  actions    button seat never read
+       175      6  hero       hero seat never read
+       163     11  record     the button settles in N places
+       128     21  record     card read in two places at once
+        91      0  outcome    plate never read, outcome unknown
+
+### 30.2 What to unflag next, in the order the numbers put it
+
+1. **The record never shows the hand ending (489 sole hands).** The largest
+   single block, and it had not been named as a target before. Three causes
+   are already known to be mixed into it (section 9): genuine fragments,
+   boards never read at all, and plates that never dim. They want separating
+   before anything is tuned -- a plate that stays lit is a seats.py fault, a
+   board never read is a cards.py fault, and a fragment is a boundary fault.
+2. **The button does not march one seat per hand (234 sole).** Already the
+   known top gate; section 29's rejoin is pointed at it and this is the
+   measurement of what is left.
+3. **One of two hole cards read (194 sole).** Pure cards.py, and the only
+   item on this list that costs nothing but the read itself.
+4. **The hand runs past an edge of the observed span (193 + 116 sole).** Part
+   of this is irreducible -- a recording starts and stops mid-hand -- but 309
+   sole hands is far more than two per recording, so most of it is a span that
+   was cut short rather than a video that was.
+
+Note that the four families overlap heavily: 2035 hands drop, while the
+columns above sum far past that. Clearing any one of them moves the clean
+count by much more than its `sole` figure suggests.
