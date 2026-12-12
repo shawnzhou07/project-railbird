@@ -2393,3 +2393,109 @@ walked big blind, mostly -- and the only fix is a corroborated button per seat
 so the blind can be subtracted rather than bounded. That is the same button
 §24 names as the top block, which is now two stats families waiting on one
 measurement.
+
+## 26. Six more off the same walk: the postflop set nobody had to detect (2026-12-12)
+
+Six stats, one new stored number between them, and no new detector. Each one
+is a shape of decision the street replay (`db/paths.read`, run per street by
+`db/post.flags`) was already producing and nothing was reading.
+
+    Fold to Check Raise   f/t/r   db/post._fold_to_it
+    Probe                 t/r     db/post._after_a_checked_street
+    Delayed CBet          t/r     db/post._after_a_checked_street
+    <street> bet size     f/t/r   db/post._sizing
+    3Bet vs Steal         preflop db/ladder._from_path
+
+### 26.1 Fold to a check-raise is not a slice of Fold to Raise
+
+`fold_raise_<x>` counts a seat folding with two or more raises standing,
+whoever made them. Being check-raised is a narrower and more informative
+spot: the raise came from a seat that had CHECKED to this bet and could have
+bet itself, which is the read players actually act on, and it is not the same
+as being raised after a donk bet or inside a reopened pot.
+
+The replay already names it. `_check_raise` finds the check-raiser; the seat
+answering is the one whose bet that raise went over, which is
+`path.raisers[d.raises_standing - 1]` -- the raise below it on the list is the
+one it answered -- and the answer is that seat's next turn. No opportunity is
+recorded where there is no next turn.
+
+The check in it is witnessed on exactly the argument section 20 makes: a
+check-raise requires a bet by definition, so neither this nor its denominator
+ever rests on the one check a closed street cannot see.
+
+### 26.2 Probe and delayed CBet partition one street
+
+Both ask what happens on a street after a street NOBODY bet, which is why
+they ship together and why both are withheld unless the PREVIOUS street was
+read. Whether it was checked through is the condition the stats are about;
+guessing it from a street that was refused would be guessing the stat.
+
+    delayed cbet   the standing aggressor, asked with nobody having bet,
+                   bets the street after checking the last one
+    probe          any other seat doing the same
+
+They partition the seats asked at `raises_standing == 0`, so the two
+denominators sum to the street's openers and neither double-counts the other.
+Both need the aggressor NAMED: with none there is no declined continuation
+bet to probe at, only a street nobody bet, and the opportunity is withheld.
+
+Delayed CBet is a subset of `cbet_<x>` -- the carry rule already credits the
+aggressor's turn on a checked-through street -- split out because players
+quote it on its own and because the carried case and the bet-again case are
+different decisions.
+
+Position is deliberately not in either definition, as it is not in PT4's: the
+one thing the stat needs from the order, that nobody has bet yet when the
+seat is asked, is `raises_standing` itself. This is the opposite call from the
+float (section 20), where the strict clause about who acted first is what
+separates a float from a lead-out -- there, position is the definition.
+
+### 26.3 Bet sizing needed one number kept, not read
+
+`commitments.reconstruct_streets` read each street's opening pot caption to
+bound the street, used it, and threw it away. It now keeps it as `pot_base`,
+and that is the whole change: a bet as a share of the pot is
+
+    100 * (the level the trajectory already holds) / (that caption)
+
+Only the street's FIRST bet is sized, and that is what makes the denominator
+exact rather than modelled: a seat asked with no raise standing faces a pot
+holding the earlier streets and nothing else, so the pot before the bet IS
+the opening caption. A later raise would need the chips put in since -- the
+replay knows them, but raise-sizing is a different stat and is not claimed.
+
+`bet_size_<x>` is NULL on every artifact built before `pot_base` was kept, so
+a `pipeline.rebuild` is what fills it. That is a gunzip per recording and no
+CV (section 23), which is the reason this was worth storing rather than
+re-deriving from a chain of captions.
+
+### 26.4 3Bet vs Steal asked nothing new of the replay
+
+The steal family already names the stealer: a steal is a first-in open from
+the cutoff, the button or the small blind, and it is the raise that put
+`raises_standing` at one. So 3betting it is the plain 3bet decision with the
+denominator restricted to those opens, and it needs no gate the 3bet column
+does not already pass. A raise over a steal somebody has already called is
+counted here too -- the open being a steal is a fact about the opener and does
+not stop being one when a caller arrives -- and `squeeze` is where that shape
+is told apart.
+
+Every rate in the battery is already split by position (section 19's
+`_positions`), so "fold to a 3bet by position" needed no column: it is
+`fold_3bet` in the positional table, greyed out per bucket until its sample
+clears `min_n`.
+
+### 26.5 What is left blocked, and the reason is now one sentence
+
+`Bet <street>` and `AFq` only. Both divide by streets NOBODY bet, where the
+final level is zero, nothing is owed, and a seat that checked is
+indistinguishable from one whose stack was never read. The battery's old
+blanket reason ("checks are the worst-detected action there is") was written
+against the badge channel and is gone; `battery.UNBET_CHECKS` replaces it and
+says which check is the problem. Inter-action timing is still v1.5.
+
+NOT MEASURED ON FOOTAGE. There is no corpus in this container; the six are
+pinned by synthetic hand shapes in `tests/test_post.py` and
+`tests/test_paths.py`, and `scripts/path_census.py` reports all of them, so
+one rebuild plus one census says what they land on.

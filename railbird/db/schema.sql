@@ -326,6 +326,12 @@ CREATE TABLE IF NOT EXISTS hand_player_stats (
     call_3bet       INTEGER,  call_3bet_opp   INTEGER,
     p_3bet_ip       INTEGER,  p_3bet_ip_opp   INTEGER,
     p_3bet_oop      INTEGER,  p_3bet_oop_opp  INTEGER,
+    -- 3Bet against a STEAL: the same decision as the two above, restricted
+    -- to opens made first-in from the cutoff, the button or the small blind.
+    -- The replay names the stealer as the seat whose first-in raise put the
+    -- standing raise count at one, so this needs nothing the 3bet column
+    -- does not. See db/ladder._from_path.
+    p_3bet_steal    INTEGER,  p_3bet_steal_opp INTEGER,
 
     -- Amounts, not flags: the trajectory holds what every rung was TO, so
     -- the sizing family is arithmetic over it. Big blinds, except the
@@ -380,6 +386,17 @@ CREATE TABLE IF NOT EXISTS hand_player_stats (
     fold_bet_f      INTEGER,  fold_bet_f_opp  INTEGER,
     call_bet_f      INTEGER,  raise_bet_f     INTEGER,
     fold_raise_f    INTEGER,  fold_raise_f_opp INTEGER,
+    -- The bettor's answer to being CHECK-RAISED, which is its own question
+    -- rather than a slice of fold_raise_f: the raise came from a seat that
+    -- had checked to it and could have bet itself. See db/post._fold_to_it.
+    fold_cr_f        INTEGER,  fold_cr_f_opp    INTEGER,
+    -- The street's OPENING bet as a percentage of the pot it was made into.
+    -- The denominator is the street's opening pot caption, kept by
+    -- commitments.reconstruct_streets as pot_base, and it is exact for the
+    -- first bet of a street because nothing has gone in since the cards
+    -- landed. NULL on an artifact parsed or rebuilt before pot_base was
+    -- kept. See db/post._sizing.
+    bet_size_f       REAL,
     cbet_t          INTEGER,  cbet_t_opp      INTEGER,
     fold_cbet_t     INTEGER,  fold_cbet_t_opp INTEGER,
     -- Call and raise share fold_cbet_t_opp: they are the three
@@ -395,6 +412,17 @@ CREATE TABLE IF NOT EXISTS hand_player_stats (
     fold_bet_t      INTEGER,  fold_bet_t_opp  INTEGER,
     call_bet_t      INTEGER,  raise_bet_t     INTEGER,
     fold_raise_t    INTEGER,  fold_raise_t_opp INTEGER,
+    -- The bettor's answer to being CHECK-RAISED, which is its own question
+    -- rather than a slice of fold_raise_t: the raise came from a seat that
+    -- had checked to it and could have bet itself. See db/post._fold_to_it.
+    fold_cr_t        INTEGER,  fold_cr_t_opp    INTEGER,
+    -- The street's OPENING bet as a percentage of the pot it was made into.
+    -- The denominator is the street's opening pot caption, kept by
+    -- commitments.reconstruct_streets as pot_base, and it is exact for the
+    -- first bet of a street because nothing has gone in since the cards
+    -- landed. NULL on an artifact parsed or rebuilt before pot_base was
+    -- kept. See db/post._sizing.
+    bet_size_t       REAL,
     cbet_r          INTEGER,  cbet_r_opp      INTEGER,
     fold_cbet_r     INTEGER,  fold_cbet_r_opp INTEGER,
     -- Call and raise share fold_cbet_r_opp: they are the three
@@ -410,6 +438,17 @@ CREATE TABLE IF NOT EXISTS hand_player_stats (
     fold_bet_r      INTEGER,  fold_bet_r_opp  INTEGER,
     call_bet_r      INTEGER,  raise_bet_r     INTEGER,
     fold_raise_r    INTEGER,  fold_raise_r_opp INTEGER,
+    -- The bettor's answer to being CHECK-RAISED, which is its own question
+    -- rather than a slice of fold_raise_r: the raise came from a seat that
+    -- had checked to it and could have bet itself. See db/post._fold_to_it.
+    fold_cr_r        INTEGER,  fold_cr_r_opp    INTEGER,
+    -- The street's OPENING bet as a percentage of the pot it was made into.
+    -- The denominator is the street's opening pot caption, kept by
+    -- commitments.reconstruct_streets as pot_base, and it is exact for the
+    -- first bet of a street because nothing has gone in since the cards
+    -- landed. NULL on an artifact parsed or rebuilt before pot_base was
+    -- kept. See db/post._sizing.
+    bet_size_r       REAL,
     -- Called last street's bet, then bet this one after its bettor checked.
     -- Turn and river only: there is no street before the flop whose bet
     -- could have been called. The denominator requires the previous bettor to
@@ -417,6 +456,18 @@ CREATE TABLE IF NOT EXISTS hand_player_stats (
     -- the rate is not comparable with it. See db/post._float.
     float_t         INTEGER,  float_t_opp     INTEGER,
     float_r         INTEGER,  float_r_opp     INTEGER,
+    -- What happens on a street after a street NOBODY bet: the standing
+    -- aggressor coming back with the bet it passed up (a DELAYED
+    -- continuation bet), and any other seat betting into the pot it
+    -- declined (a PROBE). The two partition the seats asked with nobody
+    -- having bet, so their denominators sum to the street's openers. Scored
+    -- only where the PREVIOUS street was read -- whether it was checked
+    -- through is exactly the condition both ask about -- and only where the
+    -- aggressor is named. See db/post._after_a_checked_street.
+    probe_t         INTEGER,  probe_t_opp     INTEGER,
+    dcbet_t         INTEGER,  dcbet_t_opp     INTEGER,
+    probe_r         INTEGER,  probe_r_opp     INTEGER,
+    dcbet_r         INTEGER,  dcbet_r_opp     INTEGER,
     af_f_agg        INTEGER,  af_f_call       INTEGER,
     af_t_agg        INTEGER,  af_t_call       INTEGER,
     af_r_agg        INTEGER,  af_r_call       INTEGER,

@@ -898,6 +898,12 @@ def reconstruct_streets(tables, frames, *, fps: float = STACK_FPS
             target, source = _final_target(pots, opening or 0.0), TARGET_LAST
         c = _street(st, sf, fps=fps)
         c.street = street
+        # What the pot held when this street OPENED, kept rather than only
+        # used: it is the denominator of a bet-as-a-share-of-the-pot, and the
+        # caption it comes from is read here and nowhere else. The reading was
+        # already being made to bound the street; storing it costs nothing and
+        # is what `db/post._sizing` divides by.
+        c.pot_base = opening
         if target is not None and opening is not None:
             c.pot_target = round(target - opening, 4)
             c.pot_source = source

@@ -112,7 +112,7 @@ SEATS = list(range(6))
 RING = [0, 1, 2, 3, 4, 5]       # button first, clockwise
 
 
-def _hand(street_paths, *, aggressor, live=None, boards=None):
+def _hand(street_paths, *, aggressor, live=None, boards=None, pots=None):
     """A hand carrying per-street trajectories, as the channel records them.
 
     `street_paths` maps a street to {seat: [levels]}, in big blinds. The
@@ -147,7 +147,8 @@ def _hand(street_paths, *, aggressor, live=None, boards=None):
         for lv, _i, _n, s in flat:
             frames[(s, lv)] = frame
             frame += 2
-        c = Commitments(street=street, trusted=True)
+        c = Commitments(street=street, trusted=True,
+                        pot_base=(pots or {}).get(street))
         for s, lvs in by_seat.items():
             if not lvs:
                 continue
@@ -169,8 +170,8 @@ class _Path:
         self.raisers = [seat] if seat is not None else []
 
 
-def _flags(street_paths, *, aggressor, live=None):
-    hand, agg = _hand(street_paths, aggressor=aggressor, live=live)
+def _flags(street_paths, *, aggressor, live=None, pots=None):
+    hand, agg = _hand(street_paths, aggressor=aggressor, live=live, pots=pots)
     return post.flags(hand, stats.ring(hand), _Path(agg))
 
 
@@ -475,3 +476,106 @@ def test_a_street_the_replay_refused_contributes_nothing_to_af():
                live={3: True, 4: True})
     assert f[3]["path_f_void"] == 1, f[3]["path_f_void"]
     assert f[3]["af_f_agg"] is None and f[3]["af_f_call"] is None, f[3]
+
+
+# ------------------------------- fold to a check-raise, probe, delayed cbet,
+# ------------------------------- and the opening bet's size
+
+
+def test_the_bettor_folding_to_a_check_raise_is_its_own_question():
+    """Seat 4 bets 3, seat 3 (who had checked) makes it 9, seat 4 folds.
+
+    Not a slice of Fold to Raise: the raise came from a seat that had checked
+    to this bet and could have bet itself.
+    """
+    f = _flags({"flop": {3: [9.0], 4: [3.0]}}, aggressor=None,
+               live={3: True, 4: "flop"})
+    assert f[3]["checkraise_f"] == 1, f[3]
+    assert f[4]["fold_cr_f"] == 1 and f[4]["fold_cr_f_opp"] == 1, f[4]
+    # The check-raiser was not the one asked, so it is not in the denominator.
+    assert f[3]["fold_cr_f_opp"] is None, f[3]["fold_cr_f_opp"]
+    print("fold to check-raise      ok (the bettor's answer, scored to it)")
+
+
+def test_calling_the_check_raise_is_the_same_denominator():
+    f = _flags({"flop": {3: [9.0], 4: [3.0, 9.0]}}, aggressor=None,
+               live={3: True, 4: True})
+    assert f[4]["fold_cr_f"] == 0 and f[4]["fold_cr_f_opp"] == 1, f[4]
+
+
+def test_a_raise_that_was_not_preceded_by_a_check_asks_no_such_question():
+    """Seat 3 bets, seat 4 raises having never checked -- the first thing it
+    did on the street was put chips in. That is Fold to Raise and not this."""
+    f = _flags({"flop": {3: [3.0, 9.0], 4: [9.0]}}, aggressor=None,
+               live={3: True, 4: True})
+    assert f[3]["fold_cr_f_opp"] is None, f[3]["fold_cr_f_opp"]
+    # It IS the Fold to Raise question, which is the one that lumps the two.
+    assert f[3]["fold_raise_f_opp"] == 1, f[3]["fold_raise_f_opp"]
+
+
+def test_betting_a_street_after_a_checked_one_as_the_aggressor_is_delayed():
+    """The flop is checked through, so the aggressor carries to the turn and
+    the bet it passed up arrives a street late."""
+    f = _flags({"flop": {}, "turn": {3: [2.0]}}, aggressor=3,
+               live={3: True, 4: "turn"})
+    assert f[3]["dcbet_t"] == 1 and f[3]["dcbet_t_opp"] == 1, f[3]
+    # Seat 4 was asked facing a bet, so it never had the opportunity either
+    # stat is about.
+    assert f[4]["probe_t_opp"] is None, f[4]["probe_t_opp"]
+    print("delayed cbet             ok (checked the flop, bet the turn)")
+
+
+def test_betting_the_pot_the_aggressor_declined_is_a_probe():
+    f = _flags({"flop": {}, "turn": {4: [2.0]}}, aggressor=3,
+               live={3: "turn", 4: True})
+    assert f[4]["probe_t"] == 1 and f[4]["probe_t_opp"] == 1, f[4]
+    # The two partition the seats asked with nobody having bet: the aggressor
+    # checked again, which is its declined opportunity and not a probe.
+    assert f[3]["dcbet_t"] == 0 and f[3]["dcbet_t_opp"] == 1, f[3]
+    assert f[3]["probe_t_opp"] is None, f[3]["probe_t_opp"]
+    print("probe                    ok (and the aggressor's zero beside it)")
+
+
+def test_neither_is_asked_where_the_previous_street_was_bet():
+    """Both stats are about a street NOBODY bet. Seat 3 bets the flop and
+    seat 4 calls, so the turn is an ordinary continuation spot."""
+    f = _flags({"flop": {3: [3.0], 4: [3.0]}, "turn": {4: [2.0]}},
+               aggressor=3, live={3: "turn", 4: True})
+    assert f[4]["probe_t_opp"] is None, f[4]["probe_t_opp"]
+    assert f[3]["dcbet_t_opp"] is None, f[3]["dcbet_t_opp"]
+
+
+def test_without_a_named_aggressor_there_is_nothing_to_probe_at():
+    f = _flags({"flop": {}, "turn": {4: [2.0]}}, aggressor=None,
+               live={3: "turn", 4: True})
+    assert f[4]["probe_t_opp"] is None and f[4]["dcbet_t_opp"] is None, f[4]
+
+
+def test_the_opening_bet_is_sized_against_the_streets_own_opening_pot():
+    """Six big blinds in the pot, a bet of three: half pot. The denominator
+    is the caption the street opened with, which is exact for the first bet
+    because nothing has gone in since the cards landed."""
+    f = _flags({"flop": {3: [3.0], 4: [3.0]}}, aggressor=3,
+               live={3: True, 4: True}, pots={"flop": 6.0})
+    assert f[3]["bet_size_f"] == 50.0, f[3]["bet_size_f"]
+    # The caller did not make the bet, so it is not sized against the pot.
+    assert f[4]["bet_size_f"] is None, f[4]["bet_size_f"]
+    print("bet sizing               ok (50% of a six-blind pot)")
+
+
+def test_a_raise_is_not_sized_here():
+    """Only the street's first bet. A raise would need the chips put in since
+    it opened, which is a different stat and is not claimed."""
+    f = _flags({"flop": {3: [3.0, 9.0], 4: [9.0]}}, aggressor=3,
+               live={3: True, 4: True}, pots={"flop": 6.0})
+    assert f[3]["bet_size_f"] == 50.0, f[3]["bet_size_f"]
+    assert f[4]["bet_size_f"] is None, f[4]["bet_size_f"]
+
+
+def test_with_no_opening_caption_there_is_no_size():
+    """Every artifact built before the street's opening caption was kept. The
+    bet is still read; what is missing is the pot to divide it by."""
+    f = _flags({"flop": {3: [3.0], 4: [3.0]}}, aggressor=3,
+               live={3: True, 4: True})
+    assert f[3]["bet_size_f"] is None, f[3]["bet_size_f"]
+    assert f[3]["cbet_f"] == 1, f[3]

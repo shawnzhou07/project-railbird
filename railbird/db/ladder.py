@@ -159,6 +159,7 @@ FLAGS = ("rfi", "rfi_opp",
          "call_3bet", "call_3bet_opp",
          "p_3bet_ip", "p_3bet_ip_opp",
          "p_3bet_oop", "p_3bet_oop_opp",
+         "p_3bet_steal", "p_3bet_steal_opp",
          # Amounts rather than flags, which is why they are not 1/0: the
          # trajectory already holds what every rung was TO, so the sizing
          # family is arithmetic over it and needs nothing else.
@@ -184,6 +185,7 @@ PATH_ONLY = ("p_4bet", "p_4bet_opp", "fold_3bet", "fold_3bet_opp",
              "call_3bet", "call_3bet_opp",
              "p_3bet_ip", "p_3bet_ip_opp",
              "p_3bet_oop", "p_3bet_oop_opp",
+             "p_3bet_steal", "p_3bet_steal_opp",
              "open_size", "p_3bet_size", "p_3bet_mult",
              "af_p_agg", "af_p_call")
 
@@ -514,6 +516,17 @@ def _from_path(out: dict[int, dict], order: list[int],
         if d.raises_standing == 1 and opener is not None:
             _mark(row, "p_3bet_ip" if _in_position(order, d.seat, opener)
                   else "p_3bet_oop", d.kind == paths.RAISE)
+        # 3Bet against a STEAL rather than against any open. The same
+        # decision as the row above, restricted to the opens made first-in
+        # from the cutoff, the button or the small blind -- which the replay
+        # has already named by the time any seat answers it, since the steal
+        # IS the raise that put `raises_standing` at one. A raise over an
+        # open that somebody has already called counts here too: the open
+        # being a steal is a fact about the opener and does not stop being
+        # one when a caller comes along, and the squeeze column is where
+        # that shape is told apart.
+        if d.raises_standing == 1 and steal_by is not None and d.seat != steal_by:
+            _mark(row, "p_3bet_steal", d.kind == paths.RAISE)
 
     # What the rungs were TO. Pure arithmetic over the trajectory: no new
     # gate, no new attribution, and the only family in the battery that is
