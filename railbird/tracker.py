@@ -801,7 +801,7 @@ def _rejoin_one_hand(groups: list[list[Observation]]
     first place.
 
     Measured on the same 22 artifacts, rebuilt from their stored notes at
-    8 fps (docs/stats.md 28.4):
+    8 fps (docs/stats.md 29.4):
 
                                       before   after
         hand records                    5213    4771
@@ -854,6 +854,12 @@ def build_hands(session: TableSession, *,
               hero_seated=hero_seated)
         for i, g in enumerate(groups)
     ]
+    # The order these came out in IS the order they were played: `groups`
+    # follows the frames. Recorded now, before anything downstream can
+    # re-sort them, because two readers already depend on it -- the button
+    # audit below and the pot attribution under it both read adjacency.
+    for i, hand in enumerate(hands, 1):
+        hand.hand_no = i
     _audit_buttons(hands)
     # Who won each hand, from the stack every seat shows at the NEXT hand's
     # deal. It has to happen here rather than in `_hand`, because a hand's

@@ -349,13 +349,25 @@ def resolve(observations: list[Observation], *,
     groups: list[list[Observation]] = []
     hero_group: list[Observation] = []
 
-    # Two indexes maintained alongside `groups`, both derived from it, so the
+    # Three indexes maintained alongside `groups`, all derived from it, so the
     # inner loop stops rescanning every member of every group for every
-    # observation. `names` holds each group's DISTINCT consensus strings and
-    # `blocked` the (session, seat) pairs it already occupies -- which is what
-    # the veto below actually asks about.
+    # observation. `names` holds each group's DISTINCT consensus strings;
+    # `blocked` maps each session the group occupies to the seats it holds
+    # there, which is what the veto below actually asks -- a flat set of
+    # (session, seat) pairs made the veto a SEARCH whose cost grew with the
+    # group's own size, and a group is every hand a regular was ever seen in.
+    #
+    # `scores` is the third, and the one the greedy pass needed: the score
+    # between one name and one group is a pure function of the two, and the
+    # OCR error is systematic per seat (see the reads above), so a seat-session
+    # reads as a handful of distinct strings over hundreds of hands and nearly
+    # every observation asks a question already answered. `version` counts the
+    # strings a group holds, so an entry computed before the group grew is
+    # recognised as stale instead of being invalidated by sweeping the cache.
     names: list[dict[str, None]] = []
-    blocked: list[set] = []
+    blocked: list[dict[str, set]] = []
+    scores: dict[tuple[str, int], tuple[int, float]] = {}
+    version: list[int] = []
 
     for obs in observations:
         if obs.is_hero:
@@ -365,20 +377,28 @@ def resolve(observations: list[Observation], *,
         for i, group in enumerate(groups):
             # Someone else at that table at that time: the group holds the
             # same session at a DIFFERENT seat.
-            if any(s == obs.table_session_id and seat != obs.seat
-                   for s, seat in blocked[i]):
+            seats = blocked[i].get(obs.table_session_id)
+            if seats and seats != {obs.seat}:
                 continue
-            score = max(similarity(obs.consensus, g) for g in names[i])
+            hit = scores.get((obs.consensus, i))
+            if hit is not None and hit[0] == version[i]:
+                score = hit[1]
+            else:
+                score = max(similarity(obs.consensus, g) for g in names[i])
+                scores[(obs.consensus, i)] = (version[i], score)
             if score >= best_score:
                 best, best_score, best_i = group, score, i
         if best is None:
             groups.append([obs])
             names.append({obs.consensus: None})
-            blocked.append({(obs.table_session_id, obs.seat)})
+            version.append(1)
+            blocked.append({obs.table_session_id: {obs.seat}})
         else:
             best.append(obs)
             names[best_i].setdefault(obs.consensus, None)
-            blocked[best_i].add((obs.table_session_id, obs.seat))
+            version[best_i] = len(names[best_i])
+            blocked[best_i].setdefault(obs.table_session_id,
+                                       set()).add(obs.seat)
 
     if hero_group:
         groups.insert(0, hero_group)

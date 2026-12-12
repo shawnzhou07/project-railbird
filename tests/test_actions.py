@@ -10,7 +10,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from railbird.actions import blind_seats, reconstruct, street_of
+from railbird.actions import (ORDER_AMBIGUOUS, ORDER_DEDUCED, ORDER_INFERRED,
+                              ORDER_WITNESSED, blind_seats, reconstruct,
+                              street_of)
 from railbird.frame import SeatState, TableState
 from railbird.model import TableId
 
@@ -873,3 +875,54 @@ def test_two_captions_corroborate_without_reading_identically():
     assert [a for a in acts if a.seat == 5 and a.kind == "call"], \
         [(a.seat, a.kind, a.amount) for a in acts]
     print("near-equal captions      ok (POT_SLACK, not equality)")
+
+
+STREET_RANK = {"preflop": 0, "flop": 1, "turn": 2, "river": 3}
+ORDERS = {ORDER_WITNESSED, ORDER_INFERRED, ORDER_AMBIGUOUS, ORDER_DEDUCED}
+
+
+def test_action_order_is_total_over_the_hand_and_carries_its_provenance():
+    """`seq` orders the whole hand, not a street, and every action says how
+    sure that place is.
+
+    Two invariants, and a stat breaks differently on each. A `seq` repeated
+    across streets reorders the betting silently -- the primary key is
+    (hand, street, seq), so the rows survive and only the ORDER is lost.
+    An action with no `order` at all cannot be filtered out by the stats that
+    must not read a coin flip as an aggressor (model.Action.order), so it
+    would be believed by default.
+    """
+    rows = [
+        [_seat(1, stack=100.0), _seat(2, stack=100.0),
+         _seat(3, stack=100.0), _seat(4, stack=100.0)],
+        [_seat(1, stack=100.0), _seat(2, stack=100.0),
+         _seat(3, stack=100.0), _seat(4, stack=100.0)],
+        [_seat(1, stack=97.0), _seat(2, stack=100.0),
+         _seat(3, stack=100.0), _seat(4, stack=100.0)],
+        [_seat(1, stack=97.0), _seat(2, stack=97.0),
+         _seat(3, stack=100.0), _seat(4, stack=100.0)],
+        [_seat(1, stack=97.0), _seat(2, stack=97.0),
+         _seat(3, stack=100.0, lit=False), _seat(4, stack=100.0)],
+        [_seat(1, stack=95.0), _seat(2, stack=95.0),
+         _seat(3, stack=100.0, lit=False), _seat(4, stack=100.0)],
+        [_seat(1, stack=95.0, action="check"), _seat(2, stack=95.0),
+         _seat(3, stack=100.0, lit=False), _seat(4, stack=100.0)],
+    ]
+    acts, _ = _run(rows, board_per_row={5: FLOP, 6: FLOP}, button_seat=4,
+                   dealt_in={1: True, 2: True, 3: True, 4: True},
+                   pot_per_row={0: 1.5, 2: 3.0, 4: 6.0, 6: 6.0})
+    assert len(acts) >= 6, [(a.street, a.seq, a.kind) for a in acts]
+    seqs = [a.seq for a in acts]
+    assert seqs == sorted(seqs) and len(seqs) == len(set(seqs)), seqs
+    ranks = [STREET_RANK[a.street] for a in sorted(acts, key=lambda a: a.seq)]
+    assert ranks == sorted(ranks), [(a.street, a.seq) for a in acts]
+    # A posted blind is not a read action and carries no verdict on its
+    # place. Everything else must, because the button here IS known -- an
+    # unstamped action would mean ORDER_UNKNOWN, "no cycle and no order at
+    # all", which is a claim this hand contradicts.
+    for a in acts:
+        if a.kind == "post":
+            continue
+        assert a.order in ORDERS, (a.kind, a.order)
+    print("action order             ok (%d actions, one total order, all "
+          "stamped)" % len(acts))

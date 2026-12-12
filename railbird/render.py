@@ -56,7 +56,14 @@ def render(hand: Hand) -> str:
         stakes += f" (${_money(t.ante)})"
 
     lines: list[str] = []
-    head = f"{hand.hand_id}  {t.game} {t.pool} {t.table_no}  {stakes}  {_seats(hand)}"
+    # The hand's place in its table session, where the parse recorded one.
+    # It is the only thing in this view that says what came before this hand,
+    # and what came before is what pays it out: `pot_result` is read from the
+    # next hand's opening stacks, and the button is audited against the
+    # previous hand's.
+    nth = f"#{hand.hand_no}  " if hand.hand_no is not None else ""
+    head = (f"{nth}{hand.hand_id}  {t.game} {t.pool} {t.table_no}  "
+            f"{stakes}  {_seats(hand)}")
     lines.append(head)
     lines.append(f"frames {hand.frame_start}-{hand.frame_end}  validity={hand.validity}"
                  + (f"  confidence={hand.confidence:.2f}" if hand.confidence is not None else ""))

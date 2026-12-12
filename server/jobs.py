@@ -107,7 +107,7 @@ def register(paths: Paths, video_path: Path) -> str:
 
 def run(paths: Paths, video_id: str, video_path: Path, *, fps: float = INGEST_FPS,
         workers: int | None = None, link_players: bool = True,
-        resume: bool = False, reload_corpus: bool = True,
+        resume: bool = False, reload_corpus: bool | None = None,
         echo_progress=None, echo_phase=None) -> None:
     """Parse one video to completion, updating its row as it goes.
 
@@ -118,6 +118,13 @@ def run(paths: Paths, video_id: str, video_path: Path, *, fps: float = INGEST_FP
     the 50-plus recordings the user is heading for that is hours of pure
     re-resolving. The web app, which ingests one video at a time, leaves it
     True and is unaffected.
+
+    The DEFAULT is None, which asks the queue rather than assuming one video:
+    a job with others still pending or running behind it defers, and the last
+    one standing pays for the corpus -- the only one whose answer survives
+    anyway. That is what makes a batch queued from the Ingest page cost one
+    corpus pass instead of one per file, the same as `railbird ingest`, which
+    says False outright because it knows its own length.
 
     Nothing is hidden by deferring it. The artifact carries the within-video
     resolution (CLAUDE.md: each artifact stands on its own), so the recording
@@ -135,6 +142,7 @@ def run(paths: Paths, video_id: str, video_path: Path, *, fps: float = INGEST_FP
     """
     conn = connect(paths.db)
     last = [0.0]
+    reloaded = [False]
 
     def on_progress(p: ParseProgress) -> None:
         import time
@@ -194,7 +202,11 @@ def run(paths: Paths, video_id: str, video_path: Path, *, fps: float = INGEST_FP
         # videos already loaded -- their seats have to be rewritten too. The
         # hand tables are cleared and replayed from the artifacts; the videos
         # rows are left alone because they hold what no artifact carries.
-        if link_players and reload_corpus:
+        do_reload = reload_corpus
+        if do_reload is None:
+            do_reload = not _others_queued(conn, video_id)
+        if link_players and do_reload:
+            reloaded[0] = True
             reload_whole_corpus(paths, conn, on_phase)
         else:
             # Either identity is off, or this is one recording of a batch and
@@ -205,7 +217,13 @@ def run(paths: Paths, video_id: str, video_path: Path, *, fps: float = INGEST_FP
             on_phase("writing hands to the database")
             load_hands(conn, result.hands)
             if link_players:
-                load_players(conn, result.players)
+                # ADDS this recording's identities without clearing the
+                # others'. `load_players` clears every consensus alias by
+                # design -- identity is corpus-wide, so a partial call with
+                # the clear on deletes the identities of every recording it
+                # was not given, and mid-batch that is all the earlier ones.
+                # The corpus pass at the end is what clears and rewrites.
+                load_players(conn, result.players, replace_aliases=False)
         if result.saw_no_tables:
             # A parse that never found a table is a failure, not an empty
             # success. Reporting `done` here is what left two recordings
@@ -240,7 +258,37 @@ def run(paths: Paths, video_id: str, video_path: Path, *, fps: float = INGEST_FP
             (traceback.format_exc(limit=3), video_id))
         conn.commit()
     finally:
+        # A deferred corpus pass has to be picked up by somebody. The success
+        # path above does it, unless this job deferred to one still queued --
+        # and a job that FAILED never got that far at all. So the last job
+        # standing does it here whatever happened to its own parse: otherwise
+        # a queue whose final recording failed would leave every identity at
+        # the per-video scope, which is the state corpus-wide resolution
+        # exists to replace, and nothing would revisit it. A caller that said
+        # False is excluded -- it has its own end-of-batch call.
+        if (link_players and not reloaded[0] and reload_corpus is None
+                and not _others_queued(conn, video_id)):
+            try:
+                reload_whole_corpus(paths, conn, on_phase)
+            except Exception:
+                # Best effort. The artifact is written either way and
+                # `railbird relink` re-runs this from it.
+                pass
         conn.close()
+
+
+def _others_queued(conn, video_id: str) -> bool:
+    """Is another ingest waiting or running behind this one?
+
+    Only unfinished rows count. The corpus pass reads every artifact in
+    `out/`, so the one run after the LAST parse sees everything each earlier
+    run would have seen, and the earlier runs' answers would have been thrown
+    away by it in any case.
+    """
+    row = conn.execute(
+        "SELECT COUNT(*) FROM videos WHERE video_id <> ?"
+        "   AND status IN ('pending','running')", (video_id,)).fetchone()
+    return bool(row[0])
 
 
 def reload_whole_corpus(paths: Paths, conn, on_phase=None) -> int:

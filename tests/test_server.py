@@ -1018,3 +1018,104 @@ def test_a_terminal_ingest_is_told_about_progress_the_row_throttles():
     assert "reloading the corpus" in phases, phases
     assert len(phases) == len(set(phases)), phases
     print("ingest echo              ok (every tick, phases deduped)")
+
+
+def test_a_queued_batch_pays_for_the_corpus_once(monkeypatch):
+    """Not once per file, which is what made the Ingest page quadratic.
+
+    `railbird ingest` says `reload_corpus=False` because it knows its own
+    length; a batch queued from the browser has no such owner, so the default
+    asks the queue. A job with others still pending defers and the last one
+    standing pays -- the only pass whose answer survives, since it reads every
+    artifact in out/ and supersedes each earlier one.
+    """
+    from railbird import pipeline
+    from server import jobs
+    import railbird.video as videomod
+
+    passes = []
+    ids = []
+    conn = connect(appmod.paths.db)
+    for n in range(3):
+        sha = f"queue{n}" + "0" * 57
+        ids.append(sha[:16])
+        conn.execute(
+            """INSERT OR REPLACE INTO videos
+               (video_id, path, sha256, width, height, fps, duration_s,
+                status, progress)
+               VALUES (?,?,?,?,?,?,?,'pending',0.0)""",
+            (sha[:16], f"/tmp/q{n}.mov", sha, 2346, 1736, 57.6, 60.0))
+    conn.commit()
+    conn.close()
+
+    info = videomod.VideoInfo(path="/tmp/q.mov", sha256="q" * 64,
+                              width=2346, height=1736, fps=57.6, duration=60.0)
+    result = pipeline.ParseResult(video=info, sessions=[], hands=[],
+                                  frames_read=60, frames_with_tables=60,
+                                  players=[])
+    monkeypatch.setattr(jobs, "parse", lambda *a, **kw: result)
+    monkeypatch.setattr(jobs, "reload_whole_corpus",
+                        lambda paths, conn, on_phase=None: passes.append(1))
+    try:
+        jobs.run(appmod.paths, ids[0], Path("/tmp/q0.mov"))
+        assert passes == [], "two still queued, so this one must defer"
+        jobs.run(appmod.paths, ids[1], Path("/tmp/q1.mov"))
+        assert passes == [], "one still queued, so this one must defer"
+        jobs.run(appmod.paths, ids[2], Path("/tmp/q2.mov"))
+        assert len(passes) == 1, passes
+
+        # An explicit batch runner says False and calls it itself, so no job
+        # in its batch pays -- not even the last, whose queue is empty.
+        passes.clear()
+        for n, vid in enumerate(ids):
+            jobs.run(appmod.paths, vid, Path(f"/tmp/q{n}.mov"),
+                     reload_corpus=False)
+        assert passes == [], passes
+    finally:
+        conn = connect(appmod.paths.db)
+        for vid in ids:
+            conn.execute("DELETE FROM videos WHERE video_id=?", (vid,))
+        conn.commit()
+        conn.close()
+    print("queued batch             ok (3 recordings, 1 corpus pass)")
+
+
+def test_a_failed_last_recording_still_links_what_the_queue_parsed(monkeypatch):
+    """The corpus pass has to happen even when the job that owed it failed.
+
+    Otherwise a queue whose final recording dies leaves every identity at the
+    per-video scope -- the state corpus-wide resolution exists to replace --
+    and nothing would ever revisit it.
+    """
+    from server import jobs
+
+    passes = []
+    sha = "lastfail" + "0" * 56
+    vid = sha[:16]
+    conn = connect(appmod.paths.db)
+    conn.execute(
+        """INSERT OR REPLACE INTO videos
+           (video_id, path, sha256, width, height, fps, duration_s,
+            status, progress)
+           VALUES (?,?,?,?,?,?,?,'pending',0.0)""",
+        (vid, "/tmp/lf.mov", sha, 2346, 1736, 57.6, 60.0))
+    conn.commit()
+    conn.close()
+
+    def boom(*a, **kw):
+        raise RuntimeError("ffmpeg died")
+
+    monkeypatch.setattr(jobs, "parse", boom)
+    monkeypatch.setattr(jobs, "reload_whole_corpus",
+                        lambda paths, conn, on_phase=None: passes.append(1))
+    jobs.run(appmod.paths, vid, Path("/tmp/lf.mov"))
+
+    conn = connect(appmod.paths.db)
+    status = conn.execute("SELECT status FROM videos WHERE video_id=?",
+                          (vid,)).fetchone()[0]
+    conn.execute("DELETE FROM videos WHERE video_id=?", (vid,))
+    conn.commit()
+    conn.close()
+    assert status == "failed", status
+    assert len(passes) == 1, passes
+    print("corpus pass after a fail ok (the parse failed, the corpus linked)")

@@ -1222,6 +1222,33 @@ def test_the_money_channel_can_witness_a_hand_the_badges_missed():
     print("money channel witness    ok (trusted commitments are evidence)")
 
 
+def test_hands_carry_their_place_in_the_table_session():
+    """The order hands came out in is RECORDED, not left to be re-derived.
+
+    Two readings already rest on it and neither can state it: `pots.attribute`
+    reads a hand's payout off the NEXT hand's opening stacks, and
+    `_audit_buttons` checks a button against the PREVIOUS hand's. Both take
+    adjacency in the list on trust, so the list's order is part of the parse
+    and belongs in the record.
+    """
+    rows = []
+    for n in range(3):
+        # One hand: dealt on empty felt, then a flop, then swept.
+        rows += [_table(T1, pot=1.5, dealer=2 + n, board=[],
+                        seats=[_seat(4, "Hero", 50.0 - n, hero=True)])] * 2
+        rows += [_table(T1, pot=4.0, dealer=2 + n, board=FLOP,
+                        seats=[_seat(4, "Hero", 48.0 - n, hero=True)])] * 2
+    hands = build_hands(table_sessions(_states(rows), "vid")[0])
+    assert [h.hand_no for h in hands] == list(range(1, len(hands) + 1)), \
+        [h.hand_no for h in hands]
+    # The ordinal agrees with the clock, which is the invariant anything
+    # ordering by t_start_ms downstream depends on.
+    stamps = [(h.hand_no, h.frame_start) for h in hands]
+    assert stamps == sorted(stamps, key=lambda x: x[1]), stamps
+    print("hand ordinal             ok (%d hands numbered in play order)"
+          % len(hands))
+
+
 def _lit_row(dealer, board, n_lit, total=9):
     """One frame: `n_lit` of `total` plates holding cards, one board, one disc."""
     return _table(T1, dealer=dealer, board=board, pot=3.0, seats=[

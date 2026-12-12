@@ -244,6 +244,7 @@ def api_hand(hand_id: str):
     for h in read_hands(artifact):
         if h.hand_id == hand_id:
             return {"hand_id": h.hand_id, "video_id": video_id,
+                    "hand_no": h.hand_no,
                     "validity": h.validity, "text": render(h),
                     "evidence": _evidence_view(h)}
     raise HTTPException(404, "hand not in artifact")

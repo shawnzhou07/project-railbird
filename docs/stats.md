@@ -2584,10 +2584,104 @@ not reason about it.
 Check hands on the review page. Every number in this document except §26 is
 the parser marking its own homework, and two hands were enough to find a
 defect that eight sections of self-consistency had missed.
+## 28. The greedy pass, the queue, and the order a hand came in (2026-12-12)
+
+Asked for: the hero's own statistics page (already shipped, section 19 --
+`/me`, `railbird/db/hero.py`, nothing to add), that ingest record hand order
+and action order, and that ingest survive 50+ recordings rather than the 23 it
+has seen. This work landed beside the batch and `_reconcile` work above, which
+did the same two things first and on real footage (`railbird ingest` deferring
+the corpus pass, and the remembered refusals in the second pass); what follows
+is what is left after merging with it.
+
+### 28.1 The GREEDY pass was quadratic too
+
+Section 24's companion work fixed `_reconcile`, which was 92% of resolution on
+the real corpus. The first pass -- the greedy one that assigns each
+observation to a group -- still scanned every group for every observation,
+scored the observation against every DISTINCT name the group held, and asked
+its same-session veto by searching a flat set of every (session, seat) pair
+the group had ever occupied.
+
+Two indexes, both pure caches:
+
+  * the veto is a session -> seats dict, so it is a lookup rather than a
+    search whose cost grows with the group's own size -- and a group is every
+    hand a regular was ever seen in;
+  * one score per (name, group) pair instead of one per observation, with a
+    version counter per group so an entry computed before the group gained a
+    spelling is recognised as stale rather than swept. The OCR error is
+    systematic per seat (section 12), so a seat-session reads as a handful of
+    distinct strings over hundreds of hands and nearly every observation asks
+    a question already answered.
+
+MEASURED on a synthetic corpus built to the shape this one has (120 hands a
+recording, 4 table sessions each, 6 opponents a session fixed in their seats,
+24 new opponents per recording, reads damaged by confusion pairs and
+systematic per seat). Resolution, with `_reconcile` already fixed:
+
+    recordings   observations   players   before    after
+            16         13,440       245     3.7s     2.9s
+            32         26,880       479    12.6s     8.4s
+            50         42,000       751    34.2s    21.4s
+
+Every cluster is bit-identical at every size -- same names, same ids, same
+hands -- and `test_resolution_indexes_do_not_change_a_single_cluster` pins it
+against a reference implementation of BOTH passes written from the rules, as
+distinct from the test above it, which swaps `_reconcile` out and so cannot
+exercise the greedy pass at all.
+
+REJECTED, and worth not rebuilding: difflib's own `quick_ratio` /
+`real_quick_ratio` as a prefilter. They are admissible upper bounds on
+`ratio()`, so skipping a pair whose bound is below the merge threshold cannot
+change an answer -- and it was 45% SLOWER (47.4s against 32.7s at 50
+recordings), because `_ratio` is already memoised and the bound costs more
+than the cache hit it saves. The matcher was never the bottleneck; the number
+of python-level comparisons was.
+
+### 28.2 A batch queued from the browser also pays once
+
+`railbird ingest` defers the corpus pass and calls it at the end, and that is
+section 24's companion work. A batch queued from the Ingest page had no such
+owner, so `jobs.run` still paid per file. Its `reload_corpus` default is now
+None, which asks the queue: a job with others still pending or running behind
+it defers, and the last one standing pays -- the only pass whose answer
+survives, since it reads every artifact in `out/` and supersedes each earlier
+one.
+
+Two edges that lost the pass entirely, both now covered from `run`'s
+`finally`: a job that FAILED never reached it, and a job that deferred to one
+that has since gone. And `load_players` grew `replace_aliases=False` for the
+mid-batch loads, because its clear is global by design -- a partial call with
+the clear on deletes the consensus aliases of every recording it was not
+given, which mid-batch is all the earlier ones.
+
+### 28.3 Hand order and action order
+
+Both were already captured, and one of them was not written down.
+
+ACTION order is `actions.seq`, total over the HAND rather than per street (the
+primary key is (hand, street, seq), so a seq that restarted per street would
+keep every row and lose only the order), plus `order` on every action saying
+whether that place was witnessed, inferred, ambiguous or deduced -- section 11
+and `model.Action` carry the measured accuracy of each.
+`test_action_order_is_total_over_the_hand_and_carries_its_provenance` pins both
+invariants.
+
+HAND order was implicit: hands come out of the tracker in the order they were
+played, and two readings take that adjacency on trust -- `pots.attribute`
+reads a hand's payout off the NEXT hand's opening stacks (section 15) and
+`_audit_buttons` checks a button against the PREVIOUS hand's. Neither could
+state the order it relied on. `Hand.hand_no` records it, counting from 1
+within the table session, written in `tracker.build_hands` before anything
+downstream can re-sort: it is in the artifact, in `hands.hand_no`, in the hand
+API and at the head of the rendered hand. NULL on an artifact parsed before
+today, like every other column added since.
+
 
 ---
 
-## 28. The button gate was one spurious boundary counted twice (2026-12-12)
+## 29. The button gate was one spurious boundary counted twice (2026-12-12)
 
 The button is the top gate. Re-measured on the 13 rebuilt recordings after
 §25 landed, the money reconciled on 691 of 1379 clean hands while only 629
@@ -2598,7 +2692,7 @@ observed 310), so `both`, which every PATH_ONLY flag counts, moves on either
 one. This section is what refuses those buttons, and it is one fault with one
 shape.
 
-### 28.1 The census: nine hands in ten that lose a position lose it to a neighbour
+### 29.1 The census: nine hands in ten that lose a position lose it to a neighbour
 
 `stats.ring` has six ways to refuse. Over 22 artifacts, 2439 clean hands:
 
@@ -2618,7 +2712,7 @@ exactly one and 893 do not move at all -- and a zero step flags BOTH members,
 the fragment for sharing a button with its neighbour and the neighbour for the
 same reason. One spurious boundary costs two hands.
 
-### 28.2 The zero steps are one hand cut in two, and the board says so
+### 29.2 The zero steps are one hand cut in two, and the board says so
 
 Sorting the 893 by what the two records show on the felt:
 
@@ -2634,7 +2728,7 @@ misread disc. In the rest the board either never contradicts the earlier
 record or picks up exactly where it left off, which is one hand's board, not
 two.
 
-### 28.3 The repair: rejoin them, do not refuse them
+### 29.3 The repair: rejoin them, do not refuse them
 
 `tracker._rejoin_one_hand` reads the same contradiction the other way round.
 Two adjacent records on the same disc cannot be two hands, so they are one
@@ -2659,7 +2753,7 @@ Two guards, each a rule rather than a threshold:
   would otherwise swallow the orbit, which is the chaining that kept the §10
   rejoin out of the tree.
 
-### 28.4 Measured on the corpus, both gates, before and after
+### 29.4 Measured on the corpus, both gates, before and after
 
 22 artifacts rebuilt from their stored notes at 8 fps, no video:
 
@@ -2681,7 +2775,7 @@ Records witnessing no action fall by 192 on the way, which is the same fault
 seen from the other side: a sliver that saw nothing is half of a hand whose
 other half saw everything.
 
-### 28.5 The guard was chosen by measurement, and the loose one scored better
+### 29.5 The guard was chosen by measurement, and the loose one scored better
 
 Dropping the one-deal guard scores HIGHER on the gate and is still not what
 shipped. On four recordings:
@@ -2698,7 +2792,7 @@ hand rather than guess at it, so the guard stays, and the claim it earns is
 exact: the rejoin never produces a record holding a second deal, 41 before and
 41 after.
 
-### 28.6 The money went DOWN, and that is worth knowing
+### 29.6 The money went DOWN, and that is worth knowing
 
 Reconciled hands fall while positioned hands rise. The likely reason is already written
 down in `tracker._validity`: a record that opens on a fresh pot and witnesses nothing
