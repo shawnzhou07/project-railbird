@@ -16,13 +16,22 @@ Validity is recomputed from the stored faults rather than read off
 both and the two are comparable.
 
     python scripts/clean_census.py ~/railbird-data/out
+
+Given `*.notes.jsonl.gz` files instead of a folder it REPLAYS them, so the
+ranking is of the code in the checkout rather than of the parser that wrote
+the artifacts. That is the form to reach for after a tracker change:
+
+    python scripts/clean_census.py ~/railbird-data/out/*.notes.jsonl.gz
 """
 import collections
 import gzip
 import json
 import re
+import os
 import sys
 from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 OLD_DEMOTES = {"record", "actions"}
 
@@ -45,13 +54,31 @@ def hands(path: Path):
                 yield json.loads(line)
 
 
-def main(root):
-    paths = sorted(p for p in Path(root).glob("*.jsonl")
-                   if ".notes." not in p.name)
-    paths += sorted(p for p in Path(root).glob("*.jsonl.gz")
-                    if ".notes." not in p.name)
-    if not paths:
-        sys.exit(f"no hand artifacts in {root}")
+def replayed(path, fps=8.0):
+    """Hands as the checkout's own tracker builds them, in artifact shape."""
+    from railbird.replay import load as load_notes
+    from railbird.tracker import build_hands, table_sessions
+
+    states, report = load_notes(str(path))
+    print(report.summary())
+    for session in table_sessions(states, video_id="census", fps=fps):
+        for hand in build_hands(session, fps=fps):
+            yield hand.to_dict()
+
+
+def main(args, fps=8.0):
+    notes = [Path(a) for a in args if ".notes." in Path(a).name]
+    if notes:
+        paths, read = notes, lambda p: replayed(p, fps)
+    else:
+        root = args[0] if args else "out"
+        paths = sorted(p for p in Path(root).glob("*.jsonl")
+                       if ".notes." not in p.name)
+        paths += sorted(p for p in Path(root).glob("*.jsonl.gz")
+                        if ".notes." not in p.name)
+        read = hands
+        if not paths:
+            sys.exit(f"no hand artifacts in {root}")
 
     total = old_ok = new_ok = 0
     by_tag = collections.Counter()
@@ -59,7 +86,7 @@ def main(root):
     sole = collections.Counter()
     tag_of = {}
     for p in paths:
-        for h in hands(p):
+        for h in read(p):
             total += 1
             faults = [o for o in (h.get("occlusions") or []) if o.get("breaks")]
             invalid = h.get("validity") == "invalid"
@@ -95,4 +122,10 @@ def main(root):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1] if len(sys.argv) > 1 else "out")
+    argv = sys.argv[1:]
+    rate = 8.0
+    if "--fps" in argv:
+        i = argv.index("--fps")
+        rate = float(argv[i + 1])
+        del argv[i:i + 2]
+    main([a for a in argv if not a.startswith("--")], rate)

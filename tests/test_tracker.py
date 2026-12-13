@@ -897,15 +897,17 @@ def test_a_record_that_never_shows_the_hand_ending_knows_no_street_never_came():
         assert s.saw_river is None, (s.seat, s.saw_river)
         assert s.saw_showdown is None, (s.seat, s.saw_showdown)
     from railbird.tracker import CONTRADICTION, OUTCOME
-    tagged = [o for o in h.occlusions
-              if o.cause == CONTRADICTION and o.breaks == OUTCOME]
-    assert tagged, [(o.cause, o.breaks, o.cost) for o in h.occlusions]
-    # ...and it is the ONLY fault: what this pins is that an unfinished record
-    # is recognised as unknown rather than as "nobody got there". It demotes,
-    # like every fault now does.
-    assert h.validity == "partial", h.validity
-    assert {o.breaks for o in h.occlusions if o.breaks} == {OUTCOME}, \
-        [(o.breaks, o.cost) for o in h.occlusions]
+    # ...and yet the hand is NOT faulted for failing to show its ending,
+    # because the felt clears in the frames right after this record -- which
+    # is where every hand's ending lands, since a boundary is placed on the
+    # first frame of the empty felt. The two questions are different: the
+    # HAND ended (the sweep says so), while whether the TURN came is unknown
+    # (a stalled board read looks just like a hand that ended on the flop).
+    assert not [o for o in h.occlusions
+                if o.cause == CONTRADICTION and o.breaks == OUTCOME], \
+        [(o.cause, o.breaks, o.cost) for o in h.occlusions]
+    assert h.validity == "ok", (h.validity,
+                                [(o.breaks, o.cost) for o in h.occlusions])
 
     # One survivor on a three-card board IS a hand ending: the turn never came.
     rows2 = lead + [_table(T1, pot=3.3, dealer=2, board=[],
@@ -922,6 +924,64 @@ def test_a_record_that_never_shows_the_hand_ending_knows_no_street_never_came():
     hero = [s for s in done.seats if s.seat == 4][0]
     assert hero.saw_turn is False, hero.saw_turn
     assert hero.saw_showdown is False, hero.saw_showdown
+    # And the fault still fires where nothing after the record says the hand
+    # ended. `_validity` asked of a record alone -- no frames beside it, which
+    # is what a synthetic record or one read back off an artifact is -- gets
+    # the conservative answer.
+    from railbird.model import Action, Hand, Seat, TableId
+    from railbird.tracker import _validity
+    stuck = Hand(hand_id="h", video_id="v", table_session_id="ts",
+                 table=TableId(game="NLHA", pool="Purple", table_no="23",
+                               sb=0.25, bb=0.5, ante=0.1, bracket_n=9),
+                 frame_start=0, frame_end=10, hero_seat=4, button_seat=3,
+                 seats=[Seat(seat=1, name_raw="x", has_cards=True),
+                        Seat(seat=2, name_raw="y", has_cards=True)],
+                 actions=[Action(street="preflop", seq=0, seat=1,
+                                 kind="fold")], board=list(FLOP))
+    v, faults = _validity(stuck, False, False)
+    assert v == "partial", (v, faults)
+    assert [f[2] for f in faults] == [OUTCOME], faults
+    # Told that the ending WAS seen, the same record raises nothing.
+    v, faults = _validity(stuck, False, False, showed_ending=True)
+    assert v == "ok", (v, faults)
+
+    # A hand that never read a board cannot be cleared by empty felt. Every
+    # frame of a preflop-only hand shows empty felt, and so does every frame
+    # after it, so "the felt is empty afterwards" is trivially true there and
+    # is no evidence of an ending -- measured, 104 of the 218 hands that
+    # looked swept over 23 recordings had never read a board card.
+    #
+    # What CAN speak for such a record is the button moving on, or cards
+    # being dealt: both are rules, not detectors. 831 and 116 of the 962
+    # boardless hands respectively; 15 have neither. So the fault stands only
+    # where neither arrives, and this pins both halves.
+    def preflop_session(after_button, after_seats):
+        rows = lead + [_table(T1, pot=3.3, dealer=2, board=[],
+                              seats=[_hero(action="check", lit=True),
+                                     _seat(6, "Villain", 40.0, lit=True)])] * 8
+        rows += [_table(T1, pot=1.5, dealer=after_button, board=[],
+                        seats=after_seats)] * 20
+        return build_hands(table_sessions(_states(rows), "vid")[0])[1]
+
+    # There is deliberately no frame-level case for "nothing after" here, and
+    # the reason is the measurement: 15 of 962. A record ends where the next
+    # one begins, and the next one begins because the button moved or cards
+    # went out -- so a record with neither in the frames after it is hard to
+    # build and rare in footage. The conservative answer is pinned instead on
+    # `_validity` asked of a record with no frames beside it, below.
+    # The button moves on: the hand is over, by the rules of the game.
+    done_pre = preflop_session(3, [_hero(lit=True),
+                                   _seat(6, "Villain", 40.0, lit=True)])
+    assert not [o for o in done_pre.occlusions if o.breaks == OUTCOME], \
+        [(o.breaks, o.cost) for o in done_pre.occlusions]
+
+    # Cards are dealt to a seat that was not in this hand: same conclusion.
+    redealt = preflop_session(2, [_hero(lit=True),
+                                  _seat(6, "Villain", 40.0, lit=True),
+                                  _seat(8, "Third", 30.0, lit=True)])
+    assert not [o for o in redealt.occlusions if o.breaks == OUTCOME], \
+        [(o.breaks, o.cost) for o in redealt.occlusions]
+
     print("unconcluded record       ok (no street is known not to have come)")
 
 

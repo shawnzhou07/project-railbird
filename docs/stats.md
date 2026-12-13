@@ -3006,9 +3006,92 @@ Note that the four families overlap heavily: 2035 hands drop, while the
 columns above sum far past that. Clearing any one of them moves the clean
 count by much more than its `sole` figure suggests.
 
-## 32. The "[9]" that cost a quarter of every recording (2026-12-13)
+## 32. A hand's ending is in the next record (2026-12-13)
 
-### 32.1 The symptom nobody had looked at
+Section 31 ranked the no-showdown fault -- "N players still holding cards with
+no showdown" -- as the biggest single block on the clean-hand count: 2091
+hands, 489 of them carrying nothing else. It is now 32 hands, and the clean
+count went **404 of 5169 (7.8%) -> 1025 of 5010 (20.5%)**, two and a half
+times the scoring sample, off the same footage with no re-parse.
+
+It was mostly asking the wrong question. `hand_boundaries` places a boundary
+on the FIRST frame of the run of empty felt, because a hand begins when the
+previous hand's board is swept. So the frames that show the felt clear and the
+plates go dark are always the NEXT record's opening frames, never the hand's
+own: a hand that concluded perfectly ends its own record with the board still
+up and two plates still lit, which is exactly what this fault was reading as
+"stopped watching early". The same mistake the settled-button count made
+before it was taught to start at the deal, and the same repair -- look past
+the record's own edge (`tracker._after`).
+
+### 32.1 Three measured steps, and what each was worth
+
+Every number here is a replay of the stored `out/*.notes.jsonl.gz` over 23
+recordings, about five minutes a run, no video and no re-parse
+(`scripts/ending_census.py`; docs/stats.md 23 is why that is the layer to
+reach for).
+
+    rule                                   fault   clean        of ~5000
+    (none -- as section 31 measured it)      1700     404  (7.8%)
+    felt swept after the record, board>0     1294     620  (12.4%)
+    + button moved or cards dealt after        32    1025  (20.5%)
+
+The first step was worth far less than it looked: of 1700 faulted hands only
+218 had a felt that visibly cleared, and 104 of those had never read a board
+at all -- empty felt is what a preflop hand looks like from start to finish,
+so "the felt is empty afterwards" is trivially true there and witnesses
+nothing. The sweep has to be a CHANGE: cards on the felt at the record's end,
+none shortly after. That guard is why the rule clears ~200 hands rather than
+~300 of which a third would be cleared on no evidence.
+
+The second step is where the bucket was: 962 of the remaining 1294 were
+boardless records, median 158 frames. Two signals can speak for those, and
+both are rules of the game rather than detectors:
+
+    the button MOVED   it advances exactly once per hand, so a button settled
+                       somewhere else after this record means a new hand is
+                       underway and this one is over.   831 of 962
+    cards were DEALT   plates light on a deal, and a hand begins when cards
+                       go out, so the one before it ended.   116 more
+    neither                                                   15
+
+Both are read over a settling window, not off one frame: `_stable_buttons`
+with BUTTON_HOLD_S for the button, PRESENCE_MIN_FRAMES for the rise in lit
+plates. A flicker is not an ending. And a half-hand is not cleared by any of
+this -- where a record is the first part of a split, what arrives in the
+window is more of the same hand.
+
+### 32.2 What the fault MEANS now, and what it must not say
+
+The sweep, the button and the deal all witness that the HAND ended. None of
+them witnesses that the board was three cards when it did, because a stalled
+read looks exactly like a hand that ended on the flop. So presence keeps the
+conservative answer -- `unconcluded` is unchanged and still truncates it, so a
+later street is None and not "never came" -- and `closed` stays on
+`unconcluded` too. The recovered hands count in VPIP and PFR, which never
+asked about the turn, and contribute None rather than a fabricated 0 to Saw
+Turn, Fold Turn and WTSD. Writing False there is the bias CLAUDE.md's
+occlusion rule exists to stop, and it is the whole reason the OUTCOME tag was
+introduced.
+
+`_validity` therefore takes `showed_ending` from `_hand` rather than
+recomputing it. A caller with no frames beside the record -- a synthetic hand,
+or one read back off an artifact -- gets the conservative answer, which is
+what every caller got before.
+
+### 32.3 The result worth acting on: 1262 faults bought 405 clean hands
+
+Two out of three hands freed from this fault are still held back by something
+else. That is not a disappointment, it is the next instruction: the clean
+count is no longer gated on endings, and whatever those hands are now stuck on
+is the top of the ranking. `scripts/clean_census.py` takes `*.notes.jsonl.gz`
+as well as a folder for exactly this -- given notes it REPLAYS them, so the
+per-fault and sole-reason ranking is of the code in the checkout rather than
+of the parser that wrote the artifacts. Rank first, then repair.
+
+## 33. The "[9]" that cost a quarter of every recording (2026-12-13)
+
+### 33.1 The symptom nobody had looked at
 
 A table session is one sitting at one table and should run for dozens of
 hands. The corpus held 1618 of them across 23 recordings, **1075 holding
@@ -3023,7 +3106,7 @@ Over half the sessions in the corpus were fiction.
     4-10                  131     719            83
     11+                    65    2431           536
 
-### 32.2 The cause, and it is not the OCR
+### 33.2 The cause, and it is not the OCR
 
 On the worst recording, 17328 of 67761 window reads -- 26% -- carried no
 TableId. Their stored title text:
@@ -3044,7 +3127,7 @@ long.
 since it was measured moving while a table is open. The parser was refusing
 titles for a field it then threw away.
 
-### 32.3 The fix: three votes and a re-read
+### 33.3 The fix: three votes and a re-read
 
 1. **The bracket is optional** (`railbird/title.py`). The price, refused where
    it shows: a line cut MID-number now parses, and "$0.10 / $0" divided two
@@ -3064,7 +3147,7 @@ titles for a field it then threw away.
    touched. 16575 titles re-read on one recording, 23 recordings rebuilt in
    four minutes.
 
-### 32.4 Measured, whole corpus, before and after
+### 33.4 Measured, whole corpus, before and after
 
                         before    after
     hands                 5010     4749      -261 fragments
@@ -3081,7 +3164,7 @@ one-hand session is still carrying whatever else was wrong with it; what the
 longer sessions buy is the button chain every positional stat hangs off.
 573 one-hand sessions remain and nobody has looked at those yet.
 
-### 32.5 The rate question, settled in the other direction too
+### 33.5 The rate question, settled in the other direction too
 
 `scripts/fps_above_8.py` over a 900s slice, 71 hands: 12 fps buys no clean
 hands and 16 loses one, both CUT the opportunity counts (633 VPIP spots at 8,
