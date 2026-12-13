@@ -4,6 +4,7 @@ No pixels. Every case here is one the real 60-frame slice actually produced,
 reduced to the smallest sequence that reproduces it.
 """
 
+import copy
 import sys
 from pathlib import Path
 
@@ -1658,4 +1659,21 @@ def test_a_record_that_never_saw_a_deal_contradicts_nothing():
     # But if the later record never saw the cards go out, it may be the same
     # hand, and the pair says nothing about either button.
     assert refused([True, False], 1) == []
+    # Only the CONTRADICTION is suppressed, never the confirmation: a disc that
+    # moved exactly one seat is evidence that something advanced, whoever dealt
+    # it, and the ambiguity is only in a step of zero. This is worth 78 of the
+    # 247 all-neutral refusals that remain -- pairs whose later record saw no
+    # deal and whose disc still moved one seat.
+    #
+    # It takes three records to see, because a hand is refused only when
+    # NOTHING confirms it: the middle one is two seats on from its left
+    # neighbour, which corroborates nothing, and one seat before its right
+    # neighbour, which does -- and that right neighbour never saw a deal.
+    three = hands + [copy.deepcopy(hands[1])]
+    for h, seat in zip(three, (1, 3, 4)):
+        h.occlusions = [o for o in h.occlusions if o.region != "button"]
+        h.button_seat = seat
+    _audit_buttons(three, [True, True, False])
+    middle = [o for o in three[1].occlusions if o.region == "button"]
+    assert not middle, [o.cost for o in middle]
     print("button audit             ok (no deal, no contradiction)")

@@ -1070,8 +1070,14 @@ def _audit_buttons(hands: list[Hand], dealt: list[bool] | None = None) -> None:
         # one hand split in two, the repair is in the boundaries; here the
         # honest answer is that the button is UNCORROBORATED, which carries no
         # flag, rather than contradicted.
-        if not b_dealt:
-            return None
+        # Only the CONTRADICTION is suppressed, not the confirmation. A disc
+        # that moved exactly one seat is positive evidence that something
+        # advanced, whoever dealt it, and the ambiguity is only in a step of
+        # ZERO -- which reads the same whether the pair is one hand or a
+        # misread. Suppressing both is measurable: with it, "step becomes one
+        # over the later seating" rose from 3 hands to 78 of the 247
+        # all-neutral refusals left, which are pairs whose later record saw no
+        # deal and whose disc still moved one seat.
         # The ring is the LATER hand's seating, not the union of the two.
         # GG assigns the button by who is sitting when the cards go out, so a
         # seat occupied in the earlier hand and empty in the later one is one
@@ -1094,7 +1100,7 @@ def _audit_buttons(hands: list[Hand], dealt: list[bool] | None = None) -> None:
         if moved == 1:
             return "confirm"
         if moved == 0:
-            return "contradict"
+            return "contradict" if b_dealt else None
         return "neutral"
 
     for n, h in enumerate(hands):
