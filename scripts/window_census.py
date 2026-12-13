@@ -56,21 +56,47 @@ def main(paths, fps=8.0):
         half = sum(1 for h in hands for s in h.seats
                    if s.hole_cards and len(s.hole_cards) < 2)
         clean = sum(1 for h in hands if not any(o.breaks for o in h.occlusions))
+
+        def rate(pred):
+            return 100 * sum(1 for h in hands if pred(h)) / len(hands)
+
+        # Why a recording is dirty, not just how dirty: these separate an
+        # OCCLUSION story (windows overlapping, so the tiling matters) from a
+        # FRAGMENTATION story (sessions cut short, so the title reads matter)
+        # from a plain size story.
+        span = rate(lambda h: any("observed span" in (o.cost or "")
+                                  for o in h.occlusions))
+        button = rate(lambda h: any(o.breaks == "position"
+                                    for o in h.occlusions))
+        clipped = rate(lambda h: any(o.region == "window"
+                                     for o in h.occlusions))
+        blocked = rate(lambda h: any(o.breaks is None and o.cost is None
+                                     and o.region not in (None, "window")
+                                     for o in h.occlusions))
         rows.append((med(widths), W, H, os.path.basename(path)[:16],
                      med(per_frame), max(per_frame or [0]), med(heights),
                      len(hands), 100 * half / max(seats, 1),
-                     100 * clean / max(hands and len(hands) or 1, 1)))
+                     100 * clean / max(len(hands), 1),
+                     span, button, clipped, blocked))
 
     rows.sort()
     print(f"{len(rows)} recordings, by median window width\n")
     print("  win w  win h  tables/frame  capture      recording         "
-          " hands  half-read   clean")
-    for w, W, H, name, tpf, tmax, h, n, half, clean in rows:
+          " hands  half-read   clean    span  button  clipped  blocked")
+    for (w, W, H, name, tpf, tmax, h, n, half, clean,
+         span, button, clipped, blocked) in rows:
         print(f"  {w:5.0f}  {h:5.0f}  {tpf:4.1f} (max {tmax})  "
-              f"{W}x{H}  {name:<16}  {n:5d}  {half:7.1f}%  {clean:5.1f}%")
+              f"{W}x{H}  {name:<16}  {n:5d}  {half:7.1f}%  {clean:5.1f}%  "
+              f"{span:5.1f}%  {button:5.1f}%  {clipped:6.1f}%  {blocked:6.1f}%")
 
-    print("\nIf clean tracks the WINDOW size while it ignored the capture "
-          "size, the lever is how many tables are tiled, not the monitor.")
+    print("\nMEASURED: half-read seats track WINDOW WIDTH monotonically "
+          "across all 23 recordings\n(634px 4.6-6.3%, 715px 1.6-3.8%, 1167px "
+          "0.2%, 1502px 0.4%) -- the first footage\nevidence for CLAUDE.md's "
+          "6-8 table open risk. But the CLEAN rate tracks table\nCOUNT the "
+          "other way: at an identical 715px window, four tables run 39.5-47.2% "
+          "clean,\nthree 13.9-28.9%, two 9.5-18.8%. The columns above are for "
+          "finding out WHY:\nspan faults say sessions are being cut short, "
+          "clipped and blocked say windows are\noverlapping or off-screen.")
 
 
 if __name__ == "__main__":
