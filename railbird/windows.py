@@ -173,19 +173,25 @@ def _blob_candidates(mask: np.ndarray) -> list[tuple[int, int, int]]:
     documented area/width filters can only be applied after that.
     """
     n, _, stats, centroids = cv2.connectedComponentsWithStats(mask, connectivity=8)
+    if n <= 1:
+        return []
+    # Filtered with numpy rather than a Python loop over every component. A
+    # real frame's red mask holds thousands of them -- anything reddish
+    # anywhere on the desktop, card pips included -- and all but a handful
+    # fail on area alone. Same components, same order, same survivors.
+    w = stats[1:, cv2.CC_STAT_WIDTH]
+    h = stats[1:, cv2.CC_STAT_HEIGHT]
+    area = stats[1:, cv2.CC_STAT_AREA]
+    keep = ((area >= CAND_AREA_MIN) & (area <= CAND_AREA_MAX)
+            & (w >= CAND_WIDTH_MIN) & (w <= CAND_WIDTH_MAX) & (h > 0))
+    idx = np.flatnonzero(keep)
+    if idx.size:
+        ratio = w[idx] / h[idx]
+        idx = idx[(ratio >= ASPECT_MIN) & (ratio <= ASPECT_MAX)]
     out = []
-    for i in range(1, n):
-        w = stats[i, cv2.CC_STAT_WIDTH]
-        h = stats[i, cv2.CC_STAT_HEIGHT]
-        area = stats[i, cv2.CC_STAT_AREA]
-        if not (CAND_AREA_MIN <= area <= CAND_AREA_MAX):
-            continue
-        if not (CAND_WIDTH_MIN <= w <= CAND_WIDTH_MAX):
-            continue
-        if h == 0 or not (ASPECT_MIN <= w / h <= ASPECT_MAX):
-            continue
-        cx, cy = centroids[i]
-        out.append((int(round(cx)), int(round(cy)), int(w)))
+    for i in idx:
+        cx, cy = centroids[i + 1]
+        out.append((int(round(cx)), int(round(cy)), int(w[i])))
     return out
 
 

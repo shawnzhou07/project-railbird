@@ -172,3 +172,45 @@ def test_the_banded_bottom_edge_scan_answers_what_the_whole_band_did():
             f, left, right, title_bottom)
         checked += 1
     print(f"banded bottom edge       ok ({checked} randomised frames agree)")
+
+
+def test_blob_filtering_keeps_the_same_components_the_loop_kept():
+    """The traffic-light blob filter runs in numpy, not a Python loop.
+
+    A real frame's colour mask is mostly speckle -- anything reddish anywhere
+    on a desktop -- and every one of those is a connected component that the
+    old loop visited to reject on area. Pinned against that loop: same
+    survivors, same order, including the h == 0 guard.
+    """
+    import cv2
+
+    from railbird.windows import (ASPECT_MAX, ASPECT_MIN, CAND_AREA_MAX,
+                                  CAND_AREA_MIN, CAND_WIDTH_MAX,
+                                  CAND_WIDTH_MIN, _blob_candidates)
+
+    def by_loop(mask):
+        n, _, stats, cent = cv2.connectedComponentsWithStats(mask, connectivity=8)
+        out = []
+        for i in range(1, n):
+            w = stats[i, cv2.CC_STAT_WIDTH]
+            h = stats[i, cv2.CC_STAT_HEIGHT]
+            area = stats[i, cv2.CC_STAT_AREA]
+            if not (CAND_AREA_MIN <= area <= CAND_AREA_MAX):
+                continue
+            if not (CAND_WIDTH_MIN <= w <= CAND_WIDTH_MAX):
+                continue
+            if h == 0 or not (ASPECT_MIN <= w / h <= ASPECT_MAX):
+                continue
+            cx, cy = cent[i]
+            out.append((int(round(cx)), int(round(cy)), int(w)))
+        return out
+
+    rng = np.random.default_rng(3)
+    for density in (0.0, 0.002, 0.02):
+        mask = (rng.random((400, 600)) < density).astype(np.uint8) * 255
+        for _ in range(25):                  # blobs that survive the filter
+            cv2.circle(mask, (int(rng.integers(0, 600)), int(rng.integers(0, 400))),
+                       int(rng.integers(2, 20)), 255, -1)
+        assert _blob_candidates(mask) == by_loop(mask), density
+    assert _blob_candidates(np.zeros((40, 40), np.uint8)) == []
+    print("blob filter              ok (same survivors as the loop)")
