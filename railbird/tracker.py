@@ -1209,8 +1209,18 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
     # Two frames are required where there are two, since a board that is
     # present at the deal is a misread and will not repeat, while a real board
     # cannot shrink once it is out.
+    #
+    # And the same principle run the other way, which is the repair here: being
+    # at the session's edge is a fact about the RECORDING, not about the
+    # record. A first record that opens on empty felt and then shows the cards
+    # go out holds its own beginning, and `deals` below is that evidence -- the
+    # very signal `hand_boundaries` places a boundary on. Where no deal was
+    # observed the edge stands, since nothing then says the start was seen.
+    deals = sorted(_deal_indices(_lit_series(tables)))
     if tables[0].board and (len(tables) < 2 or tables[1].board):
         truncated_start = True
+    elif truncated_start and deals:
+        truncated_start = False
 
     # The button is read from the frames at and after this hand's DEAL, not
     # from the whole record. A record begins at the sweep -- that is where
@@ -1246,7 +1256,6 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
     # it did before any of this. Two settled values mean two hands in one
     # record, which the RECORD fault below reports; there is nothing to choose
     # between them here.
-    deals = sorted(_deal_indices(_lit_series(tables)))
     from_deal = tables[deals[0]:] if deals else tables
     hold = _frames(BUTTON_HOLD_S, fps)
     settled_buttons = {b for b in _stable_buttons(
@@ -1362,6 +1371,15 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
     rises = [n for n in _lit_series([o.table for o in nxt]) if n > end_lit]
     dealt = len(rises) >= PRESENCE_MIN_FRAMES
     showed_ending = not unconcluded or (swept and settled) or moved or dealt
+    # A LAST record that showed its ending did not end after the observed span.
+    # Same principle as the start: the flag was positional, so the final hand
+    # of every table session carried it whether or not anything was missing
+    # from it, and a hand that reached a five-card board or left one player
+    # holding cards is missing nothing. `swept`, `moved` and `dealt` all read
+    # frames AFTER the record, of which a final record has none, so what this
+    # can clear is exactly the hand that concluded inside its own span.
+    if truncated_end and showed_ending:
+        truncated_end = False
     # The two are deliberately NOT the same value, and conflating them would
     # undo the reason the OUTCOME tag exists. A sweep right after the record
     # says the HAND ended; it does not say the board was 3 when it did, since
