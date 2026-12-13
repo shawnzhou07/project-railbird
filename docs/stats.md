@@ -3439,3 +3439,63 @@ audit did not move — 1290 -> 1296 hands, contradict shape 979 (75.9%) -> 980
 refuses a stale post-deal read, and the 979 contradicting records are not
 waiting on a threshold.** Whatever the button flag is, it is not this, and it
 is not `d94ecbf`'s guard either: the row has not moved a hand all day.
+
+## 35. The button flag was two thirds a boundary problem (2026-12-13)
+
+Clean hands **1217 (25.6%) -> 1395 (29.4%)** on the same 23 recordings, by
+asking a different question. Section 34.6 records the two repairs that failed
+first; this is why they could not have worked.
+
+### 35.1 What the same-button pairs are
+
+Three quarters of the audit's refusals are an adjacent pair of records reading
+the SAME button, which two real consecutive hands never do. `step0_census.py`
+sorts the 534 pairs by what the two records look like:
+
+    bucket                                        pairs   sole   median frames
+    a fragment (no deal observed in one of them)    366    340             212
+    unexplained (two whole hands, next seat taken)  150    150             174
+    seat turnover (next seat not dealt in B)         12     11             394
+    one hand twice (no deal, nothing played in B)     4      3              34
+    never played (no board, no action, no money)      2      1             141
+
+`sole` counts hands, two per pair, whose only demoting fault is this one.
+
+Two candidate explanations died here. **"Never played" is 2 pairs of 534** --
+the idea that the audit was refusing good hands in bulk because the button
+correctly held over a cancelled hand -- and the bucket is genuinely empty
+rather than hidden upstream (0 of the 366 fragment pairs are also unplayed).
+And the fragments are NOT slivers: a 212-frame median is a full-length record.
+
+### 35.2 The rule: a record that never saw a deal contradicts nothing
+
+"The button advances once per hand" says something only if the later record IS
+the next hand, and the evidence for that is its own deal. A record that never
+saw the cards go out may be the SAME hand as its neighbour, in which case
+reading the same button is correct and the pair is no evidence about either
+button. The audit was reading a boundary problem as a button problem and
+refusing both hands of the pair for it; where the record really is one hand
+split in two, the repair belongs to `hand_boundaries`.
+
+MEASURED (eb94d54): button refusals **1290 -> 857**, contradict 979 -> 587,
+all-neutral flat at 247, step-0 pairs 1030 -> 630. Clean **1217 -> 1395**.
+
+This is also why 34.6's two attempts could not move the audit from inside the
+records: for two thirds of these pairs there is no post-deal window to vote
+over or to settle in.
+
+### 35.3 Two in three freed hands are held by the next flag, again
+
+433 hands left the button flag and **178 became clean**. No carrying count
+rose anywhere; what rose is every SOLE column -- hole cards 383 -> 441,
+no-action 28 -> 69, ends-after 182 -> 205, settles-in-N 30 -> 42 -- which is
+masking lifting, not regression. Those hands were always faulty and the button
+flag stood in front of the fault. Same pattern as 32.3 and the span work: the
+clean count is gated by whatever is next, so rank again after every repair.
+
+The lead the census now shows: **"step becomes one over the later seating"
+went 3 -> 78** of the 247 remaining all-neutral refusals. Those are pairs whose
+later record saw no deal but whose disc still moved exactly one seat -- a step
+of one is positive evidence that something advanced, whoever dealt it, so
+suppressing the CONTRADICTION for a no-deal pair should not also suppress the
+CONFIRMATION.
