@@ -165,27 +165,84 @@ def cmd_rebuild(args) -> int:
     downstream of the pixels can be applied to an already-parsed recording
     for the cost of a gunzip.
     """
-    from .pipeline import rebuild
+    from .pipeline import rebuild, rebuild_capture
 
-    targets = sorted(Path(args.notes).glob("*.notes.jsonl.gz")) \
-        if Path(args.notes).is_dir() else [Path(args.notes)]
+    root = Path(args.notes)
+    targets = sorted(root.glob("*.notes.jsonl.gz")) if root.is_dir() \
+        else [root]
     if not targets:
         print(f"no notes files in {args.notes}", file=sys.stderr)
         return 1
+
+    # Recordings are rebuilt in CAPTURES -- the files of one playing session,
+    # which is often several, because the recording gets stopped and started
+    # again. Only a whole capture can join a table across that seam, since the
+    # join needs both sides visible at once, exactly as corpus-wide identity
+    # does (pipeline.relink).
+    captures = _captures(root, targets, args)
     total = 0
-    for notes in targets:
-        out = replay_artifact(notes) if args.out is None else Path(args.out)
-        result, report = rebuild(notes, out=out, link_players=not args.no_link)
+    for capture in captures:
+        if len(capture) == 1 and capture[0].started_at is None:
+            notes = capture[0].notes
+            out = replay_artifact(notes) if args.out is None else Path(args.out)
+            result, report = rebuild(notes, out=out,
+                                     link_players=not args.no_link)
+            print(report.summary())
+            print(f"  {len(result.hands)} hands from {result.frames_read} "
+                  f"frames -> {out}")
+            total += len(result.hands)
+            continue
+        results, stitched, drift = rebuild_capture(
+            capture, out_dir=root if root.is_dir() else capture[0].notes.parent,
+            link_players=not args.no_link)
         # The drift report is printed before the counts, never after: a notes
         # file predates today's dataclasses by definition, and what it was
         # missing is part of reading everything below it.
-        print(report.summary())
-        print(f"  {len(result.hands)} hands from {result.frames_read} frames "
-              f"-> {out}")
-        total += len(result.hands)
+        for report in drift:
+            print(report.summary())
+        for seam in stitched.seams:
+            print(f"  joined {seam.describe()}")
+        for refusal in stitched.refused:
+            print(f"  not joined -- {refusal}")
+        for rec in capture:
+            result = results[rec.video_id]
+            print(f"  {len(result.hands)} hands from {result.frames_read} "
+                  f"frames -> {rec.video_id}.jsonl")
+            total += len(result.hands)
     if len(targets) > 1:
-        print(f"{total} hands from {len(targets)} recordings")
+        print(f"{total} hands from {len(targets)} recordings in "
+              f"{len(captures)} captures")
     return 0
+
+
+def _captures(root: Path, targets: list[Path], args) -> list[list]:
+    """Group the notes files to rebuild into captures.
+
+    Falls back to one capture per file -- today's behaviour exactly -- when
+    there is no database to read the recording clocks from, or when stitching
+    is switched off. Says so rather than silently doing less.
+    """
+    from . import stitch
+    from .db.load import connect, recordings
+
+    if args.no_stitch:
+        return [[stitch.Recording(video_id=p.name.split(".")[0], notes=p)]
+                for p in targets]
+    db = Path(args.db) if args.db else (root if root.is_dir() else root.parent) \
+        / "railbird.db"
+    if not db.exists():
+        print(f"no database at {db}: rebuilding each recording on its own, so "
+              f"a table split across two recordings stays split", file=sys.stderr)
+        return [[stitch.Recording(video_id=p.name.split(".")[0], notes=p)]
+                for p in targets]
+    conn = connect(db)
+    try:
+        known = {r.notes: r for r in recordings(conn, db.parent)}
+    finally:
+        conn.close()
+    wanted = [known.get(p) or stitch.Recording(video_id=p.name.split(".")[0],
+                                               notes=p) for p in targets]
+    return stitch.capture_groups(wanted)
 
 
 def replay_artifact(notes: Path) -> Path:
@@ -484,6 +541,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out", help="artifact to write (default: beside the notes)")
     p.add_argument("--no-link", action="store_true",
                    help="skip opponent identity resolution (registry.py seam)")
+    p.add_argument("--db", help="database to read each recording's start time "
+                                "from, so a table can be joined across a "
+                                "recording that stopped and restarted "
+                                "(default: railbird.db beside the notes)")
+    p.add_argument("--no-stitch", action="store_true",
+                   help="rebuild each recording on its own, never joining a "
+                        "table across two of them")
     p.set_defaults(func=cmd_rebuild)
 
     p = sub.add_parser("render", help="print a hand as text")

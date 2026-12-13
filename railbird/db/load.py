@@ -7,6 +7,7 @@ rebuilds because they cannot be regenerated from any parse.
 
 from __future__ import annotations
 
+import datetime as dt
 import sqlite3
 from pathlib import Path
 
@@ -377,3 +378,43 @@ def _load_hand(conn, hand: Hand, seen_videos: set[str], seen_sessions: set[str])
             "INSERT INTO evidence (hand_id, path, frame, region, field) VALUES (?,?,?,?,?)",
             (hand.hand_id, e.path, e.frame, e.region, e.field),
         )
+
+
+def recordings(conn: sqlite3.Connection, out_dir) -> list:
+    """Every notes file in `out_dir`, with the clock off its `videos` row.
+
+    Stitching a table across a recording that stopped and restarted needs to
+    know when each file was made (railbird/stitch.py), and the only clock this
+    project trusts is the container's creation_time -- which `probe` reads at
+    ingest and nothing writes into the notes. So it is read back from the
+    database here.
+
+    That is the derived layer feeding the canonical one, which is the wrong
+    direction, and it is bounded deliberately: `started_at` is a fact about
+    the FILE, not about the parse, nothing is inferred from it that the notes
+    could have carried, and a recording whose row is missing simply gets no
+    clock and is never joined to anything. Writing it into the notes header
+    would be better and would also mean no existing recording could be
+    stitched without a re-parse -- which is the one thing this must not need.
+    """
+    from pathlib import Path
+
+    from ..stitch import Recording
+
+    rows = {r["video_id"]: r for r in conn.execute(
+        "SELECT video_id, started_at, duration_s FROM videos")}
+    out = []
+    for notes in sorted(Path(out_dir).glob("*.notes.jsonl.gz")):
+        video_id = notes.name.split(".")[0]
+        row = rows.get(video_id)
+        started = None
+        if row is not None and row["started_at"]:
+            try:
+                started = dt.datetime.fromisoformat(
+                    str(row["started_at"]).replace("Z", "+00:00"))
+            except ValueError:
+                started = None
+        out.append(Recording(
+            video_id=video_id, notes=notes, started_at=started,
+            duration_s=float((row["duration_s"] if row else 0.0) or 0.0)))
+    return out

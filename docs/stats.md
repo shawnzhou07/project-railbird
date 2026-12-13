@@ -3317,3 +3317,101 @@ because the windows grow past the recording. The `blocked` column sits at
 
 **What to tell Shawn: fit every table window inside the recorded region, and
 record tall.** That is the whole capture-side finding.
+
+## 35. One playing session, several files: the seam, and the money that proves it (2026-12-13)
+
+A recording gets stopped and started again while the table carries on. Rebuilt
+one file at a time the seam reads as the end of a table session, and four
+separate things break on it, none of them a fact about the game:
+
+- the hand in progress is cut in two and both halves are flagged;
+- the last hand before the stop has no successor, and `pots.attribute` reads
+  the payout from the NEXT hand's opening stacks, so nobody is paid;
+- `_audit_buttons` has nothing to check the edge hands against;
+- `hand_no` restarts at 1 in the middle of a session that never ended.
+
+`railbird/stitch.py` joins the spans. The join is a rebuild, not a re-parse:
+everything it needs is in `out/*.notes.jsonl.gz`, so `railbird rebuild out/`
+and the web app's Rebuild both do it for the cost of a gunzip, and no
+recording has to be ingested again. `pipeline.rebuild_capture` is the entry
+point and takes a CAPTURE -- the files of one playing session -- because the
+join needs both sides of the seam visible at once, for the same reason
+`relink` is corpus-wide.
+
+### 35.1 The test is that a completed hand pays somebody
+
+Time cannot settle it. A two-minute seam may hold three hands played off
+camera, and joining those spans invents a `hand_no` sequence and a button
+cycle the footage never saw -- worse than the broken seam, because nothing
+downstream could tell.
+
+What settles it is the money channel, which is continuous where the badge
+channel is a lower bound. Across a seam in which no hand finished, no seat's
+stack can have RISEN: bets only take chips away. So any seat holding more
+after the seam than before it is proof that a pot was awarded in the gap, and
+the spans are left apart. Falling stacks are the opposite -- that is the hand
+in progress being bet, which is exactly the case the join exists for -- so
+they must not read as a refusal, and a test pins it.
+
+The time bound (`STITCH_GAP_S`, 10 minutes) is therefore secondary, a guard
+against the absurd rather than the test. The identity of the table (from the
+title, as everywhere else) and the same names in the same seats corroborate;
+names are OCR of 30px text, so they vote -- two seats agreeing and more
+agreement than disagreement -- rather than veto.
+
+The within-recording rule is untouched. Leaving a table and rejoining it in
+the same recording stays a NEW session (CLAUDE.md): there the gap is the
+user's own doing and hands certainly were played in it.
+
+### 35.2 MEASURED: the corpus holds no such seam at all
+
+`scripts/stitch_census.py`, 23 recordings, notes only, nothing decoded. It
+prints every pair of recordings adjacent in wall clock and, per table seen on
+both sides, the seam, the roster agreement and the stack agreement.
+
+**The tightest seam in the whole corpus is 1,727s -- 29 minutes.** The four
+shortest are 29-38 minutes. Not one of the 23 files is a stop-and-restart of
+another, so the join fires zero times on today's footage and recovers zero
+hands. That is the honest number, and the feature is landed for the footage
+shawn is about to upload rather than on the strength of a measurement.
+
+One row is worth keeping, because it is the shape the join must refuse:
+`a9a92531fc3e24e4 -> e638a92a8c08fedf` on Purple 15, 6 of 8 seats the same
+name and 5 of 6 stacks unmoved TO THE CENT -- across a 4,330s seam. That is
+the same lineup still sitting there an hour later, and whatever those stacks
+say, 72 minutes of hands went unobserved. `STITCH_GAP_S` is what refuses it,
+and `test_a_long_seam_is_refused_even_when_everything_agrees` pins that shape
+so a later tuning cannot quietly admit it.
+
+The rest of the seams disagree on everything: 0 same-name seats and 0 unmoved
+stacks on most of them. Read that as corroboration of the clock rather than as
+a measurement of the OCR -- at 12 observations deep into a session edge the
+name read is at its least settled -- but it points the same way as the gaps.
+
+### 35.3 What a hand keeps when its session spans two files
+
+`Observation.video_id` carries the recording each frame was read from, so a
+stitched session is one table session drawn from two files while every hand is
+still attributed to the file it was read from. Consequences:
+
+- the artifacts stay per-recording and canonical; `rebuild_capture` writes one
+  per video, as before;
+- `t_ms` is left exactly as read, because it means "where in the SOURCE video"
+  and is what `truth/` keys a hand on. The one record that spans the seam is
+  timed against the file it STARTS in; a min/max over both clocks would place
+  it at a moment neither video has;
+- the frame index continues across the seam, spaced by the real gap in frames,
+  so every wall-clock tolerance in the tracker reads the seam as the pause it
+  was and not as a jump cut;
+- `table_sessions.video_id` names the file the session began in. A joined
+  session therefore has hands whose `video_id` differs from their session's,
+  which is new, and it is why that column must not be read as "the recording
+  this hand came from" -- `hands.video_id` is.
+
+`started_at` comes off the `videos` row (`db.load.recordings`), which is the
+derived layer feeding the canonical one and is the one ugly part of this. It
+is bounded: `started_at` is a fact about the FILE, nothing is inferred from it
+that the notes could have carried, and a recording without it is never joined
+to anything. Writing it into the notes header would be cleaner and would also
+mean no recording already parsed could be stitched without a re-parse -- which
+is the one thing this must not need.

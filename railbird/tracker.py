@@ -149,6 +149,14 @@ class Observation:
     # it means nothing once --fps changes between parses; t_ms is the only
     # figure that still points at the same moment (video.iter_frames).
     t_ms: int | None = None
+    # Which recording this frame was read from. The same as the session's
+    # video for every observation of an ordinary session, and NOT the same
+    # once a session is stitched across a recording that stopped and restarted
+    # (railbird/stitch.py): the span is then one table session drawn from two
+    # files, and each hand must still be attributed to the file it was read
+    # from, so the attribution rides on the observation rather than on the
+    # session.
+    video_id: str | None = None
 
 
 @dataclass
@@ -350,7 +358,7 @@ def table_sessions(states: list[FrameState], video_id: str,
             if better != t.table:
                 t = dataclasses.replace(t, table=better)
             by_key[t.table.key()].append(
-                Observation(fs.frame_index, t, fs.t_ms))
+                Observation(fs.frame_index, t, fs.t_ms, video_id=video_id))
 
     sessions: list[TableSession] = []
     for obs in by_key.values():
@@ -1201,7 +1209,16 @@ def _presence(reads, boards, final_board: int, truncated: bool
 def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
           truncated_end: bool, fps: float = 1.0, hero_seated: bool = True) -> Hand:
     start, end = g[0].frame, g[-1].frame
-    times = [o.t_ms for o in g if o.t_ms is not None]
+    # The recording this hand was read from -- the session's own, except in a
+    # session stitched across a stop and restart, where it is the file the
+    # record STARTS in (railbird/stitch.py).
+    video = g[0].video_id or session.video_id
+    # Timed against that file alone. `t_ms` means "where in the source video",
+    # and the one record that spans a seam holds frames from two files whose
+    # clocks have nothing to do with each other -- a min over both would place
+    # the hand at a moment neither video has.
+    times = [o.t_ms for o in g if o.t_ms is not None
+             and (o.video_id or video) == video]
     tables = [o.table for o in g]
 
     # A hand begins on empty felt, so a record whose own first frames already
@@ -1536,8 +1553,8 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
         ))
 
     hand = Hand(
-        hand_id=hand_id(session.video_id, session.table_session_id, start),
-        video_id=session.video_id,
+        hand_id=hand_id(video, session.table_session_id, start),
+        video_id=video,
         table_session_id=session.table_session_id,
         table=session.table,
         frame_start=start,

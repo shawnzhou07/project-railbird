@@ -501,8 +501,9 @@ def rebuild_corpus(paths: Paths, *, link_players: bool = True) -> dict:
     dataclasses by definition, and what it turned out to be missing is part
     of reading any number that comes out of it.
     """
-    from railbird.pipeline import rebuild as rebuild_notes
-    from railbird.cli import replay_artifact
+    from railbird.pipeline import rebuild_capture
+    from railbird.stitch import capture_groups
+    from railbird.db.load import recordings as _recordings
 
     notes = sorted(paths.out.glob("*.notes.jsonl.gz"))
     _set(state="running", done=0, total=len(notes), phase="starting",
@@ -515,21 +516,39 @@ def rebuild_corpus(paths: Paths, *, link_players: bool = True) -> dict:
     # processes end up rebuilding one SQLite file.
     with ingest_lock(paths, on_wait=lambda who: _set(
             phase=f"waiting for the ingest already running ({who})")):
+        # Rebuilt in CAPTURES, not one file at a time: a recording that was
+        # stopped and started again holds one playing session in several
+        # files, and a table is only joined across that seam by something
+        # that can see both sides (railbird/stitch.py).
+        conn = connect(paths.db)
+        try:
+            known = _recordings(conn, paths.out)
+        finally:
+            conn.close()
+        captures = capture_groups(known)
         drift = []
-        for i, path in enumerate(notes, 1):
-            _set(phase=f"replaying {path.name} ({i}/{len(notes)})")
+        done = 0
+        for i, capture in enumerate(captures, 1):
+            names = ", ".join(r.video_id[:8] for r in capture)
+            _set(phase=f"replaying {names} ({i}/{len(captures)} captures)")
             try:
-                _, report = rebuild_notes(path, out=replay_artifact(path),
-                                          link_players=link_players)
+                _, stitched, reports = rebuild_capture(
+                    capture, out_dir=paths.out, link_players=link_players)
             except Exception as exc:
                 # One unreadable notes file must not cost the other twenty-two,
                 # for the same reason one bad recording does not stop a batch.
-                drift.append(f"{path.name}: FAILED -- {exc}")
-                _set(done=i, drift=list(drift))
+                drift.append(f"{names}: FAILED -- {exc}")
+                done += len(capture)
+                _set(done=done, drift=list(drift))
                 continue
-            if report.dropped or report.truncated:
-                drift.append(report.summary())
-            _set(done=i, drift=list(drift))
+            for report in reports:
+                if report.dropped or report.truncated:
+                    drift.append(report.summary())
+            for seam in stitched.seams:
+                drift.append(f"joined across a recording break -- "
+                             f"{seam.describe()}")
+            done += len(capture)
+            _set(done=done, drift=list(drift))
         _set(phase="joining opponents across the corpus")
         conn = connect(paths.db)
         try:

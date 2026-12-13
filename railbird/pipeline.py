@@ -23,7 +23,8 @@ from .export import read_hands, write_hands
 from .frame import FrameState, read_frames
 from .model import Hand
 from .registry import Player, apply, link, observe, resolve
-from .tracker import TableSession, track
+from . import stitch
+from .tracker import TableSession, build_hands, table_sessions, track
 from .video import INGEST_FPS, VideoInfo, iter_frames, probe
 
 Progress = Callable[["ParseProgress"], None]
@@ -331,6 +332,89 @@ def rebuild(notes: str | Path, *, out: str | Path | None = None,
         players=players,
         frames_with_tables=sum(1 for s in states if s.tables),
         evidence_kept=0), report
+
+
+def rebuild_capture(recordings: list[stitch.Recording], *,
+                    out_dir: str | Path | None = None,
+                    fps: float = INGEST_FPS, link_players: bool = True
+                    ) -> tuple[dict[str, ParseResult], stitch.StitchReport,
+                               list[replay.Report]]:
+    """Rebuild several recordings TOGETHER, joining a table across their seams.
+
+    One playing session is not always one file: the recording gets stopped and
+    started again while the table carries on. Rebuilt one file at a time, the
+    seam reads as the end of a table session -- the hand in progress is cut in
+    two and flagged, the last hand before the stop has no successor to be paid
+    out of, and `hand_no` restarts in the middle of a session that never
+    ended. Rebuilt together, the spans are joined where the money says no hand
+    was played in the gap, and all of that falls out of `build_hands` as
+    normal. railbird/stitch.py is the decision; this is the plumbing.
+
+    Deliberately a REBUILD and not a parse: the whole join is downstream of the
+    frame, so it runs off the stored notes at the cost of a gunzip and no
+    recording has to be ingested again.
+
+    Returns one ParseResult per video_id -- each hand keeps the file it was
+    read from, so the artifacts stay per-recording and canonical -- plus the
+    stitch report and each recording's drift report.
+    """
+    per_recording: list[tuple[stitch.Recording, list[TableSession]]] = []
+    drift: list[replay.Report] = []
+    frames: dict[str, tuple[int, int]] = {}
+    empty: list[str] = []
+    for rec in recordings:
+        report = replay.Report(path=str(rec.notes))
+        states = list(replay.iter_states(rec.notes, report))
+        drift.append(report)
+        if not states:
+            # Skipped, not fatal. One unreadable notes file used to cost only
+            # itself, because recordings were rebuilt one at a time; it must
+            # not now cost the rest of its capture.
+            empty.append(rec.video_id)
+            continue
+        frames[rec.video_id] = (len(states),
+                                sum(1 for s in states if s.tables))
+        per_recording.append((rec, table_sessions(states, rec.video_id,
+                                                  fps=fps)))
+        # The FrameState wrappers are finished with; the TableStates inside the
+        # observations are what the tracker reads from here, and they are
+        # shared rather than copied. A capture is several recordings held at
+        # once, so this is the difference that keeps it to one recording's
+        # worth of frames plus the parsed spans.
+        del states
+
+    if not per_recording:
+        raise ValueError("no frame states in this capture; nothing to rebuild "
+                         "from: " + ", ".join(r.video_id for r in recordings))
+    sessions, stitched = stitch.stitch(per_recording, fps=fps)
+    for video_id in empty:
+        stitched.refused.append(f"{video_id}: no frame states in its notes, "
+                                f"so it was left out of this capture")
+    hands: list[Hand] = []
+    for session in sessions:
+        hands.extend(build_hands(session, fps=fps))
+    hands.sort(key=lambda h: (h.video_id, h.frame_start, h.table_session_id))
+    for h in hands:
+        h.parser_version = PARSER_VERSION
+    # Over the whole capture at once, which is strictly better than per file
+    # for the same reason `relink` exists -- and `relink` still supersedes it.
+    players = link(hands) if link_players else []
+
+    results: dict[str, ParseResult] = {}
+    for rec in recordings:
+        if rec.video_id not in frames:
+            continue
+        mine = [h for h in hands if h.video_id == rec.video_id]
+        read, with_tables = frames[rec.video_id]
+        if out_dir is not None:
+            write_hands(Path(out_dir) / f"{rec.video_id}.jsonl", mine)
+        results[rec.video_id] = ParseResult(
+            video=None,
+            sessions=[s for s in sessions if s.video_id == rec.video_id],
+            hands=mine, frames_read=read, players=players,
+            frames_with_tables=with_tables, evidence_kept=0)
+    return results, stitched, drift
+
 
 def relink(out_dir: str | Path) -> tuple[list[Hand], list[Player]]:
     """Re-resolve identity across EVERY artifact in `out_dir`, as one corpus.
