@@ -7,25 +7,30 @@ them, over the stored per-frame notes, so the fix is aimed rather than tuned:
 
     python scripts/ending_census.py ~/railbird-data/out/*.notes.jsonl.gz --fps 8
 
-Buckets, in the order they are decided:
+Buckets, in the order they are decided, and they follow the rule `_hand` now
+applies rather than a taxonomy of their own:
 
-  fragment        the record holds no voluntary action at all, or fewer than
-                  FRAGMENT frames. There is nothing here to end.
-  swept           the felt CLEARS within SWEEP frames after the record ends.
-                  The hand did end, and on time -- what is missing is the
-                  last board card and so the winner, not the ending.
-  split           the record ends and the next one begins with no sweep
-                  between them, so the hand continues into the next record.
-                  This is a boundary fault, not a read fault.
-  dark            the record runs to the end of the session (nothing after
-                  it to say either way).
-  lit             neither: the felt neither clears nor is re-dealt, so the
-                  plates stayed lit over a boundary that fired for some other
-                  reason.
+  fragment        no voluntary action at all, or fewer than FRAGMENT frames.
+                  There is nothing here to end.
+  no board        the record never read a board card. The felt is empty in
+                  every frame of such a hand AND of whatever follows it, so a
+                  sweep cannot speak for it -- the same reason the boundary
+                  veto cannot (tracker.hand_boundaries). Unknowable from the
+                  board; it wants the money channel or a lit-count drop.
+  swept           cards on the felt at the record's end, none on it within
+                  SWEEP frames after. The hand DID end: what is missing is
+                  the last board card and the winner, not the ending. This is
+                  the bucket the repair clears, and only where the board was
+                  stable over the record's last TAIL frames.
+  redealt         no sweep, but more plates lit shortly after than at the
+                  end: a deal we cannot pair with a clearing of the felt.
+  dark            the record runs to the end of the session.
+  lit             none of the above: the felt neither cleared nor was
+                  re-dealt.
 
 Each bucket is reported with the board length it reached, because that says
-which repair it wants: 0 is a board never read at all, 3 or 4 is a street
-that went unread, and 5 cannot occur here by construction.
+which repair it wants: 3 or 4 is a street that went unread, and 5 cannot
+occur here by construction.
 """
 import collections
 import os
@@ -77,14 +82,16 @@ def main(paths, fps):
                 after = obs[end + 1:end + 1 + SWEEP] if end is not None else []
                 if not acted or span < FRAGMENT:
                     b = "fragment"
+                elif not hand.board:
+                    b = "no board"
                 elif not after:
                     b = "dark"
                 elif any(not o.table.board and not o.table.unread
-                         and lit_count(o.table) <= 1 for o in after):
+                         for o in after):
                     b = "swept"
                 elif any(lit_count(o.table) > lit_count(obs[end].table)
                          for o in after):
-                    b = "split"
+                    b = "redealt"
                 else:
                     b = "lit"
                 # For the swept bucket the repair on the table is to accept
@@ -121,8 +128,13 @@ def main(paths, fps):
 
 
 if __name__ == "__main__":
-    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    argv = sys.argv[1:]
     rate = 8.0
-    if "--fps" in sys.argv:
-        rate = float(sys.argv[sys.argv.index("--fps") + 1])
-    main(args, rate)
+    if "--fps" in argv:
+        i = argv.index("--fps")
+        rate = float(argv[i + 1])
+        # Drop the VALUE as well as the flag. It was only dropping the flag,
+        # so "8" arrived as a 24th file and the run died on it -- after five
+        # minutes of work, at the very end.
+        del argv[i:i + 2]
+    main([a for a in argv if not a.startswith("--")], rate)

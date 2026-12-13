@@ -1137,11 +1137,22 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
     # Accepted only where the board was being READ over the record's last
     # frames. A tail of unread or disagreeing frames means the board may have
     # moved on without us.
+    #
+    # A board of ZERO is not evidence of anything here, and this said it was.
+    # A hand that ended preflop shows empty felt in every frame of itself AND
+    # of whatever follows, so "the felt is empty afterwards" is trivially true
+    # and says nothing about an ending -- it is the same reason the boundary
+    # veto cannot speak for a preflop-only hand (see hand_boundaries). The
+    # sweep has to be a CHANGE: cards on the felt at the end of the record,
+    # none on it shortly after. MEASURED over 23 recordings: 104 of the 218
+    # hands that looked swept had never read a board card, so without this
+    # the rule would clear them on no evidence at all.
     tail = g[-TAIL_FRAMES:]
     settled = bool(tail) and not any(o.table.unread for o in tail) and all(
         len(o.table.board) == len(board) for o in tail)
-    swept = any(not o.table.board and not o.table.unread
-                for o in _after(session, end, _frames(SWEEP_S, fps)))
+    swept = bool(board) and any(
+        not o.table.board and not o.table.unread
+        for o in _after(session, end, _frames(SWEEP_S, fps)))
     showed_ending = not unconcluded or (swept and settled)
     # The two are deliberately NOT the same value, and conflating them would
     # undo the reason the OUTCOME tag exists. A sweep right after the record

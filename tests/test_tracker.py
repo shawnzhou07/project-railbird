@@ -879,6 +879,24 @@ def test_a_record_that_never_shows_the_hand_ending_knows_no_street_never_came():
     v, faults = _validity(stuck, False, False, showed_ending=True)
     assert v == "ok", (v, faults)
 
+    # A hand that never read a board cannot be cleared by empty felt. Every
+    # frame of a preflop-only hand shows empty felt, and so does every frame
+    # after it, so "the felt is empty afterwards" is trivially true there and
+    # is no evidence of an ending at all -- measured, 104 of the 218 hands
+    # that looked swept over 23 recordings had never read a board card. The
+    # sweep has to be a change: cards on the felt, then none.
+    pre = [_table(T1, pot=3.3, dealer=2, board=[],
+                  seats=[_hero(action="check", lit=True),
+                         _seat(6, "Villain", 40.0, lit=True)])] * 5
+    rows3 = lead + pre * 3 + [_table(T1, pot=1.5, dealer=3, board=[],
+                                     seats=[_hero(lit=True),
+                                            _seat(6, "Villain", 40.0,
+                                                  lit=True)])] * 5
+    mid = build_hands(table_sessions(_states(rows3), "vid")[0])[1]
+    assert not mid.board, mid.board
+    assert [o.breaks for o in mid.occlusions if o.breaks == OUTCOME], \
+        [(o.breaks, o.cost) for o in mid.occlusions]
+
     print("unconcluded record       ok (no street is known not to have come)")
 
 
