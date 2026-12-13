@@ -1605,3 +1605,57 @@ def test_the_edge_of_a_recording_is_not_a_hole_in_a_hand():
     costs = [o.cost or "" for o in hands[0].occlusions]
     assert not any("observed span" in c for c in costs), costs
     print("span faults              ok (asked of the record, not the edge)")
+
+
+def test_a_record_that_never_saw_a_deal_contradicts_nothing():
+    """"The button advances once per hand" says something only if the later
+    record IS the next hand, and the evidence for that is its own deal.
+
+    MEASURED (`scripts/step0_census.py`, 23 recordings): of the 534 pairs of
+    adjacent records reading the SAME button -- three quarters of every button
+    refusal -- 366 have no observed deal in one of the two, at a median record
+    length of 212 frames, so they are not slivers. 340 of those hands carry
+    this as their ONLY demoting fault. Where such a record is one hand split
+    in two, reading the same button is CORRECT, and the repair is in the
+    boundaries; the audit was reading a boundary problem as a button problem
+    and refusing both hands of the pair for it.
+
+    Two attempts to find a better button read inside the records themselves
+    were measured and refuted first (docs/stats.md 34.6), which is what
+    pointed here.
+    """
+    from railbird.tracker import _audit_buttons
+
+    fps = 8.0
+    rows = [_table(T1, pot=0.0, dealer=1, board=[], seats=_lit_seats(9, 0))] * 8
+    rows += [_table(T1, pot=3.3, dealer=1, board=[],
+                    seats=_lit_seats(9, 9))] * 20
+    rows += [_table(T1, pot=9.0, dealer=1, board=FLOP,
+                    seats=_lit_seats(9, 3))] * 20
+    rows += [_table(T1, pot=0.0, dealer=2, board=[],
+                    seats=_lit_seats(9, 0))] * 8
+    rows += [_table(T1, pot=3.3, dealer=2, board=[],
+                    seats=_lit_seats(9, 9))] * 20
+    rows += [_table(T1, pot=9.0, dealer=2, board=FLOP,
+                    seats=_lit_seats(9, 3))] * 20
+    hands = build_hands(table_sessions(_states(rows), "vid", fps=fps)[0],
+                        fps=fps)
+    assert len(hands) == 2, [(h.frame_start, h.frame_end) for h in hands]
+
+    def refused(dealt, second_button):
+        for h in hands:
+            h.occlusions = [o for o in h.occlusions if o.region != "button"]
+        hands[1].button_seat = second_button
+        _audit_buttons(hands, dealt)
+        return [h.hand_no for h in hands
+                if any(o.region == "button" for o in h.occlusions)]
+
+    # The pair as read: the disc moved one seat on, nothing is refused.
+    assert refused([True, True], 2) == []
+    # The same button in two records that each saw their own deal is not
+    # poker, and both ends of the pair are refused -- unchanged.
+    assert refused([True, True], 1) == [1, 2]
+    # But if the later record never saw the cards go out, it may be the same
+    # hand, and the pair says nothing about either button.
+    assert refused([True, False], 1) == []
+    print("button audit             ok (no deal, no contradiction)")

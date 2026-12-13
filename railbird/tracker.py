@@ -1014,7 +1014,8 @@ def build_hands(session: TableSession, *,
     # audit below and the pot attribution under it both read adjacency.
     for i, hand in enumerate(hands, 1):
         hand.hand_no = i
-    _audit_buttons(hands)
+    _audit_buttons(hands, [bool(_deal_indices(_lit_series([o.table for o in g])))
+                           for g in groups])
     # Who won each hand, from the stack every seat shows at the NEXT hand's
     # deal. It has to happen here rather than in `_hand`, because a hand's
     # own frames cannot show the pot being paid out -- the chips arrive after
@@ -1023,7 +1024,7 @@ def build_hands(session: TableSession, *,
     return hands
 
 
-def _audit_buttons(hands: list[Hand]) -> None:
+def _audit_buttons(hands: list[Hand], dealt: list[bool] | None = None) -> None:
     """Flag a button its neighbours contradict.
 
     The rules give an audit that needs no ground truth: within one table
@@ -1047,10 +1048,29 @@ def _audit_buttons(hands: list[Hand]) -> None:
     than as a contradiction in itself, and a hand with such a step on one side
     and a clean step on the other is left alone.
     """
-    def step(a: Hand, b: Hand) -> str | None:
+    saw_deal = dealt if dealt is not None else [True] * len(hands)
+
+    def step(a: Hand, b: Hand, b_dealt: bool) -> str | None:
         """What the pair (a, b) says about both their buttons, or None if the
         two cannot be compared at all."""
         if a.button_seat is None or b.button_seat is None:
+            return None
+        # "The button advances once per hand" only says something if `b` IS
+        # the next hand, and the evidence for that is `b`'s own deal: the
+        # frames where the cards go out. A record that never saw one may be
+        # the SAME hand as `a`, in which case reading the same button is
+        # correct and the pair is no evidence of anything.
+        #
+        # MEASURED (`scripts/step0_census.py`, 23 recordings): of the 534
+        # same-button pairs, 366 -- two thirds, 340 hands whose ONLY demoting
+        # fault is this one -- have no observed deal in one of the two, at a
+        # median record length of 212 frames, so they are not slivers. The
+        # audit was reading a boundary problem as a button problem and
+        # refusing both hands of the pair for it. Where the record really is
+        # one hand split in two, the repair is in the boundaries; here the
+        # honest answer is that the button is UNCORROBORATED, which carries no
+        # flag, rather than contradicted.
+        if not b_dealt:
             return None
         # The ring is the LATER hand's seating, not the union of the two.
         # GG assigns the button by who is sitting when the cards go out, so a
@@ -1078,9 +1098,9 @@ def _audit_buttons(hands: list[Hand]) -> None:
         return "neutral"
 
     for n, h in enumerate(hands):
-        checks = [c for c in (step(hands[n - 1], h) if n else None,
-                              step(h, hands[n + 1]) if n + 1 < len(hands)
-                              else None)
+        checks = [c for c in (step(hands[n - 1], h, saw_deal[n]) if n else None,
+                              step(h, hands[n + 1], saw_deal[n + 1])
+                              if n + 1 < len(hands) else None)
                   if c is not None]
         # A step of zero outranks any confirmation from the other side: the
         # button cannot stay put between two real hands, so one of the pair is
