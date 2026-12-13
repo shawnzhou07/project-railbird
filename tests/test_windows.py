@@ -129,3 +129,46 @@ if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_"):
             fn()
+
+
+def test_the_banded_bottom_edge_scan_answers_what_the_whole_band_did():
+    """The bottom-edge scan reads rows in bands and stops at the first hit.
+
+    Each row's test depends on that row alone, so banding cannot change the
+    answer -- but the whole point of the band is that it stops early, so the
+    equivalence is worth pinning rather than reasoning about. Checked against
+    the straight whole-band computation this replaced, over randomised frames
+    with uniform rows sprinkled at varied depths so the hit lands in the first
+    band, a later band, and not at all.
+    """
+    from railbird.windows import (BORDER_MIN_MEAN, BORDER_UNIFORMITY,
+                                  EDGE_INSET, _bottom_edge)
+
+    def whole_band(frame, left, right, title_bottom):
+        h = frame.shape[0]
+        x0 = min(left + EDGE_INSET, right)
+        x1 = max(right - EDGE_INSET, x0 + 1)
+        start = max(0, title_bottom)
+        if start >= h:
+            return None
+        rows = frame[start:, x0 : x1 + 1].mean(axis=2)
+        p10, p90 = np.percentile(rows, (10, 90), axis=1)
+        passes = (((p90 - p10) <= BORDER_UNIFORMITY)
+                  & (rows.mean(axis=1) >= BORDER_MIN_MEAN))
+        hit = np.flatnonzero(passes)
+        return int(start + hit[0]) if hit.size else None
+
+    rng = np.random.default_rng(7)
+    checked = 0
+    for _ in range(120):
+        h, w = int(rng.integers(200, 900)), int(rng.integers(400, 700))
+        f = rng.integers(0, 255, (h, w, 3), dtype=np.uint8)
+        for y in rng.choice(h, size=int(rng.integers(1, 6)), replace=False):
+            f[y, :] = int(rng.integers(30, 250))     # a uniform row, maybe bright
+        left = int(rng.integers(0, w // 3))
+        right = int(rng.integers(left + 150, w))
+        title_bottom = int(rng.integers(0, h))
+        assert _bottom_edge(f, left, right, title_bottom) == whole_band(
+            f, left, right, title_bottom)
+        checked += 1
+    print(f"banded bottom edge       ok ({checked} randomised frames agree)")

@@ -119,6 +119,11 @@ TITLE_TOL = 6            # per-channel tolerance for "same flat title-bar grey"
 BORDER_UNIFORMITY = 6    # p90-p10 of a border row
 BORDER_MIN_MEAN = 40     # a border row is brighter than table felt (~17-26)
 EDGE_INSET = 10          # ignore the window's own side chrome when row-scanning
+# Rows per band in the bottom-edge scan. 64 covers the usual hit (the border
+# sits ~20 rows under the title bar) in one pass, and costs ~1/25th of the
+# full-band work it replaces. Purely a cost knob: the answer is identical at
+# any band size.
+BOTTOM_EDGE_BAND = 64
 MIN_WINDOW_SIDE = 120    # below this an "extent" is a misread, not a window
 
 
@@ -298,18 +303,29 @@ def _bottom_edge(frame: np.ndarray, left: int, right: int, title_bottom: int,
         return None
     # From `start`, not from row 0: the rows above the title bar were averaged
     # and then thrown away, which is most of the frame.
-    band = frame[start:, x0 : x1 + 1].mean(axis=2)
+    #
     # Every row's percentiles in one numpy call, then the first row that
     # passes. The row-at-a-time loop this replaces asked numpy for two
     # percentiles of a thousand floats per row, ~1600 rows per window, which
     # profiled at 12.6% of the whole frame read -- all of it call overhead.
     # Same rows, same thresholds, same answer: verified identical over 127
     # frames.
-    rows = band
-    p10, p90 = np.percentile(rows, (10, 90), axis=1)
-    passes = ((p90 - p10) <= BORDER_UNIFORMITY) & (rows.mean(axis=1) >= BORDER_MIN_MEAN)
-    hit = np.flatnonzero(passes)
-    return int(start + hit[0]) if hit.size else None
+    #
+    # In BANDS of rows rather than all of them, because the answer is the
+    # FIRST row that passes and the window border sits a few rows under the
+    # title bar: the whole-band version partitioned ~1600x1100 float64s --
+    # 14 MB and ~40ms per window per frame -- to use row 20 of it. Each row's
+    # test depends only on that row, so banding cannot change the answer, and
+    # a window that is genuinely clipped still scans every row.
+    view = frame[start:, x0 : x1 + 1]
+    for top in range(0, view.shape[0], BOTTOM_EDGE_BAND):
+        rows = view[top : top + BOTTOM_EDGE_BAND].mean(axis=2)
+        p10, p90 = np.percentile(rows, (10, 90), axis=1)
+        passes = ((p90 - p10) <= BORDER_UNIFORMITY) & (rows.mean(axis=1) >= BORDER_MIN_MEAN)
+        hit = np.flatnonzero(passes)
+        if hit.size:
+            return int(start + top + hit[0])
+    return None
 
 
 def window_extents(frame: np.ndarray, lights, scale: float = 1.0):
