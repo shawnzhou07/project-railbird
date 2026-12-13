@@ -1605,3 +1605,44 @@ def test_the_edge_of_a_recording_is_not_a_hole_in_a_hand():
     costs = [o.cost or "" for o in hands[0].occlusions]
     assert not any("observed span" in c for c in costs), costs
     print("span faults              ok (asked of the record, not the edge)")
+
+
+def test_a_flicker_outvotes_nothing():
+    """The post-deal span is VOTED on, not asked to settle.
+
+    Asking it to settle -- one value holding for BUTTON_HOLD_S, which
+    `_stable_buttons` ends at any gap -- almost never succeeds on real footage,
+    so the post-deal read was computed and then thrown away: across 23
+    recordings the audit's refusals sat at 1290 hands whatever this block did,
+    and 979 of them are an adjacent record reading the SAME button, which is
+    not poker. Loosening the settle to two frames is REFUTED (see
+    BUTTON_HOLD_S): it settles on every flicker, reads one record as several
+    hands and halves the clean count, while still not moving the audit.
+
+    A modal is the right shape for a read whose measured failure mode is a
+    brief excursion to a neighbouring seat: the excursion is outvoted rather
+    than having to be absent. Here the disc is 2 for twenty frames with two
+    flickers to 3 inside them, and the long pre-deal span still shows the
+    previous hand's 1.
+    """
+    fps = 8.0
+    rows = [_table(T1, pot=14.0, dealer=1, board=FLOP + ["2d", "9s"],
+                   seats=_lit_seats(9, 2))] * 40
+    rows += [_table(T1, pot=3.3, dealer=1, board=[],
+                    seats=_lit_seats(9, 2))] * 60
+    for _ in range(2):
+        rows += [_table(T1, pot=3.3, dealer=2, board=[],
+                        seats=_lit_seats(9, 9))] * 10
+        rows += [_table(T1, pot=3.3, dealer=3, board=[],
+                        seats=_lit_seats(9, 9))] * 1
+    rows += [_table(T1, pot=9.0, dealer=2, board=FLOP,
+                    seats=_lit_seats(9, 3))] * 15
+    hand = build_hands(table_sessions(_states(rows), "vid", fps=fps)[0],
+                       fps=fps)[1]
+    assert hand.button_seat == 2, hand.button_seat
+    # And the flicker is not a second hand: that fault still asks for a settle,
+    # which a one-frame excursion cannot pass.
+    assert not [o for o in hand.occlusions
+                if o.cost and "more than one hand" in o.cost], [
+                    o.cost for o in hand.occlusions]
+    print("button by modal          ok (the excursion is outvoted)")
