@@ -1078,6 +1078,19 @@ def test_consecutive_hands_audit_each_others_buttons():
 
     # With no neighbour to ask, there is nothing to say.
     assert flagged([h(7)]) == []
+
+    # The ring is the LATER hand's seating. A seat that empties between hands
+    # is one the dealer correctly skips, and counting the step over the UNION
+    # of the two hands kept it in the ring and made that skip a step of two --
+    # refusing a hand for the dealer following the rules. Seat 3 leaves, so
+    # 2 -> 4 is one occupied seat on and the orbit stays confirmed.
+    assert flagged([h(1, (1, 2, 3, 4)), h(2, (1, 2, 3, 4)),
+                    h(4, (1, 2, 4)), h(1, (1, 2, 4))]) == []
+    # Measured: 43 of 333 all-neutral refusals over 23 recordings.
+
+    # It does not blunt the rule. With that seat still in its chair, the same
+    # buttons skip a live player and nothing is confirmed.
+    assert flagged([h(2, (1, 2, 3, 4)), h(4, (1, 2, 3, 4))]) == [0, 1]
     print("button audit             ok (blame localised to the odd hand)")
 
 

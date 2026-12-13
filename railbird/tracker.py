@@ -1007,8 +1007,22 @@ def _audit_buttons(hands: list[Hand]) -> None:
         two cannot be compared at all."""
         if a.button_seat is None or b.button_seat is None:
             return None
-        ring = sorted({s.seat for s in a.seats if s.dealt_in is not False}
-                      | {s.seat for s in b.seats if s.dealt_in is not False})
+        # The ring is the LATER hand's seating, not the union of the two.
+        # GG assigns the button by who is sitting when the cards go out, so a
+        # seat occupied in the earlier hand and empty in the later one is one
+        # the button correctly skips -- and in the union it stayed in the
+        # ring, turning that skip into a step of two. A step of two
+        # corroborates nothing, so the hand was refused for the dealer
+        # following the rules. The earlier button is kept in the ring even
+        # when that player has left, or the two could not be compared at all.
+        #
+        # MEASURED over 23 recordings: 43 of the 333 all-neutral refusals
+        # become a step of exactly one under this. Small, and it is the right
+        # rule rather than a tuning -- the bulk of the audit's refusals are
+        # step ZERO (1026 pairs), which is a boundary question and not this
+        # one.
+        ring = sorted({s.seat for s in b.seats if s.dealt_in is not False}
+                      | {a.button_seat})
         if a.button_seat not in ring or b.button_seat not in ring:
             return None
         moved = (ring.index(b.button_seat) - ring.index(a.button_seat)) % len(ring)
