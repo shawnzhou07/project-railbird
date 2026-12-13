@@ -75,6 +75,14 @@ POT_RESET_FACTOR = 1.5
 # exposure lasts: 3 frames at a fast showdown, 17-19 at a slow one, 6-14 for
 # the hero's own cards. Two agreeing frames separates them.
 MIN_CARD_S = 2.0
+# ...and the test is made in FRAMES, because that is what the note above
+# measures and what the note on PRESENCE_MIN_FRAMES learned the hard way: this
+# was `_frames(MIN_CARD_S, fps)`, which meant two frames at the 1 fps it was
+# written for and sixteen at the 8 fps the ingest runs now -- stricter than
+# every real exposure it lists. Two agreeing frames is the rule; the flop in
+# flight is refused by the board rule in `_hand` instead, since at 8 fps the
+# dealing animation outlasts any frame count worth using here.
+MIN_CARD_FRAMES = 2
 # How many seats must light up at once to mean a deal. Two, so that a single
 # misread plate cannot start a hand: measured on the 60-frame slice, every real
 # deal raised the count by at least 3 and nothing inside a hand ever rose.
@@ -1420,13 +1428,41 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
         # Measured over 300 frames: 10 of 21 problem seat-hands are this,
         # mixing one- and two-card readings; the other 11 never show a second
         # card at all and are a detection miss, not a counting one.
+        #
+        # Two things about the persistence test below, both measured.
+        #
+        # It counts FRAMES, not seconds, and that is the whole repair. The
+        # constant it used was MIN_CARD_S = 2.0 seconds, written when the
+        # ingest sampled at 1-2 fps, where it meant the two agreeing frames
+        # its own note asks for. At the 8 fps the ingest runs now it demanded
+        # SIXTEEN frames of the identical pair -- more than the exposures that
+        # same note measures as real (3 frames at a fast showdown, 6-14 for
+        # the hero's own cards), so a pair that WAS read was thrown away and
+        # the seat came back holding one card. That is the shape of the
+        # evidence: of 1355 half-read seats, 280 had shown two cards in some
+        # frame, and 811 are the hero's. PRESENCE_MIN_FRAMES was deliberately
+        # left in frames for exactly this reason when INGEST_FPS went 2 -> 8;
+        # this one was in seconds and nobody noticed it tighten eightfold.
+        #
+        # And the flop in FLIGHT is refused by a rule rather than by that
+        # threshold. During the deal two board cards sit close together and
+        # can group as a pair whose centroid falls near a seat; at 1 fps that
+        # lasted one frame of thirty-one, but at 8 fps the animation itself
+        # spans several frames, so no frame count separates it any more. What
+        # does: those cards end up ON THE BOARD, and a hole card cannot be in
+        # two places at once. So a candidate pair whose every card is in this
+        # hand's board is dropped however often it was read -- it is the board
+        # misattributed to a chair, not a hand.
+        board_set = set(board)
         cards = None
         for width in range(MAX_HOLE_CARDS, 0, -1):
-            same = {t: n for t, n in seen.items() if len(t) == width}
+            same = {t: n for t, n in seen.items()
+                    if len(t) == width
+                    and not (board_set and set(t) <= board_set)}
             if not same:
                 continue
             top = max(same, key=lambda t: (same[t], t))
-            if same[top] >= _frames(MIN_CARD_S, fps):
+            if same[top] >= MIN_CARD_FRAMES:
                 cards = top
                 break
         seats.append(Seat(

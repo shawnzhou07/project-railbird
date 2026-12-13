@@ -243,6 +243,60 @@ def test_dealt_in_is_unknown_when_the_deal_was_not_seen():
     assert hand.seats[0].dealt_in is None
 
 
+def test_a_hole_pair_read_twice_beats_one_card_read_twenty_times():
+    """The persistence test counts FRAMES, and the board refuses impostors.
+
+    Both halves of this were wrong, and both cost real cards.
+
+    It used `_frames(MIN_CARD_S, fps)` -- two seconds -- which meant the two
+    agreeing frames its own note asks for at the 1 fps it was written for, and
+    SIXTEEN frames at the 8 fps the ingest runs now. That is stricter than
+    every exposure the same note measures as real: 3 frames at a fast
+    showdown, 6-14 for the hero's own cards. So a pair that had been read was
+    discarded and the seat came back holding one card -- of 1355 half-read
+    seats over 23 recordings, 280 had shown two cards in some frame and 811
+    are the hero's, whose cards are face up all hand.
+
+    The flop in FLIGHT, which that threshold existed to refuse, is refused by
+    a rule instead: during the deal two board cards can group as a pair whose
+    centroid falls near a chair, and at 8 fps the animation outlasts any frame
+    count worth using. But those cards end up ON THE BOARD, and one card
+    cannot be in two places, so a candidate pair whose every card is in the
+    hand's board is dropped however often it was read.
+    """
+    def hero_with(cards, **kw):
+        st = _seat(4, "Hero", 50.0, hero=True, lit=True, **kw)
+        st.hole_cards = list(cards)
+        return st
+
+    def session(pair, pair_frames):
+        rows = [_table(T1, pot=3.0, dealer=2, board=[],
+                       seats=[hero_with(pair[:1]),
+                              _seat(6, "V", 40.0, lit=True)])] * 10
+        rows += [_table(T1, pot=6.0, dealer=2, board=FLOP,
+                        seats=[hero_with(pair),
+                               _seat(6, "V", 40.0, lit=True)])] * pair_frames
+        rows += [_table(T1, pot=6.0, dealer=2, board=FLOP,
+                        seats=[hero_with(pair[:1]),
+                               _seat(6, "V", 40.0, lit=True)])] * 10
+        rows += [_table(T1, pot=0.0, dealer=3, board=[],
+                        seats=[hero_with([]),
+                               _seat(6, "V", 40.0, lit=True)])] * 8
+        return build_hands(table_sessions(_states(rows), "vid")[0])[0]
+
+    # Two frames of the pair beat twenty of one card. Under the old rule at
+    # this rate the pair needed two frames too -- at 8 fps it needed sixteen,
+    # which is the regression this pins.
+    assert session(["Qs", "2d"], 2).seats[0].hole_cards == ["Qs", "2d"]
+    # One frame is still a flicker, which is what the note measured.
+    assert session(["Qs", "2d"], 1).seats[0].hole_cards == ["Qs"]
+    # And the flop in flight is not a hand, however long it is read for: both
+    # cards are on this hand's board.
+    flight = session(FLOP[:2], 20)
+    assert flight.seats[0].hole_cards is None, flight.seats[0].hole_cards
+    print("hole pair persistence   ok (frames, and the board is not a hand)")
+
+
 def _hero(hole=None, action=None, lit=None):
     s = _seat(4, "Hero", 48.0, hero=True, action=action, lit=lit)
     if hole:
