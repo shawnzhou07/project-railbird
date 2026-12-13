@@ -101,6 +101,16 @@ DEAL_RISE = 2
 # single-frame excursion to a neighbouring seat (Purple 01 read 2,3,4,3,3;
 # Purple 08 read 2,3,2,3,3). Requiring the new seat to hold for two consecutive
 # reads rejects the flicker without hiding a real move, which lasts a whole hand.
+# MEASURED AND REFUTED 2026-12-13, do not retry: making this a two-FRAME test
+# (6fa5006, reverted in 4b025ef) on the grounds that the note above says "two
+# consecutive reads" and 2.0s is sixteen frames at 8 fps. It halved the clean
+# count, 1217 -> 662 of 4749 hands, and moved exactly one fault: "the button
+# settles in N places" went 177 hands -> 1781. At two frames the disc SETTLES
+# on every brief excursion instead of being rejected, so a record sees several
+# buttons and reads as several hands. The seconds here are load-bearing, and
+# the note's own failure mode is what they reject. It also did not do what it
+# was meant to: the audit was unmoved (1290 -> 1296 hands, contradict shape
+# 979 -> 980), so the settle test is NOT what refuses a stale post-deal read.
 BUTTON_HOLD_S = 2.0
 
 # A board that has really been cleared STAYS cleared: the next hand has to be

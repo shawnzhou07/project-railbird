@@ -3415,3 +3415,27 @@ that the notes could have carried, and a recording without it is never joined
 to anything. Writing it into the notes header would be cleaner and would also
 mean no recording already parsed could be stitched without a re-parse -- which
 is the one thing this must not need.
+
+### 34.6 REFUTED: a two-frame button settle (6fa5006, reverted in 4b025ef)
+
+After the hole-card constant turned out to be seconds where its own note
+measured frames, `BUTTON_HOLD_S = 2.0` looked like the same bug: its note says
+a single-frame excursion is rejected by "two consecutive reads", and 2.0s is
+sixteen frames at 8 fps, while `_stable_buttons` ends a run at any gap — so a
+disc read in bursts between occlusions can never settle, the post-deal read is
+refused, and the stale whole-record modal stands.
+
+Measured on 23 recordings, like-for-like against 1e3705a, **it halved the clean
+count: 1217 (25.6%) -> 662 (13.9%)**, and it moved exactly one fault row:
+"the button settles in N places, so this is more than one hand in one record"
+went 177 hands / 30 sole -> **1781 / 587**. Every other row is identical to the
+hand. At two frames the disc settles on every brief excursion instead of being
+rejected, so one record sees several buttons and reads as several hands. The
+seconds are load-bearing.
+
+And the hypothesis fails on its own terms, which is the more useful half: the
+audit did not move — 1290 -> 1296 hands, contradict shape 979 (75.9%) -> 980
+(75.6%), the step histograms the same table. **So the settle test is not what
+refuses a stale post-deal read, and the 979 contradicting records are not
+waiting on a threshold.** Whatever the button flag is, it is not this, and it
+is not `d94ecbf`'s guard either: the row has not moved a hand all day.
