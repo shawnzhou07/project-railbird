@@ -1277,35 +1277,19 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
     # can hold the NEXT hand's disc, which reads as no movement against the
     # following record and refuses both hands of the pair.
     #
-    # So the hand's own disc is believed over a span that can be VOTED on --
-    # BUTTON_HOLD_S worth of frames that actually read a disc -- and otherwise
-    # the modal over the whole record stands, as it did before any of this.
-    #
-    # The vote is a MODAL over those frames, not a settle, and that is a
-    # measured correction to this block. Asking the post-deal span to SETTLE --
-    # one value holding for BUTTON_HOLD_S, which `_stable_buttons` ends at any
-    # gap -- almost never succeeds on real footage, so the post-deal read was
-    # being computed and then thrown away: across 23 recordings the audit's
-    # refusals sat at 1290 hands whatever this block did, and 979 of them are
-    # an adjacent record reading the SAME button, which is not poker.
-    # Loosening the settle to two frames was tried and is refuted (see
-    # BUTTON_HOLD_S): it lets the disc settle on every flicker instead, reads
-    # one record as several hands and halves the clean count, while STILL not
-    # moving the audit. A modal is the right shape for a read whose measured
-    # failure mode is a brief excursion: the excursion is outvoted rather than
-    # having to be absent.
-    #
-    # The settle is still computed, because the RECORD fault below asks a
-    # different question of it: two values that each HOLD mean two hands in one
-    # record, which a modal cannot say -- it returns one answer by
-    # construction.
+    # So the hand's own disc is believed when it SETTLES after the deal -- one
+    # value, held for BUTTON_HOLD_S, over a span with that many readable
+    # frames in it -- and otherwise the modal over the whole record stands, as
+    # it did before any of this. Two settled values mean two hands in one
+    # record, which the RECORD fault below reports; there is nothing to choose
+    # between them here.
     from_deal = tables[deals[0]:] if deals else tables
+    hold = _frames(BUTTON_HOLD_S, fps)
     settled_buttons = {b for b in _stable_buttons(
-        [t.dealer_seat for t in from_deal], _frames(BUTTON_HOLD_S, fps))
-        if b is not None}
+        [t.dealer_seat for t in from_deal], hold) if b is not None}
     readable = sum(1 for t in from_deal if t.dealer_seat is not None)
-    if readable >= _frames(BUTTON_HOLD_S, fps):
-        button_seat, _ = _modal([t.dealer_seat for t in from_deal])
+    if len(settled_buttons) == 1 and readable >= hold:
+        button_seat = next(iter(settled_buttons))
     else:
         button_seat, _ = _modal([t.dealer_seat for t in tables])
     max_seats, _ = _modal([t.max_seats for t in tables if t.max_seats])
