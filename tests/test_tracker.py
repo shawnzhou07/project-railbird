@@ -882,20 +882,39 @@ def test_a_record_that_never_shows_the_hand_ending_knows_no_street_never_came():
     # A hand that never read a board cannot be cleared by empty felt. Every
     # frame of a preflop-only hand shows empty felt, and so does every frame
     # after it, so "the felt is empty afterwards" is trivially true there and
-    # is no evidence of an ending at all -- measured, 104 of the 218 hands
-    # that looked swept over 23 recordings had never read a board card. The
-    # sweep has to be a change: cards on the felt, then none.
-    pre = [_table(T1, pot=3.3, dealer=2, board=[],
-                  seats=[_hero(action="check", lit=True),
-                         _seat(6, "Villain", 40.0, lit=True)])] * 5
-    rows3 = lead + pre * 3 + [_table(T1, pot=1.5, dealer=3, board=[],
-                                     seats=[_hero(lit=True),
-                                            _seat(6, "Villain", 40.0,
-                                                  lit=True)])] * 5
-    mid = build_hands(table_sessions(_states(rows3), "vid")[0])[1]
-    assert not mid.board, mid.board
-    assert [o.breaks for o in mid.occlusions if o.breaks == OUTCOME], \
-        [(o.breaks, o.cost) for o in mid.occlusions]
+    # is no evidence of an ending -- measured, 104 of the 218 hands that
+    # looked swept over 23 recordings had never read a board card.
+    #
+    # What CAN speak for such a record is the button moving on, or cards
+    # being dealt: both are rules, not detectors. 831 and 116 of the 962
+    # boardless hands respectively; 15 have neither. So the fault stands only
+    # where neither arrives, and this pins both halves.
+    def preflop_session(after_button, after_seats):
+        rows = lead + [_table(T1, pot=3.3, dealer=2, board=[],
+                              seats=[_hero(action="check", lit=True),
+                                     _seat(6, "Villain", 40.0, lit=True)])] * 8
+        rows += [_table(T1, pot=1.5, dealer=after_button, board=[],
+                        seats=after_seats)] * 20
+        return build_hands(table_sessions(_states(rows), "vid")[0])[1]
+
+    # There is deliberately no frame-level case for "nothing after" here, and
+    # the reason is the measurement: 15 of 962. A record ends where the next
+    # one begins, and the next one begins because the button moved or cards
+    # went out -- so a record with neither in the frames after it is hard to
+    # build and rare in footage. The conservative answer is pinned instead on
+    # `_validity` asked of a record with no frames beside it, below.
+    # The button moves on: the hand is over, by the rules of the game.
+    done_pre = preflop_session(3, [_hero(lit=True),
+                                   _seat(6, "Villain", 40.0, lit=True)])
+    assert not [o for o in done_pre.occlusions if o.breaks == OUTCOME], \
+        [(o.breaks, o.cost) for o in done_pre.occlusions]
+
+    # Cards are dealt to a seat that was not in this hand: same conclusion.
+    redealt = preflop_session(2, [_hero(lit=True),
+                                  _seat(6, "Villain", 40.0, lit=True),
+                                  _seat(8, "Third", 30.0, lit=True)])
+    assert not [o for o in redealt.occlusions if o.breaks == OUTCOME], \
+        [(o.breaks, o.cost) for o in redealt.occlusions]
 
     print("unconcluded record       ok (no street is known not to have come)")
 

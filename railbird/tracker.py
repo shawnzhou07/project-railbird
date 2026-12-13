@@ -99,6 +99,9 @@ BOARD_CLEAR_HOLD_S = 3.0
 # accepted as this hand's ending. See the note beside `swept` in `_hand`.
 SWEEP_S = 3.0
 TAIL_FRAMES = 4
+# How far past a record's end to look for the button moving on, or for the
+# next deal. Longer than SWEEP_S because the button has to settle inside it.
+ENDING_S = 5.0
 
 
 def _frames(seconds: float, fps: float) -> int:
@@ -1153,7 +1156,38 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
     swept = bool(board) and any(
         not o.table.board and not o.table.unread
         for o in _after(session, end, _frames(SWEEP_S, fps)))
-    showed_ending = not unconcluded or (swept and settled)
+    # The felt cannot speak for a hand that never read a board, and that is
+    # where this fault now lives: MEASURED over 23 recordings, 962 of the 1294
+    # remaining are boardless records, median 158 frames. Two other signals
+    # can, and both are rules rather than detectors, which is the only kind
+    # worth clearing a hand on:
+    #
+    #   the button MOVED    it advances exactly once per hand, so a different
+    #                       button after this record means a new hand is
+    #                       underway and this one is over. 831 of the 962.
+    #   cards were DEALT    plates only light up on a deal, and a hand begins
+    #                       when cards go out. 116 more.
+    #
+    # Only 15 of the 962 have neither, so this bucket is deep and not hard.
+    #
+    # Both are read the way the rest of the module reads them rather than off
+    # a single frame: the button has to SETTLE somewhere else (a misread that
+    # holds for two frames is its documented failure mode), and the rise in
+    # lit plates has to hold for PRESENCE_MIN_FRAMES. A flicker is not an
+    # ending.
+    #
+    # A hand that is only HALF a hand is not cleared by this. Where a record
+    # is the first part of a split, the hand carries on into the next record
+    # and neither the button nor the deal arrives within the window; what
+    # arrives is more of the same hand.
+    nxt = _after(session, end, _frames(ENDING_S, fps))
+    moved = any(b is not None and b != button_seat
+                for b in _stable_buttons([o.table.dealer_seat for o in nxt],
+                                         _frames(BUTTON_HOLD_S, fps)))
+    end_lit = _lit_series([o.table for o in g])[-1] if g else 0
+    rises = [n for n in _lit_series([o.table for o in nxt]) if n > end_lit]
+    dealt = len(rises) >= PRESENCE_MIN_FRAMES
+    showed_ending = not unconcluded or (swept and settled) or moved or dealt
     # The two are deliberately NOT the same value, and conflating them would
     # undo the reason the OUTCOME tag exists. A sweep right after the record
     # says the HAND ended; it does not say the board was 3 when it did, since
