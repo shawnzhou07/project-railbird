@@ -350,10 +350,19 @@ CREATE TABLE IF NOT EXISTS hand_player_stats (
     -- badge channel: (bets + raises) / calls. Exact inside a street or a
     -- preflop round that was READ, because a missed bet or call would stop
     -- the money reconciling and the round would be refused. These are counts
-    -- and not flags, so they sum across hands. AFq is NOT here: it divides
-    -- by checks too, and a check on a street nobody bet is the one action
-    -- the self-check cannot see. See db/post._af.
+    -- and not flags, so they sum across hands. See db/post._af.
     af_p_agg        INTEGER,  af_p_call       INTEGER,
+    -- AFq's other two terms: (bets + raises) over every action taken. The
+    -- FOLDS are witnessed the same way the calls are. The CHECKS are the one
+    -- action arithmetic cannot witness on a round where no money moved, so
+    -- af_*_check is NULL unless either money moved in the round -- which
+    -- makes the pot caption bound it -- or the frames SAW the check: an amber
+    -- action pill, or a stack read repeatedly and never moving with chips
+    -- behind it (railbird/commitments.witnessed_checks). NULL takes the
+    -- seat-round out of AFq's numerator and denominator together, which is
+    -- the only way a denominator short by exactly the unread seats does not
+    -- bias every player's AFq upward.
+    af_p_check      INTEGER,  af_p_fold       INTEGER,
     path_read       INTEGER,
     path_void       INTEGER,
 
@@ -477,6 +486,19 @@ CREATE TABLE IF NOT EXISTS hand_player_stats (
     af_f_agg        INTEGER,  af_f_call       INTEGER,
     af_t_agg        INTEGER,  af_t_call       INTEGER,
     af_r_agg        INTEGER,  af_r_call       INTEGER,
+    -- AFq's other two terms per street. See af_p_check above for why the
+    -- check column is NULLable and what the NULL means.
+    af_f_check      INTEGER,  af_f_fold       INTEGER,
+    af_t_check      INTEGER,  af_t_fold       INTEGER,
+    af_r_check      INTEGER,  af_r_fold       INTEGER,
+    -- Asked with nobody having bet, and betting: the betting LEAD on a
+    -- street, which needs no aggressor named and no previous street read.
+    -- The 1s were never in doubt -- a bet is its own witness -- and the 0s
+    -- are a check, so the opportunity is withheld on a street nobody bet
+    -- unless that check was seen. See db/post._bet.
+    bet_f           INTEGER,  bet_f_opp       INTEGER,
+    bet_t           INTEGER,  bet_t_opp       INTEGER,
+    bet_r           INTEGER,  bet_r_opp       INTEGER,
     path_f_read     INTEGER,  path_f_void     INTEGER,
     path_t_read     INTEGER,  path_t_void     INTEGER,
     path_r_read     INTEGER,  path_r_void     INTEGER,

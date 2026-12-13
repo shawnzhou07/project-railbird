@@ -95,9 +95,10 @@ FLAGS = tuple(
                          ("fold_bet", ""), ("fold_bet", "_opp"),
                          ("call_bet", ""), ("raise_bet", ""),
                          ("fold_raise", ""), ("fold_raise", "_opp"),
-                         ("fold_cr", ""), ("fold_cr", "_opp"))
+                         ("fold_cr", ""), ("fold_cr", "_opp"),
+                         ("bet", ""), ("bet", "_opp"))
 ) + tuple(f"af_{letter}_{k}" for letter in LETTERS.values()
-          for k in ("agg", "call")
+          for k in ("agg", "call", "check", "fold")
 ) + tuple(f"bet_size_{letter}" for letter in LETTERS.values()
 ) + tuple(f"{name}_{letter}{suffix}" for letter in ("t", "r")
           for name in ("float", "probe", "dcbet")
@@ -178,7 +179,8 @@ def flags(hand: m.Hand, ring: list[int] | None,
         for seat in live:
             out[seat][f"path_{letter}_read"] = 1
             out[seat][f"path_{letter}_void"] = 0
-        _score(out, letter, live, path, aggressor, prev, c.pot_base)
+        _score(out, letter, live, path, aggressor, prev, c.pot_base,
+               {w.seat for w in c.checks})
         prev = path
         # Carry: the last raiser of this street, or the standing aggressor
         # where nobody bet. See the module docstring.
@@ -217,7 +219,8 @@ def _saw(hand: m.Hand, seat: int, street: str) -> bool | None:
 def _score(out: dict[int, dict], letter: str, live: list[int],
            path: paths.Path, aggressor: int | None,
            prev: paths.Path | None = None,
-           pot_base: float | None = None) -> None:
+           pot_base: float | None = None,
+           witness: set[int] | None = None) -> None:
     """The three flags, each one decision's shape.
 
     Nothing here is a heuristic. A continuation bet is the aggressor's first
@@ -258,7 +261,8 @@ def _score(out: dict[int, dict], letter: str, live: list[int],
         _mark(out[first.seat], f"donk_{letter}", first.kind == paths.RAISE)
 
     _any_bet(out, letter, path)
-    _af(out, letter, path)
+    _af(out, letter, path, witness or set())
+    _bet(out, letter, path, witness or set())
     _check_raise(out, letter, path)
     _sizing(out, letter, path, pot_base)
     if letter in ("t", "r") and prev is not None:
@@ -303,8 +307,32 @@ def _any_bet(out: dict[int, dict], letter: str, path: paths.Path) -> None:
             _mark(row, f"fold_raise_{letter}", d.kind == paths.FOLD)
 
 
-def _af(out: dict[int, dict], letter: str, path: paths.Path) -> None:
-    """AF's two terms, counted off the replay instead of off the badges.
+def _witnessed(path: paths.Path, seat: int, witness: set[int]) -> bool:
+    """May this seat's CHECKS on this street be counted.
+
+    Two cases, and the difference between them is the whole of what used to
+    block the aggression frequencies:
+
+      * **somebody bet.** Then the street's money is a non-zero quantity that
+        reconciled against the difference of two pot captions, and a seat seen
+        holding cards whose own total came out at zero put nothing in -- a
+        missed call or a missed bet would have broken the sum and the street
+        would never have been read. The check is witnessed by arithmetic, as
+        `_check_raise` argues at length.
+      * **nobody bet.** Then the caption difference is zero and every seat
+        reads zero whether it was watched or not, so the arithmetic witnesses
+        nothing. The check has to have been SEEN, which is what
+        `commitments.witnessed_checks` records: an amber action pill over the
+        seat, or a stack read repeatedly and never moving with chips still
+        behind it. A seat the frames did not catch is NOT counted, and the
+        stat is withheld for it rather than scored as a passive action.
+    """
+    return bool(path.raisers) or seat in witness
+
+
+def _af(out: dict[int, dict], letter: str, path: paths.Path,
+        witness: set[int]) -> None:
+    """AF's two terms and AFq's other two, counted off the replay.
 
     AF is (bets + raises) / calls. It was blocked as COUNTS_BIAS, and that
     reason was about the badge channel: `cnt_<x>_bet` and friends count what
@@ -319,12 +347,16 @@ def _af(out: dict[int, dict], letter: str, path: paths.Path) -> None:
     refused. Every call and every raise in a street that passed is therefore
     witnessed, and the ratio over them is exact arithmetic.
 
-    What this does NOT fix is AFq, which divides by checks as well. A check on
-    a street nobody bet is the one action the self-check cannot see, so AFq
-    stays blocked -- a narrower and truer reason than AF's was. AF never
-    touches a check.
+    AFq divides by the CHECKS and the FOLDS as well, so it also needs the one
+    action the arithmetic cannot witness -- a check on a street nobody bet.
+    That is now a question with an answer rather than a block: `_witnessed`
+    says whether this seat's checks on this street were seen, and where they
+    were not, `af_<x>_check` is None and AFq goes unobserved for that
+    seat-street instead of being scored with a term missing. A denominator
+    short by exactly the unread seats would bias AFq upward on every player,
+    which is worse than not having it.
 
-    Both counts are 0 rather than None for a seat in a read street: a seat
+    The counts are 0 rather than None for a seat in a read street: a seat
     that was asked and did neither contributes a real zero, and dropping it to
     None would quietly shrink the denominator of a per-player total.
     """
@@ -332,11 +364,50 @@ def _af(out: dict[int, dict], letter: str, path: paths.Path) -> None:
         row = out[seat]
         row[f"af_{letter}_agg"] = 0
         row[f"af_{letter}_call"] = 0
+        row[f"af_{letter}_fold"] = 0
+        # None, not 0, where this seat's checks were not witnessed: the count
+        # is unknown rather than zero, and NULL is what takes AFq out of the
+        # numerator and the denominator together.
+        row[f"af_{letter}_check"] = (
+            0 if _witnessed(path, seat, witness) else None)
     for d in path.decisions:
+        row = out[d.seat]
         if d.kind == paths.RAISE:
-            out[d.seat][f"af_{letter}_agg"] += 1
+            row[f"af_{letter}_agg"] += 1
         elif d.kind == paths.CALL:
-            out[d.seat][f"af_{letter}_call"] += 1
+            row[f"af_{letter}_call"] += 1
+        elif d.kind == paths.FOLD:
+            row[f"af_{letter}_fold"] += 1
+        elif d.kind == paths.CHECK and row[f"af_{letter}_check"] is not None:
+            row[f"af_{letter}_check"] += 1
+
+
+def _bet(out: dict[int, dict], letter: str, path: paths.Path,
+         witness: set[int]) -> None:
+    """Bet <street>: asked with nobody having bet, and betting.
+
+    The opportunity is a seat's FIRST turn on a street where no bet stands,
+    which postflop leaves exactly two moves -- bet, or check -- so the rate is
+    "how often does this player take the betting lead when it is offered".
+    It subsumes nothing: CBet needs the previous street's aggressor named,
+    Donk needs the aggressor still to come, Probe and Delayed CBet need the
+    previous street read. This needs only this street.
+
+    It was blocked for the same reason AFq was, and only for the ZEROES: a
+    seat that bet is witnessed by its own money, while a seat that did not bet
+    is a seat that checked, and on a street nobody bet that check is the
+    unwitnessable one. So the 1s were always sound and the 0s were not, which
+    is the shape of error that would have made the rate read far too high.
+    The opportunity is withheld where the check was not seen -- never the bet.
+    """
+    for d in path.decisions:
+        if d.turn != 0 or d.raises_standing != 0:
+            continue                    # not an open street when asked
+        row = out[d.seat]
+        if d.kind == paths.RAISE:
+            _mark(row, f"bet_{letter}", True)
+        elif d.kind == paths.CHECK and _witnessed(path, d.seat, witness):
+            _mark(row, f"bet_{letter}", False)
 
 
 def _check_raise(out: dict[int, dict], letter: str, path: paths.Path) -> None:

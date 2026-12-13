@@ -1328,7 +1328,9 @@ CONTRADICTION = "contradictory record"
 # this says who should care, from a closed set, so that a query can ask for
 # the records it can actually use instead of only the perfect ones.
 #
-# Only RECORD and ACTIONS demote a hand below `ok`. The reasoning is the
+# SUPERSEDED as a rule, kept as the record of what it costs: every tag now
+# demotes (see DEMOTES below). What follows is why only RECORD and ACTIONS
+# used to. The reasoning is the
 # occlusion rule in CLAUDE.md turned on itself: occlusion is not random, it
 # follows particular tables and seats, so excluding hands on grounds that do
 # not affect the question being asked biases exactly the per-position
@@ -1345,8 +1347,8 @@ IDENTITY = "identity"   # which player sat at a seat
 CARDS = "cards"         # hole cards or board: review and showdown
 HERO = "hero"           # which seat was the hero's
 # How the hand ENDED -- who was still in at the finish, who took it down.
-# The betting up to that point can be perfectly good, so this does NOT
-# demote: demoting it threw away the VPIP and PFR of long, well-read hands
+# The betting up to that point can be perfectly good, so this used not to
+# demote (it does now, see DEMOTES): demoting it threw away the VPIP and PFR of long, well-read hands
 # whose river card simply went unread. What it breaks is the showdown end of
 # Gate B -- WTSD, Fold River, Saw Showdown -- which must read such a hand as
 # unknown rather than as "nobody got there".
@@ -1354,14 +1356,36 @@ OUTCOME = "outcome"
 # WHERE a seat sat relative to the button, and so the order of the betting.
 # The actions themselves can be perfectly well observed -- who put in what,
 # and when -- while the button that turns them into positions and into a
-# clockwise cycle is a seat out. Does NOT demote for that reason: a hand with
+# clockwise cycle is a seat out. Used not to demote for that reason (it does
+# now, see DEMOTES): a hand with
 # a suspect button still witnesses its own betting, and VPIP and PFR do not
 # ask where anyone sat. What it blocks is everything that does -- stats.
 # positions refuses outright, which takes down steal, blind defence and the
 # positional splits with it.
 POSITION = "position"
 BREAKS = (RECORD, ACTIONS, IDENTITY, CARDS, HERO, OUTCOME, POSITION)
-DEMOTES = (RECORD, ACTIONS)
+
+# DECIDED (2026-12-12, by the user): a hand carrying ANY fault counts in NO
+# statistic. Only a record with nothing wrong with it at all is `ok`, so
+# `WHERE validity = 'ok'` -- which every stat in db/battery.py, db/queries.py
+# and db/hero.py already funnels through -- now means "perfectly good hand"
+# rather than "good enough for what is being asked".
+#
+# This overrules the per-tag reasoning above and the measurement that backed
+# it, and the reasoning is kept rather than deleted because it is still true
+# about the COST: the hands this drops are mostly hands whose betting was read
+# perfectly and whose hero hole card, or one seat plate, was not, and dropping
+# them does bias the denominators in the direction CLAUDE.md's occlusion rule
+# warns about. The user's position is that a biased-but-clean sample beats a
+# larger one they cannot vouch for, and that the answer is to UNFLAG hands
+# rather than to tolerate flags. Do not re-litigate it; make flags rarer.
+#
+# The tags are not dead. Nothing is discarded -- every fault is still written
+# to `occlusions` with its tag -- so the per-flag cost stays measurable
+# (`scripts/flag_census.py`, docs/stats.md 24) and that census is what says
+# which detector to fix next. `stats.positions` still reads the POSITION tag
+# directly, which is now belt and braces rather than the only gate.
+DEMOTES = BREAKS
 
 
 def _validity(hand: Hand, truncated_start: bool, truncated_end: bool,

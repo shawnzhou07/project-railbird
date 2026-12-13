@@ -406,8 +406,13 @@ def test_every_rate_is_a_value_with_the_counts_behind_it(tmp_path):
 
     # Blocked stats carry a reason and NO number. A zero would read as "never
     # does it" rather than "never watched".
+    # Not every tab has something blocked any more -- the three street tabs
+    # emptied theirs when the check witness landed, which is a real state and
+    # not a claim that the whole battery works. What must still hold is that
+    # SOMETHING is blocked somewhere (the rake is not on the felt and never
+    # will be) and that every blocked entry carries a reason and no number.
+    assert any(tab["blocked"] for tab in st["tabs"])
     for tab in st["tabs"]:
-        assert tab["blocked"], f"{tab['key']} claims the whole battery works"
         for b in tab["blocked"]:
             assert b["reason"] and "label" in b
             assert set(b) == {"label", "reason"}, "a blocked stat grew a value"
@@ -421,8 +426,13 @@ def test_every_rate_is_a_value_with_the_counts_behind_it(tmp_path):
     # to stand here and now ship off the betting-round replay
     # (railbird/db/paths.py); Win % moved off it with pot attribution
     # (railbird/pots.py).
-    assert "AFq Preflop" in labels
     assert "AF Preflop" not in labels, "AF ships off the replay"
+    # AFq came off the list with the check witness: a check on a round nobody
+    # bet is now SEEN -- an amber pill, or a stack watched and never moving --
+    # or the seat-round goes unobserved. See railbird/commitments.
+    # witnessed_checks and db/post._witnessed.
+    assert "AFq Preflop" not in labels
+    assert flat["afq_p"]["kind"] == "rate"
     assert flat["af_p"]["kind"] == "ratio"
     assert any(x.startswith("Rake") for x in labels)
     assert "Win %" not in labels
