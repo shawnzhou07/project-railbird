@@ -1196,7 +1196,26 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
     if tables[0].board and (len(tables) < 2 or tables[1].board):
         truncated_start = True
 
-    button_seat, _ = _modal([t.dealer_seat for t in tables])
+    # The button is read from the frames at and after this hand's DEAL, not
+    # from the whole record. A record begins at the sweep -- that is where
+    # hand_boundaries places it, because a hand begins when the previous
+    # hand's board is cleared -- and the disc does not move until the cards go
+    # out, so every frame before the deal legitimately shows the PREVIOUS
+    # hand's button. Taking the modal over all of them lets a long pre-deal
+    # span outvote the hand's own disc, and the record then reads the button
+    # one seat behind: exactly the "same button in two consecutive hands"
+    # signature the audit refuses in pairs, 532 pairs of which only 23 are
+    # one hand counted twice.
+    #
+    # `_validity`'s settled-button COUNT was taught this already; the button
+    # the record keeps was not, which is the half that reaches positions and
+    # every positional stat.
+    #
+    # Where no deal was observed the whole record is used, as before: there is
+    # then nothing to say which reads are stale.
+    deals = sorted(_deal_indices(_lit_series(tables)))
+    from_deal = tables[deals[0]:] if deals else tables
+    button_seat, _ = _modal([t.dealer_seat for t in from_deal])
     max_seats, _ = _modal([t.max_seats for t in tables if t.max_seats])
 
     # Board and pot only grow within a hand, so the fullest reading wins. This
@@ -1500,8 +1519,6 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
     # and still sees both buttons. Where no deal was observed at all the
     # whole record is counted, as before -- there is then nothing to say
     # which reads are stale.
-    deals = sorted(_deal_indices(_lit_series(tables)))
-    from_deal = tables[deals[0]:] if deals else tables
     settled = {b for b in _stable_buttons(
         [t.dealer_seat for t in from_deal], _frames(BUTTON_HOLD_S, fps))
         if b is not None}

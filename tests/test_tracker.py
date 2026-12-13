@@ -1251,6 +1251,26 @@ def test_the_disc_before_the_deal_is_the_last_hand_s_button():
                 if o.cost and "more than one hand" in o.cost], [
                     o.cost for o in hand.occlusions]
 
+    # And the BUTTON THE RECORD KEEPS is read from the deal too, which is the
+    # half that reaches positions. Here the pre-deal span is longer than the
+    # hand that follows it -- a slow table, a long sweep -- so the modal over
+    # the whole record returns the PREVIOUS hand's disc, and the record then
+    # reads one seat behind its neighbour. That is the "same button in two
+    # consecutive hands" pair the audit refuses: 532 pairs over 23 recordings,
+    # of which only 23 are one hand counted twice, so the rest are this.
+    slow = [_table(T1, pot=14.0, dealer=1, board=FLOP + ["2d", "9s"],
+                   seats=_lit_seats(9, 2))] * 40
+    slow += [_table(T1, pot=3.3, dealer=1, board=[],
+                    seats=_lit_seats(9, 2))] * 60
+    slow += [_table(T1, pot=3.3, dealer=2, board=[],
+                    seats=_lit_seats(9, 9))] * 20
+    slow += [_table(T1, pot=9.0, dealer=2, board=FLOP,
+                    seats=_lit_seats(9, 3))] * 15
+    late = build_hands(table_sessions(_states(slow), "vid", fps=fps)[0],
+                       fps=fps)[1]
+    assert late.button_seat == 2, late.button_seat
+
+
 def test_opening_stack_is_not_defined_by_the_first_read():
     """A glitch in frame one must not become the hand's opening stack.
 
