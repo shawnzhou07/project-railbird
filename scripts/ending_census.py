@@ -43,6 +43,7 @@ from railbird.tracker import build_hands, table_sessions
 FRAGMENT = 6      # frames: at 8 fps, under a second
 SWEEP = 24        # frames to look past the record's end for empty felt
 TAIL = 4          # frames at the end of a record that must agree on the board
+PRESENCE = 2      # frames a deal must hold for, as tracker.PRESENCE_MIN_FRAMES
 
 
 def lit_count(table):
@@ -54,6 +55,7 @@ def main(paths, fps):
     boards = collections.defaultdict(collections.Counter)
     spans = collections.defaultdict(list)
     tails = collections.Counter()
+    after_no_board = collections.Counter()
     # The headline the repair is judged on, so one run of this script is a
     # before/after: hands carrying no fault at all, which is what counts in a
     # statistic now (docs/stats.md 31).
@@ -100,6 +102,24 @@ def main(paths, fps):
                 # unread frames means the board may have moved on without
                 # us, and calling the hand ended would write "the turn never
                 # came" for a turn nobody looked at.
+                # The `no board` bucket is where the fault now lives, and the
+                # board cannot speak for it at all. So ask what else the
+                # frames after the record say about a hand having ended --
+                # each of these is a rules-level signal, not a detector: the
+                # button advances exactly once per hand, and cards being
+                # dealt means a hand began.
+                if b == "no board":
+                    moved = any(o.table.dealer_seat is not None
+                                and hand.button_seat is not None
+                                and o.table.dealer_seat != hand.button_seat
+                                for o in after)
+                    end_lit = lit_count(obs[end].table)
+                    dealt = sum(1 for o in after
+                                if lit_count(o.table) > end_lit)
+                    signal = ("button moved" if moved else
+                              "cards dealt" if dealt >= PRESENCE else
+                              "nothing after")
+                    after_no_board[signal] += 1
                 if b == "swept":
                     tail = obs[max(0, end - TAIL + 1):end + 1]
                     stable = (tail and not any(o.table.unread for o in tail)
@@ -120,6 +140,11 @@ def main(paths, fps):
         shape = " ".join(f"board{k}={v}" for k, v in sorted(boards[b].items()))
         print(f"  {b:<9} {n:5d} ({100 * n / flagged:4.1f}%)  "
               f"median {med:4d} frames  {shape}")
+    if after_no_board:
+        print("\nof the hands that never read a board, what the frames after "
+              "the record show:")
+        for k, n in after_no_board.most_common():
+            print(f"  {k:<16} {n:5d}")
     if tails:
         print("\nof the swept hands, the board read over the last "
               f"{TAIL} frames:")
