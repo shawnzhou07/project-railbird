@@ -101,6 +101,17 @@ DEAL_RISE = 2
 # single-frame excursion to a neighbouring seat (Purple 01 read 2,3,4,3,3;
 # Purple 08 read 2,3,2,3,3). Requiring the new seat to hold for two consecutive
 # reads rejects the flicker without hiding a real move, which lasts a whole hand.
+# MEASURED AND REFUTED 2026-12-13, do not retry either: voting the post-deal
+# span by MODAL instead of asking it to settle (8e17081, reverted in 37d0f2b).
+# It cost 2 clean hands and ADDED 14 audit refusals, and step-0 pairs -- the
+# very thing it was aimed at -- rose 1030 -> 1036. Taken with the refutation
+# below, the finding is about the window and not about the acceptance test:
+# **the post-deal span does not contain a better button read than the
+# whole-record modal already gives.** Relaxing the test one way (two frames)
+# and the other (a modal) moves the audit by single hands in the wrong
+# direction. Three quarters of the refusals are step-0 pairs and the question
+# to ask of them is whether the adjacency rule is sound, not how the disc is
+# voted on.
 # MEASURED AND REFUTED 2026-12-13, do not retry: making this a two-FRAME test
 # (6fa5006, reverted in 4b025ef) on the grounds that the note above says "two
 # consecutive reads" and 2.0s is sixteen frames at 8 fps. It halved the clean
