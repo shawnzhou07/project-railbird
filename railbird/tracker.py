@@ -94,6 +94,11 @@ BUTTON_HOLD_S = 2.0
 # median it also rejects a TWO-frame misread. Kept well under the shortest
 # plausible preflop so a genuine new hand is never missed.
 BOARD_CLEAR_HOLD_S = 3.0
+# How far past a record's own last frame to look for the felt clearing, and
+# how many of its last frames must agree about the board before that sweep is
+# accepted as this hand's ending. See the note beside `swept` in `_hand`.
+SWEEP_S = 3.0
+TAIL_FRAMES = 4
 
 
 def _frames(seconds: float, fps: float) -> int:
@@ -968,6 +973,22 @@ def _hero_seat(per_seat: dict[int, list]) -> int | None:
 PRESENCE_MIN_FRAMES = 2
 
 
+def _after(session, frame: int, span: int) -> list:
+    """The session's observations just after `frame`, at most `span` of them.
+
+    A record is a slice of its session, and the frames on either side of it
+    are still evidence about it -- they are simply another hand's. This is
+    how a hand sees its own ending, which lands in the next record.
+    """
+    out = []
+    for o in session.observations:
+        if o.frame > frame:
+            out.append(o)
+            if len(out) >= span:
+                break
+    return out
+
+
 def _still_in(reads) -> bool | None:
     """Was this seat holding cards at the last frame that could judge it.
 
@@ -1099,6 +1120,38 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
     # there put a 0 in WTSD's numerator for a showdown nobody looked at.
     survivors = sum(1 for rs in per_seat.values() if _still_in(rs))
     unconcluded = survivors > 1 and len(board) < 5
+    # ...but the evidence that the hand DID end is in the NEXT record, not in
+    # this one, and that is a different question from the one above.
+    #
+    # `hand_boundaries` begins a record at the sweep -- a candidate is moved
+    # to the first frame of the run of empty felt before it, because a hand
+    # begins when the previous hand's board is cleared. So the frames showing
+    # the felt clear and the plates go dark are the next record's opening
+    # frames, never this one's, and a hand that concluded perfectly ends its
+    # own record with the board still up and two plates still lit. That is
+    # exactly the signature the OUTCOME fault below was reading as "stopped
+    # watching early", on 2091 hands (docs/stats.md 31). It is the same
+    # mistake the settled-button count made before it was taught to start at
+    # the deal, and the repair is the same: look past the record's own edge.
+    #
+    # Accepted only where the board was being READ over the record's last
+    # frames. A tail of unread or disagreeing frames means the board may have
+    # moved on without us.
+    tail = g[-TAIL_FRAMES:]
+    settled = bool(tail) and not any(o.table.unread for o in tail) and all(
+        len(o.table.board) == len(board) for o in tail)
+    swept = any(not o.table.board and not o.table.unread
+                for o in _after(session, end, _frames(SWEEP_S, fps)))
+    showed_ending = not unconcluded or (swept and settled)
+    # The two are deliberately NOT the same value, and conflating them would
+    # undo the reason the OUTCOME tag exists. A sweep right after the record
+    # says the HAND ended; it does not say the board was 3 when it did, since
+    # a stalled read looks settled. So presence keeps the conservative
+    # answer -- the turn is UNKNOWN, not "never came" -- while the fault goes
+    # away. The hand then counts in VPIP and PFR, which never asked about the
+    # turn, and contributes None rather than a fabricated 0 to Saw Turn and
+    # WTSD. Writing False there is the bias CLAUDE.md's occlusion rule exists
+    # to stop, and it is why `closed` below also stays on `unconcluded`.
 
     seats = []
     for idx in sorted(per_seat):
@@ -1294,7 +1347,8 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
         if b is not None}
     hand.validity, faults = _validity(hand, truncated_start, truncated_end,
                                       buttons=len(settled) or 1,
-                                      hero_seated=hero_seated)
+                                      hero_seated=hero_seated,
+                                      showed_ending=showed_ending)
     for cause, cost, breaks in faults:
         hand.occlusions.append(Occlusion(
             frame_start=start, frame_end=end, region="hand",
@@ -1390,7 +1444,9 @@ DEMOTES = BREAKS
 
 def _validity(hand: Hand, truncated_start: bool, truncated_end: bool,
               buttons: int = 1,
-              *, hero_seated: bool = True) -> tuple[str, list[tuple[str, str]]]:
+              *, hero_seated: bool = True,
+              showed_ending: bool | None = None
+              ) -> tuple[str, list[tuple[str, str]]]:
     """Judge the finished record, not the frames that produced it.
 
     `partial` is not `invalid`, and neither follows from the mere presence of an
@@ -1533,8 +1589,16 @@ def _validity(hand: Hand, truncated_start: bool, truncated_end: bool,
     # it took the clean rate from 60% to 23%, and much of what it removed was
     # long well-read hands -- 169 frames, 10 actions, a board of four --
     # whose betting is fine and whose river card was simply missed.
+    # `showed_ending` is `_hand`'s answer, and it knows something this
+    # function cannot see: whether the felt was swept just after the record
+    # ended, which is where a hand's ending lands. Passed in rather than
+    # recomputed. A caller with no frames -- a synthetic record, or a hand
+    # read back off an artifact -- gets the question asked of the record
+    # alone, which is what this did for every caller before.
     survivors = [s.seat for s in hand.seats if s.has_cards is True]
-    if len(survivors) > 1 and len(hand.board) < 5 and not truncated_end:
+    if showed_ending is None:
+        showed_ending = not (len(survivors) > 1 and len(hand.board) < 5)
+    if not showed_ending and not truncated_end:
         faults.append((CONTRADICTION,
                        f"{len(survivors)} players still holding cards with no "
                        f"showdown (board of {len(hand.board)}), so this record "
