@@ -50,7 +50,7 @@ def main(folder):
         img = cv2.imread(path)
         if img is None:
             continue
-        state = read_frame(img)
+        state = read_frame(img, n)
         for table in state.tables:
             for note in table.notes:
                 if "card" in note:

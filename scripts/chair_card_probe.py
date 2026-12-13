@@ -57,7 +57,7 @@ def main(folder):
             continue
         # read_frame for the seat ring and who the hero is; read_cards for the
         # raw faces, before anything is filed as board or hole.
-        state = read_frame(img)
+        state = read_frame(img, n)
         windows = detect_windows(img)
         for table, window in zip(state.tables, windows):
             layout = seats_mod.KNOWN_LAYOUTS.get(table.max_seats)
