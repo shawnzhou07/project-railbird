@@ -3285,3 +3285,35 @@ capture, and full stable tiling.** The census now also prints per-recording
 span / button / clipped / blocked fault rates to decide what the two-table
 recordings are actually losing hands to — occlusion from overlapping windows,
 or sessions cut short — which is the next thing to read off it.
+
+### 34.4 Both repairs measured apart (23 recordings, 4749 hands)
+
+Clean hands: **1082 at the parent -> 1161 with the hole-card fix alone -> 1217
+(25.6%) with the span fix on top.** Additive, and every other row identical
+between the first two runs, so the two commits touch disjoint faults.
+
+- hole cards 1365 / 454 -> **1041 / 383**: not merely back to the 1192 the
+  asymmetry was measured against but 151 below it, because pairs the old
+  persistence test discarded are now kept. Cost: "card read in two places"
+  114 -> 131, the duplicate the over-broad board rule used to hide. 17 hands
+  against 324.
+- span 1050/197 and 1054/209 -> 990/241 and 800/182. **314 fault instances
+  went and only 56 hands came free**, exactly the 32.3 pattern: clearing the
+  end flag usually leaves the begin flag standing alone (its sole count went
+  UP), and the rest sit under the button, which did not move a single hand
+  (1290 in all three runs). The button is the top gate and nothing since
+  d94ecbf has dented it.
+
+### 34.5 What the window census actually points at: clipping, not tiling
+
+The new columns separate it. The four 715px recordings that tile FOUR tables
+run 43.6-49.6% clean with 4.1-7.7% span faults and 6.3-12.0% window clipping;
+the 715px recordings tiling two or three run 14-32% clean, 22-55% span and
+25-98% clipping. So the fragmentation and the losses are the same fault: the
+windows are drawn wider than the capture frame and are cut at its edge, which
+truncates sessions and loses plates. Tiling fewer tables makes it WORSE
+because the windows grow past the recording. The `blocked` column sits at
+87-100% everywhere and discriminates nothing; re-cut it before trusting it.
+
+**What to tell Shawn: fit every table window inside the recorded region, and
+record tall.** That is the whole capture-side finding.
