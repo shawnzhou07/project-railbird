@@ -118,6 +118,33 @@ import numpy as np
 # Still true, and not fixed by this: preflop actor recall is a detector limit,
 # not a sampling limit. 70 dealt seats across these two videos are never
 # witnessed acting at 8 fps either.
+#
+# THE UPWARD HALF IS NOW MEASURED TOO, and it says 8 is the rate (2026-12-13,
+# scripts/fps_above_8.py over the same 900s slice of one recording, 71 hands
+# in it):
+#
+#                              8          12          16
+#     wall seconds        472.11      747.89      995.10
+#     realtime              1.91x       1.20x       0.90x
+#     hands                   75          69          67
+#     CLEAN hands             26          26          25
+#     preflop actions        792         826         816
+#     ambiguous order         32          28          22
+#     money reconciled        38          32          33
+#     VPIP opportunities     633         586         571
+#
+# Nothing a statistic reads improves. Clean hands do not move at 12 and fall by
+# one at 16; the opportunity counts FALL, because the hand count falls with
+# them; the only thing that genuinely improves is order ambiguity (32 -> 22),
+# and that is already not what gates anything, since the money channel reads
+# the order from the trajectory rather than from the badges. The price is
+# 1.58x the parse time at 12 and 2.11x at 16.
+#
+# So the rate is settled in both directions and it will not be revisited
+# without new evidence. This matters more than a tuning note: a rebuild
+# refuses a different rate by design -- the notes hold the frames that were
+# sampled, at the rate they were sampled -- so the sampling rate is the one
+# decision that can force a re-parse of the whole corpus. It does not.
 INGEST_FPS = 8.0
 
 HASH_CHUNK = 1 << 20

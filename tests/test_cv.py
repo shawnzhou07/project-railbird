@@ -41,6 +41,23 @@ def test_title_parsing():
     # tesseract drops the closing bracket when a toolbar icon runs into it
     assert parse_title("NLHA Purple 01 - $0.25 / $0.50 ($0.10) [10 CO, SF").bracket_n == 10
     assert parse_title("nothing resembling a title") is None
+
+    # THE BRACKET IS OPTIONAL TOO, and that is the fix worth a test of its
+    # own. Five or six tables tiled makes the window ~620px wide, the title
+    # strip stops at the window edge, and the line is cut after the blinds.
+    # The text is perfect and the old regex refused it for a group that is not
+    # part of the table's identity -- 26% of one recording's window reads.
+    cut = parse_title("NLHA Red 12 - $0.10 / $0.25 ")
+    assert cut is not None, "a title cut after the blinds still names a table"
+    assert (cut.game, cut.pool, cut.table_no) == ("NLHA", "Red", "12")
+    assert (cut.sb, cut.bb, cut.ante, cut.bracket_n) == (0.1, 0.25, None, None)
+
+    # And the price of that, refused where it shows: a line cut MID-NUMBER
+    # reads as a stake no table has. Two recordings produced "$0.10 / $0",
+    # whose hands then divided by a big blind of zero.
+    assert parse_title("NLHA Red 12 - $0.10 / $0") is None
+    assert parse_title("NLHA Red 12 - $0 / $0.25") is None
+    assert parse_title("NLHA Red 12 - $0.25 / $0.1") is None, "bb under sb"
     print("title parsing            ok")
 
 

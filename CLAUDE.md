@@ -162,6 +162,13 @@ Grayscale -> 3x cubic upscale -> Otsu threshold -> tesseract --psm 7.
 Format: `NLHA Purple 17 - $0.25 / $0.50 ($0.10) [9]`
   -> game=NLHA, pool=Purple, table=17, sb=.25, bb=.50, ante=.10, seats=9
 Trailing garbage from toolbar icons; strip with regex after the `[N]`.
+The ante and the `[N]` are both OPTIONAL and must stay that way: with five or
+six tables tiled the window is ~620px wide and the title strip stops at the
+window edge, so the line is cut after the blinds. The text comes back perfect
+and requiring `[N]` refused 26% of one recording's window reads, which
+fragmented its 16 tables into 203 sessions (docs/stats.md 32). `[N]` is not
+identity anyway. The cost of accepting a cut line is a read cut mid-number, so
+a blind of zero or a bb under the sb is refused instead.
 Table numbers are zero-padded in the UI (`NLHA Purple 08`). Keep the table
 number as a string — int() it and `08` and `8` stop being the same table.
 

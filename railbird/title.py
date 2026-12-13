@@ -12,7 +12,9 @@ so the parse anchors on the "[N]" and ignores everything after it.
 table_no stays a string. The UI zero-pads it ("NLHA Purple 08") and int() would
 make 08 and 8 different tables.
 
-The ante is optional: a table without one has no "($0.10)" group.
+The ante is optional: a table without one has no "($0.10)" group, and a
+narrow window cuts the group off a table that does have one -- see
+`tracker._canonical_antes`, which votes it back.
 
 Measured caveat on "[N]": CLAUDE.md reads it as max_seats, but it is not
 constant for a table. Purple 27 reads [8] and [7] minutes apart in the same
@@ -59,12 +61,31 @@ TITLE_RE = re.compile(
     r"\$\s*(?P<sb>\d+(?:\.\d+)?)\s*/\s*"
     r"\$\s*(?P<bb>\d+(?:\.\d+)?)"
     r"(?:\s*\(\s*\$\s*(?P<ante>\d+(?:\.\d+)?)\s*\))?"
-    # The closing bracket is optional on purpose. It is present in the image
-    # but tesseract drops it in 50/240 reads here, because the toolbar icon
-    # that follows runs into it. Requiring it costs 20.8% of titles for a
-    # character that carries no information: 79.2% parsed strict, 100%
-    # with it optional, and the digits agree with the pixels in every case.
-    r"\s*\[\s*(?P<seats>\d+)\s*(?:\]|\s|$)"
+    # THE WHOLE BRACKET IS OPTIONAL, and that is the single largest fix this
+    # parser has had. The closing "]" was already optional because tesseract
+    # drops it in 50/240 reads where the toolbar icon runs into it. Requiring
+    # the NUMBER is worse, and for a reason that has nothing to do with OCR:
+    # with five or six tables tiled the window is ~620px wide, the title strip
+    # ends at the window edge, and the line is simply CUT after the blinds.
+    # The text comes back perfect -- "NLHA Red 12 - $0.10 / $0.25" -- and was
+    # refused for a group that is not in the table's identity at all ([N]
+    # tracks who is seated and moves while you sit there, which is why
+    # TableId.key() leaves it out).
+    #
+    # Measured on one 15505-frame recording: 17328 of 67761 window reads --
+    # 26% -- came back with no TableId, 16.5k of them carrying a readable
+    # game, pool, number and blinds. Each one dropped its window out of its
+    # table session, and a table absent for three seconds starts a new
+    # session, so that recording produced 203 sessions for 16 tables and 174
+    # of them held a single hand. A hand with no neighbour has no corroborated
+    # button, so every one of those hands was flagged and scored nobody.
+    #
+    # The risk this leaves, stated rather than hidden: a line cut mid-number
+    # ("$0.2" for "$0.25") now parses, where before it was refused. It reads
+    # as a different stake and so as a different table, which is what a
+    # refusal did anyway -- and `tracker._canonical_antes` votes the stakes
+    # of one table back together.
+    r"(?:\s*\[\s*(?P<seats>\d+)\s*(?:\]|\s|$))?"
 )
 
 
@@ -129,15 +150,24 @@ def parse_title(text: str) -> TableId | None:
     m = TITLE_RE.search(text)
     if m is None:
         return None
+    sb, bb = float(m.group("sb")), float(m.group("bb"))
+    # A blind of zero, or a big blind under the small one, is not a table --
+    # it is the line cut mid-number, which is the price of making the bracket
+    # optional above. Measured: two recordings produced a "$0.10 / $0" table
+    # whose hands then divided by a big blind of zero, so this is a crash the
+    # footage really contains rather than a hypothetical. Refused here, where
+    # a TableId is minted, rather than guarded at every division downstream.
+    if sb <= 0 or bb <= 0 or bb < sb:
+        return None
     ante = m.group("ante")
     return TableId(
         game=m.group("game"),
         pool=m.group("pool"),
         table_no=m.group("table_no"),
-        sb=float(m.group("sb")),
-        bb=float(m.group("bb")),
+        sb=sb,
+        bb=bb,
         ante=float(ante) if ante is not None else None,
-        bracket_n=int(m.group("seats")),
+        bracket_n=int(m.group("seats")) if m.group("seats") else None,
     )
 
 

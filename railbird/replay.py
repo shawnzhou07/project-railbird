@@ -55,6 +55,13 @@ class Report:
     # of the recording, because "the parse stopped here" and "the recording
     # ended here" are different facts about the footage.
     truncated: str | None = None
+    # Window reads whose stored TableId was None and whose stored TITLE TEXT
+    # parses now. The notes keep the text beside the verdict, so a fix to the
+    # title parser reaches footage already parsed -- which is the whole reason
+    # the text is in there. Counted rather than silent: a replay that names
+    # 16k tables the original parse could not is a different reading of the
+    # same frames and the reader has to know.
+    retitled: int = 0
     # The file's first line, which is a header rather than a frame: it names
     # the notes format and the parser that wrote the file. Read, not skipped,
     # because "which code produced these frames" is the question a replay is
@@ -68,6 +75,9 @@ class Report:
             out.append(f"  dropped unknown field {key!r} on {n} records")
         for key in self.absent:
             out.append(f"  field {key!r} never present; defaulted")
+        if self.retitled:
+            out.append(f"  re-read {self.retitled} window titles the parse "
+                       f"that wrote this could not name")
         if self.header.get("parser_version"):
             out.append(f"  written by parser {self.header['parser_version']}")
         if self.truncated:
@@ -166,6 +176,7 @@ def iter_states(path: str | Path,
             raw = _keep(raw, FrameState, rep, "frame")
             raw["tables"] = tables
             state = FrameState.from_dict(raw)
+            rep.retitled += _retitle(state)
             rep.frames += 1
             rep.tables += len(state.tables)
             rep.seats += sum(len(t.seats) for t in state.tables)
@@ -173,6 +184,33 @@ def iter_states(path: str | Path,
     rep.absent = sorted(
         [f"table.{k}" for k in _fields(TableState) - seen_table - {"seats"}]
         + [f"seat.{k}" for k in _fields(SeatState) - seen_seat])
+
+
+def _retitle(state: FrameState) -> int:
+    """Parse the stored title text again where the stored verdict was None.
+
+    A notes file holds both what the title bar SAID and what the parser made
+    of it, and the second one goes stale every time the parser improves. The
+    text does not. So a replay asks the current parser again, and only where
+    the old answer was "no table at all" -- a read that already has an
+    identity is left exactly as the parse recorded it, because overruling it
+    here would quietly rewrite history rather than extend it.
+
+    This is what makes the title fix retroactive: 26% of one recording's
+    window reads carried a perfectly readable title that the old regex refused
+    for want of the "[N]" group, and every one of them dropped its window out
+    of its table session. Re-reading the text costs a regex per read and no
+    video at all.
+    """
+    from .title import parse_title          # cv2 lives under this import
+    n = 0
+    for t in state.tables:
+        if t.table is None and t.title_text:
+            table = parse_title(t.title_text)
+            if table is not None:
+                t.table = table
+                n += 1
+    return n
 
 
 HEADER_KEYS = ("notes_version", "parser_version", "ingest_version")

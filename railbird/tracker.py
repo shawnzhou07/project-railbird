@@ -194,22 +194,123 @@ def _pool_group(table: TableId) -> tuple:
     return (table.game, table.table_no, table.sb, table.bb, table.ante)
 
 
+# The GAME field forks a table exactly as the pool does, and it has now been
+# measured doing it: one recording read "WNLHA" for "NLHA" on 574 window reads
+# across three tables, plus "NUHA" and "NCHA" on a dozen more. Same vote, same
+# evidence-internal-to-the-recording rule, keyed on everything else.
+GAME_MAX_EDITS = 1
+
+
+def _game_group(table: TableId) -> tuple:
+    """Everything about a table's identity except which game it was read as."""
+    return (table.pool, table.table_no, table.sb, table.bb, table.ante)
+
+
+def _canonical_games(states: list[FrameState]) -> dict[tuple, str]:
+    """Map a misread game name back onto the game the table really has.
+
+    See `_canonical_pools`: this is the same vote on the other text field, and
+    it is kept separate rather than folded in because the two are keyed on
+    different groups -- a table whose POOL is doubtful cannot vote on its game
+    and the other way round, so they are applied one after the other.
+    """
+    counts: dict[tuple, collections.Counter] = collections.defaultdict(
+        collections.Counter)
+    for fs in states:
+        for t in fs.tables:
+            if t.table is not None:
+                counts[_game_group(t.table)][t.table.game] += 1
+    fixes: dict[tuple, str] = {}
+    for group, seen in counts.items():
+        if len(seen) < 2:
+            continue
+        ranked = seen.most_common()
+        for game, n in ranked:
+            for better, m in ranked:
+                if m > n and _edits(game, better) <= GAME_MAX_EDITS:
+                    fixes[group + (game,)] = better
+                    break
+    return fixes
+
+
+def _ante_group(table: TableId) -> tuple:
+    """One table, named by everything the ante is not part of.
+
+    The pool and the table number name a table within a recording (CLAUDE.md:
+    table_no is unique within a pool), and the blinds are carried along
+    because two tables cannot share a pool and a number at different stakes.
+    So a vote keyed on this cannot fuse two tables; it can only reunite one.
+    """
+    return (table.game, table.pool, table.table_no, table.sb, table.bb)
+
+
+def _canonical_antes(states: list[FrameState]) -> dict[tuple, float]:
+    """The ante each table was read with, where any read gave one.
+
+    THE REASON THIS EXISTS. A narrow window cuts the title off after the
+    blinds, so the same table reads as "NLHA Red 12 - $0.10 / $0.25" in one
+    frame and with "($0.05) [8]" in the next. The ante is part of
+    `TableId.key()`, so ante=None and ante=0.05 are two tables, and the
+    one-hand sessions come straight back. The table says what its own ante is
+    in every frame wide enough to show it; this takes the commonest answer and
+    gives it to the reads that were cut short.
+
+    `_canonical_pools` says it is deliberately limited to the pool because a
+    slip in the stakes was never measured misreading. That is no longer true
+    of the ante, which is not slipping but MISSING, on 16.5k window reads of
+    one recording. The vote is still only over what the recording itself saw.
+    """
+    counts: dict[tuple, collections.Counter] = collections.defaultdict(
+        collections.Counter)
+    for fs in states:
+        for t in fs.tables:
+            if t.table is not None and t.table.ante is not None:
+                counts[_ante_group(t.table)][t.table.ante] += 1
+    return {group: seen.most_common(1)[0][0] for group, seen in counts.items()}
+
+
+def canonicalise(states: list[FrameState]):
+    """One function that puts every read of a table onto the same identity.
+
+    Three votes, applied in order -- game, pool, ante -- because each is keyed
+    on the fields the others have already settled. Returns a callable so the
+    caller holds no vote tables, and so the SAME correction runs wherever a
+    read is turned into an identity.
+    """
+    games = _canonical_games(states)
+    pools = _canonical_pools(states)
+    antes = _canonical_antes(states)
+
+    def fix(table: TableId) -> TableId:
+        better = games.get(_game_group(table) + (table.game,))
+        if better is not None:
+            table = dataclasses.replace(table, game=better)
+        better = pools.get(_pool_group(table) + (table.pool,))
+        if better is not None:
+            table = dataclasses.replace(table, pool=better)
+        ante = antes.get(_ante_group(table))
+        if ante is not None and ante != table.ante:
+            table = dataclasses.replace(table, ante=ante)
+        return table
+
+    return fix
+
+
 def table_sessions(states: list[FrameState], video_id: str,
                    gap: int | None = None, *,
                    fps: float = 1.0) -> list[TableSession]:
     """Group frame states into contiguous per-table spans."""
     if gap is None:
         gap = _frames(SESSION_GAP_S, fps)
-    fixes = _canonical_pools(states)
+    fix = canonicalise(states)
     by_key: dict[str, list[Observation]] = collections.defaultdict(list)
     for fs in states:
         for t in fs.tables:
             if t.table is None:
                 continue          # unidentified window: no session to hang it on
-            better = fixes.get(_pool_group(t.table) + (t.table.pool,))
-            if better is not None:
-                t = dataclasses.replace(
-                    t, table=dataclasses.replace(t.table, pool=better))
+            better = fix(t.table)
+            if better != t.table:
+                t = dataclasses.replace(t, table=better)
             by_key[t.table.key()].append(
                 Observation(fs.frame_index, t, fs.t_ms))
 

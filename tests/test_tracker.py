@@ -588,6 +588,72 @@ def test_a_misread_pool_name_does_not_fork_a_table_in_two():
     print("misread pool names merge; real and novel pool names do not")
 
 
+def test_a_title_cut_short_rejoins_the_table_it_was_cut_from():
+    """The ante is in the key, so a cut title forks the table on the ante.
+
+    A narrow window shows "NLHA Red 12 - $0.10 / $0.25" and a wide one shows
+    the same table with "($0.05) [8]". `TableId.key()` holds the ante, so
+    those are two tables, one of them with a session per frame-run -- which is
+    the whole fault this vote exists to close. The table states its own ante
+    wherever the window is wide enough; the reads that were cut take it.
+    """
+    from railbird.tracker import _ante_group, _canonical_antes, canonicalise
+
+    def state(frame, ante, game="NLHA"):
+        tid = TableId(game=game, pool="Red", table_no="12",
+                      sb=0.1, bb=0.25, ante=ante, bracket_n=None)
+        fs = FrameState(frame_index=frame, width=1920, height=1080)
+        fs.tables.append(TableState(slot=0, bbox=(0, 0, 620, 460), clipped=(),
+                                    title_text="", table=tid, max_seats=9,
+                                    layout="9max"))
+        return fs
+
+    states = [state(i, 0.05) for i in range(4)] + [state(i, None)
+                                                   for i in range(4, 20)]
+    antes = _canonical_antes(states)
+    assert antes[_ante_group(states[0].tables[0].table)] == 0.05
+
+    fix = canonicalise(states)
+    keys = {fix(fs.tables[0].table).key() for fs in states}
+    assert len(keys) == 1, "one table, one key, however the title was cut"
+
+    # A table that NEVER shows an ante keeps None rather than borrowing one
+    # from a different table.
+    never = [state(i, None) for i in range(6)]
+    assert _canonical_antes(never) == {}
+    assert canonicalise(never)(never[0].tables[0].table).ante is None
+
+
+def test_a_misread_game_name_does_not_fork_a_table_either():
+    """Same vote as the pool, on the other text field.
+
+    One recording read "WNLHA" for "NLHA" on 574 window reads across three
+    tables, plus "NUHA" and "NCHA" on a dozen more. Each variant is a key of
+    its own, so each is a table of its own.
+    """
+    from railbird.tracker import _canonical_games, _game_group
+
+    def state(frame, game):
+        tid = TableId(game=game, pool="Red", table_no="15",
+                      sb=0.1, bb=0.25, ante=0.05, bracket_n=None)
+        fs = FrameState(frame_index=frame, width=1920, height=1080)
+        fs.tables.append(TableState(slot=0, bbox=(0, 0, 620, 460), clipped=(),
+                                    title_text="", table=tid, max_seats=9,
+                                    layout="9max"))
+        return fs
+
+    states = [state(i, "NLHA") for i in range(10)] + [state(10, "WNLHA"),
+                                                      state(11, "NUHA")]
+    fixes = _canonical_games(states)
+    group = _game_group(states[0].tables[0].table)
+    assert fixes.get(group + ("WNLHA",)) == "NLHA"
+    assert fixes.get(group + ("NUHA",)) == "NLHA"
+    # PLO and NLHA are different games at one pool and number over a long
+    # recording, and three edits apart, so they must never merge.
+    both = [state(i, "NLHA") for i in range(8)] + [state(8, "PLO")]
+    assert _canonical_games(both) == {}
+
+
 def test_a_frame_that_read_nothing_does_not_end_a_hand():
     """Two paths through `read_table` give up before reading anything, and
     both leave a state with no seats, no pot and no board. Taken at face value

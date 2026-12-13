@@ -154,3 +154,62 @@ def test_the_notes_sit_beside_the_artifact(tmp_path):
     assert notes_path("out/f8f9af35.jsonl").name == "f8f9af35.notes.jsonl.gz"
     assert notes_path("out/f8f9af35.notes.jsonl.gz").name \
         == "f8f9af35.notes.jsonl.gz"
+
+
+def test_a_title_the_old_parser_refused_is_read_again_from_the_notes(tmp_path):
+    """The reason the notes keep the title TEXT and not only the verdict.
+
+    The parser that wrote these frames refused any title without its "[N]"
+    group, so 26% of one recording's window reads were stored with no TableId
+    at all -- each one dropping its window out of its table session, and a
+    table absent for three seconds starting a new one. The text beside the
+    verdict is what makes that fixable without the video: the replay asks the
+    current parser again, and only where the stored answer was None.
+    """
+    rows = _a_hand()
+
+    def age(raw):
+        for r in raw:
+            for t in r["tables"]:
+                t["title_text"] = "NLHA Red 12 - $0.10 / $0.25 "
+                t["table"] = None          # what the old regex recorded
+
+    p = tmp_path / "vid.notes.jsonl.gz"
+    _write(p, rows, age=age)
+    states, rep = load(p)
+
+    assert rep.retitled == len(rows), "every refused title re-read"
+    assert "re-read" in rep.summary()
+    table = states[0].tables[0].table
+    assert table is not None
+    assert (table.pool, table.table_no, table.bb) == ("Red", "12", 0.25)
+
+    # And the hands come back, in ONE session rather than none.
+    hands = []
+    sessions = table_sessions(states, "vid", fps=8.0)
+    assert len(sessions) == 1
+    for s in sessions:
+        hands.extend(build_hands(s, fps=8.0))
+    assert hands
+
+
+def test_a_read_that_already_has_a_table_is_never_overruled(tmp_path):
+    """Extending the record, not rewriting it.
+
+    A stored TableId is what the parse SAW. Re-reading the text over the top
+    of it would make a replay disagree with the artifact it came from for
+    reasons nothing records, so the re-read fires only where the stored answer
+    was "no table at all".
+    """
+    rows = _a_hand()
+
+    def age(raw):
+        for r in raw:
+            for t in r["tables"]:
+                t["title_text"] = "NLHA Red 99 - $0.10 / $0.25 [8]"
+
+    p = tmp_path / "vid.notes.jsonl.gz"
+    _write(p, rows, age=age)
+    states, rep = load(p)
+    assert rep.retitled == 0
+    assert states[0].tables[0].table.table_no == "17"

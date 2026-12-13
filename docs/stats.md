@@ -3005,3 +3005,87 @@ turns clean on its own.
 Note that the four families overlap heavily: 2035 hands drop, while the
 columns above sum far past that. Clearing any one of them moves the clean
 count by much more than its `sole` figure suggests.
+
+## 32. The "[9]" that cost a quarter of every recording (2026-12-13)
+
+### 32.1 The symptom nobody had looked at
+
+A table session is one sitting at one table and should run for dozens of
+hands. The corpus held 1618 of them across 23 recordings, **1075 holding
+exactly one hand** -- and not one of those hands was clean, because a lone
+hand has no neighbour to corroborate its button (section 29). Another 785
+hands sat in two- and three-hand fragments and gave up 18 clean between them.
+Over half the sessions in the corpus were fiction.
+
+    session length   sessions   hands   clean hands
+    1 hand               1075    1075             0
+    2-3                   347     785            18
+    4-10                  131     719            83
+    11+                    65    2431           536
+
+### 32.2 The cause, and it is not the OCR
+
+On the worst recording, 17328 of 67761 window reads -- 26% -- carried no
+TableId. Their stored title text:
+
+    9102  'NLHA Red 12 - $0.10 / $0.25 '
+    5213  'NLHA Red 04 - $0.10 / $0.25 '
+    1746  'NLHA Red 15 - $0.10 / $0.25 '
+     648  ''
+
+The text is PERFECT. `TITLE_RE` required the `[N]` group, and with five or six
+tables tiled the window is ~620px wide, the title strip stops at the window
+edge, and the line is cut after the blinds. So the table lost its name,
+vanished from its session, and `SESSION_GAP_S` started a new one three seconds
+later: 188 gap-splits, 203 sessions for 16 real tables, 174 of them one hand
+long.
+
+`[N]` is not part of a table's identity and `TableId.key()` has excluded it
+since it was measured moving while a table is open. The parser was refusing
+titles for a field it then threw away.
+
+### 32.3 The fix: three votes and a re-read
+
+1. **The bracket is optional** (`railbird/title.py`). The price, refused where
+   it shows: a line cut MID-number now parses, and "$0.10 / $0" divided two
+   recordings' hands by a big blind of zero. A blind of zero or a bb under the
+   sb is refused at the point a TableId is minted.
+2. **The ante is voted** (`tracker._canonical_antes`). The ante IS in the key,
+   so a cut read (ante None) and a full read (ante 0.05) are two tables and
+   the fragmentation comes straight back. The table states its own ante in
+   every frame wide enough to show it; the cut reads take the commonest
+   answer, keyed on game/pool/number/blinds, which cannot fuse two tables.
+3. **The game name is voted** (`tracker._canonical_games`), the same vote
+   `_canonical_pools` already ran on the pool: one recording read "WNLHA" for
+   "NLHA" on 574 window reads, plus "NUHA" and "NCHA".
+4. **The replay re-reads stored title text** (`replay._retitle`), where and
+   only where the stored verdict was None. This is what makes the fix
+   retroactive: the notes keep the text beside the verdict, so no video is
+   touched. 16575 titles re-read on one recording, 23 recordings rebuilt in
+   four minutes.
+
+### 32.4 Measured, whole corpus, before and after
+
+                        before    after
+    hands                 5010     4749      -261 fragments
+    table sessions        1618     1063      -34%
+    one-hand sessions     1075      573      -47%
+    clean hands            637      680      +6.7%
+
+Worst recording on its own: 203 sessions -> 50, 356 hands -> 242, clean 22 ->
+29. The hand count FALLING is the fix working -- those hands were one hand cut
+in two.
+
+Clean hands moved less than the session count because a hand freed from a
+one-hand session is still carrying whatever else was wrong with it; what the
+longer sessions buy is the button chain every positional stat hangs off.
+573 one-hand sessions remain and nobody has looked at those yet.
+
+### 32.5 The rate question, settled in the other direction too
+
+`scripts/fps_above_8.py` over a 900s slice, 71 hands: 12 fps buys no clean
+hands and 16 loses one, both CUT the opportunity counts (633 VPIP spots at 8,
+586 at 12, 571 at 16) because they find slightly fewer hands, and they cost
+1.58x and 2.11x the parse time. The only thing that improves is order
+ambiguity (32 -> 22), which nothing gates on any more. 8 fps stands, and the
+one decision that could have forced a corpus-wide re-parse does not.
