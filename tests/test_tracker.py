@@ -290,11 +290,20 @@ def test_a_hole_pair_read_twice_beats_one_card_read_twenty_times():
     assert session(["Qs", "2d"], 2).seats[0].hole_cards == ["Qs", "2d"]
     # One frame is still a flicker, which is what the note measured.
     assert session(["Qs", "2d"], 1).seats[0].hole_cards == ["Qs"]
-    # And the flop in flight is not a hand, however long it is read for: both
+    # And the flop in flight is not a PAIR, however long it is read for: both
     # cards are on this hand's board.
     flight = session(FLOP[:2], 20)
-    assert flight.seats[0].hole_cards is None, flight.seats[0].hole_cards
-    print("hole pair persistence   ok (frames, and the board is not a hand)")
+    assert flight.seats[0].hole_cards != list(FLOP[:2]), flight.seats[0].hole_cards
+    # What is left of it stays, and the hand carries the contradiction. The
+    # rule says one of the two reads is wrong, never which, so resolving it in
+    # the board's favour would be an answer the evidence does not hold -- and
+    # MEASURED, it was also a loss: applying the board rule to a lone card as
+    # well took the half-read fault from 1192 hands to 1365.
+    assert flight.seats[0].hole_cards == [FLOP[0]], flight.seats[0].hole_cards
+    assert flight.validity == "partial", flight.validity
+    assert any("two places at once" in (o.cost or "")
+               for o in flight.occlusions), [o.cost for o in flight.occlusions]
+    print("hole pair persistence   ok (frames, and the board is not a pair)")
 
 
 def _hero(hole=None, action=None, lit=None):

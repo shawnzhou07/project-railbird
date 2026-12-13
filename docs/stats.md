@@ -3172,3 +3172,116 @@ hands and 16 loses one, both CUT the opportunity counts (633 VPIP spots at 8,
 1.58x and 2.11x the parse time. The only thing that improves is order
 ambiguity (32 -> 22), which nothing gates on any more. 8 fps stands, and the
 one decision that could have forced a corpus-wide re-parse does not.
+
+## 34. Two flags down the ranking, and what the capture actually costs (2026-12-13)
+
+Section 32.3 left the instruction: rank the remaining flags by SOLE reason and
+repair from the top. The ranking, replayed over the current code on 23
+recordings (4749 hands, 1088 clean, 22.9%) rather than over the artifacts'
+parser, put the button audit first (1290 carrying, 531 sole) and half-read
+hole cards second (1192 / 434). Both were worked. What follows is what the
+measurements said, including the one change that made things worse.
+
+### 34.1 The button: two real repairs and one regression
+
+`scripts/button_census.py` splits the 1309 refusals into two shapes that need
+different fixes: 976 **contradict** — an adjacent record reads the SAME button
+seat, which is not poker — and 333 are **all neutral**, every step bigger than
+one in either direction.
+
+- `b76b8d4`: the step is counted over the LATER hand's seating, not the union
+  of both hands' seats. A chair that empties between hands stayed in the ring
+  and turned the dealer's correct skip over it into a step of two. Right rule,
+  43 hands of the 333.
+- `877f78a`: `button_seat` was `_modal` over the whole record. Records open at
+  the previous hand's sweep, so their opening frames still show the previous
+  hand's disc, and a long sweep could outvote the hand's own button — the
+  record then reads one seat behind, which is exactly a same-button pair, and
+  the audit refuses BOTH hands of it. Now read from `_deal_indices` onward,
+  like the settled-button count already was.
+
+`877f78a` as first written **cost 221 clean hands** (1089 -> 868) and is worth
+recording, because the headline number was not what revealed it. The button
+row went up, which could have been read as the audit catching more. What gave
+it away was the HOLE-CARD sole count falling 435 -> 337 while its carrying
+count stayed at 1192: a fault that spreads into hands it never used to touch
+is a thinner, noisier read, not a better one. Cause: restricting to post-deal
+frames can leave two or three readable frames, and a modal over three frames
+is noise. `d94ecbf` believes the post-deal read only where it settles —
+`_stable_buttons` returns a single value and at least `BUTTON_HOLD_S` worth of
+frames actually read a disc — and otherwise falls back to the whole-record
+modal. Full recovery: 1088 clean, button 1290 / 531, hole cards 434 sole.
+
+Method note worth keeping: **bisect a validity change over the per-fault table,
+not over the clean count.** The clean count moves for reasons two flags away;
+the sole column names the flag that moved.
+
+### 34.2 Hole cards: a threshold in seconds, applied at 8 fps
+
+`scripts/holecard_census.py` over the same 23 recordings: 1355 half-read seats
+across 1192 hands, and **811 of them (60%) are the HERO's**, whose cards are
+face up from deal to muck. Occlusion and showdown explain none of that. Every
+such seat had 10+ frames reading a card in that position, and 1075 of 1355
+never showed two cards in ANY frame.
+
+Part of the cause was arithmetic, not CV. `MIN_CARD_S = 2.0` was two frames at
+the 1 fps the constant was written for and is **sixteen frames at the 8 fps the
+ingest now runs** — stricter than every exposure the same note measures as
+real (3 frames for a fast showdown, 6-14 for the hero). `262418a` made it
+`MIN_CARD_FRAMES = 2`, in frames, deliberately, like `PRESENCE_MIN_FRAMES`, and
+refused the case the threshold existed to guard — a flop in flight briefly
+looking like a hole pair — with a rule instead: a candidate pair whose cards
+are all on the board is not a hole pair.
+
+**Measured, that commit made the fault WORSE: half-read seats 1192 hands /
+434 sole -> 1365 / 454, and clean fell 1088 -> 1082.** The duplicate-card row
+fell as predicted, 147 -> 114, so parts of it worked. Two mistakes, both
+repaired in the commit after, and both worth not repeating:
+
+1. **The threshold is not one question.** Relaxing it for a LONE card admits
+   seats that merely glimpsed one card for three frames; such a seat used to
+   come back holding nothing and now comes back holding one, which IS the
+   half-read fault. The exposures say the same thing: a pair is visible only
+   for the flash at a showdown, while a seat that really holds a card holds it
+   from the deal. So `MIN_CARD_FRAMES = 2` for a pair and `MIN_LONE_CARD_S`
+   (the old two seconds) for a single.
+2. **The board rule applies to a pair only.** Applied to a lone card it
+   resolves a duplicate in the board's favour, and a duplicate read says one
+   of the two is wrong, never which. A lone card matching a board card stays,
+   and the hand carries the contradiction — which is a flag either way, so
+   nothing is gained by hiding it, and the measurement says something is lost.
+
+Refuted while looking for this, do not rebuild: the hero's cards being misfiled
+as board cards. `scripts/chair_card_probe.py` over 200 frames of the one
+2346x1736 recording — all 273 of chair 0's cards sit 0.080-0.096 from the
+chair against `HOLE_RADIUS` 0.15, with an empty gap out to 0.234 where the
+board begins. Nothing is marginal, so no radius or anchor nudge moves a single
+card.
+
+### 34.3 The capture: it is the WINDOW, and the advice was wrong once
+
+I told Shawn to record at a higher resolution. That was wrong and the
+measurement says so. `scripts/resolution_census.py` (JSONL only, no video)
+over all 23: one recording is at the resolution CLAUDE.md's verified findings
+were written against (2346x1736), fourteen are ~1440x1050, five ~1920x940, one
+3018x1096. But resolution does not predict quality:
+
+- the fourteen recordings within 8 PIXELS of each other (1432-1440 wide) run
+  from **7.8% to 38.9% clean** — a five-fold spread at identical capture size;
+- the 1920-wide group is the WORST in the corpus on every rate despite being a
+  third wider, and all five are 1920x**942**: wide and short, so a tiling
+  leaves each window a few hundred pixels high.
+
+`scripts/window_census.py` reads each window's bbox out of the notes and
+measures the thing that matters. Half-read seats track window WIDTH almost
+monotonically (634px 4.6-6.3%, 715px 1.6-3.8%, 1167px 0.2%, 1502px 0.4%) —
+the first footage evidence for CLAUDE.md's 6-8-table open risk, which can now
+be closed. But the clean rate tracks table COUNT the OTHER way at identical
+window size (four tables tiled 39.5-47.2% clean, three 13.9-28.9%, two
+9.5-18.8%), so "tile fewer tables" would be exactly wrong on this evidence.
+
+So the advice is: **a bigger window, which at a fixed desktop means a TALLER
+capture, and full stable tiling.** The census now also prints per-recording
+span / button / clipped / blocked fault rates to decide what the two-table
+recordings are actually losing hands to — occlusion from overlapping windows,
+or sessions cut short — which is the next thing to read off it.

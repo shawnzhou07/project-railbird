@@ -68,13 +68,12 @@ MERGE_S = 2.0
 # while the nearest false candidate sat at 1.9x. The multiplier goes between.
 POT_RESET_FACTOR = 1.5
 
-# Hole cards must persist to be believed (seconds; see above). During the flop deal the cards are
+# Hole cards must persist to be believed. During the flop deal the cards are
 # still in flight, so two of them sit close together and can group as a pair
 # whose centroid falls near a seat -- measured on Purple 01, the flop's 6d and
 # 3c were attributed to seat 3 for exactly one frame out of thirty-one. A real
 # exposure lasts: 3 frames at a fast showdown, 17-19 at a slow one, 6-14 for
 # the hero's own cards. Two agreeing frames separates them.
-MIN_CARD_S = 2.0
 # ...and the test is made in FRAMES, because that is what the note above
 # measures and what the note on PRESENCE_MIN_FRAMES learned the hard way: this
 # was `_frames(MIN_CARD_S, fps)`, which meant two frames at the 1 fps it was
@@ -83,6 +82,15 @@ MIN_CARD_S = 2.0
 # flight is refused by the board rule in `_hand` instead, since at 8 fps the
 # dealing animation outlasts any frame count worth using here.
 MIN_CARD_FRAMES = 2
+# A LONE card is a different question and keeps the old persistence test, in
+# seconds. MEASURED: relaxing both to two frames took the half-read fault UP,
+# 1192 hands -> 1365, because a seat that merely glimpsed one card for three
+# frames used to come back holding nothing and now comes back holding one --
+# which IS the half-read fault. The asymmetry is also what the exposures say:
+# a PAIR is only visible for the flash at a showdown, while a seat that really
+# is holding a card holds it from the deal, so persistence is cheap to ask of
+# a single read and expensive to ask of a pair.
+MIN_LONE_CARD_S = 2.0
 # How many seats must light up at once to mean a deal. Two, so that a single
 # misread plate cannot start a hand: measured on the 60-frame slice, every real
 # deal raised the count by at least 3 and nothing inside a hand ever rose.
@@ -1453,16 +1461,26 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
         # two places at once. So a candidate pair whose every card is in this
         # hand's board is dropped however often it was read -- it is the board
         # misattributed to a chair, not a hand.
+        #
+        # The board rule applies to a PAIR only. MEASURED: applied to a single
+        # card as well it says the board is right and the seat is wrong, which
+        # is the one thing a duplicate read does NOT tell us -- a card in two
+        # places means one of the reads is wrong, not which. A lone card that
+        # matches a board card therefore stays, and the hand carries the
+        # contradiction instead of having it quietly resolved in the board's
+        # favour.
         board_set = set(board)
         cards = None
         for width in range(MAX_HOLE_CARDS, 0, -1):
+            floor = MIN_CARD_FRAMES if width > 1 else _frames(
+                MIN_LONE_CARD_S, fps)
             same = {t: n for t, n in seen.items()
                     if len(t) == width
-                    and not (board_set and set(t) <= board_set)}
+                    and not (width > 1 and board_set and set(t) <= board_set)}
             if not same:
                 continue
             top = max(same, key=lambda t: (same[t], t))
-            if same[top] >= MIN_CARD_FRAMES:
+            if same[top] >= floor:
                 cards = top
                 break
         seats.append(Seat(
