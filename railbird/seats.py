@@ -394,19 +394,24 @@ def _name_ink(crop: np.ndarray, stack_h: int, hero: bool) -> np.ndarray | None:
                            np.array((180, NAME_S_MAX, 255), np.uint8))
     h, w = mask.shape
     n, labels, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
-    located = np.zeros_like(mask)
-    for i in range(1, n):
-        bh, bw = stats[i, 3], stats[i, 2]
-        w_max = HERO_NAME_W_MAX if hero else NAME_W_MAX
-        if GLYPH_H_MIN * stack_h <= bh <= GLYPH_H_MAX * stack_h and bw <= w_max * w:
-            located[labels == i] = 255
+    w_max = HERO_NAME_W_MAX if hero else NAME_W_MAX
+    # Painted through a label lookup, not with one `labels == i` pass per
+    # component: that was a full sweep of the crop for every blob in it, and a
+    # name box holds dozens, so the cost was quadratic in a place that runs
+    # once per seat per window per frame. Same pixels, one pass.
+    bh, bw = stats[1:, 3], stats[1:, 2]
+    keep = ((bh >= GLYPH_H_MIN * stack_h) & (bh <= GLYPH_H_MAX * stack_h)
+            & (bw <= w_max * w))
+    lut = np.zeros(max(n, 1), np.uint8)
+    lut[1:][keep] = 255
+    located = lut[labels]
     if not located.any():
         return None
 
     # Bridge the gaps between letters, then take the run of columns that holds
     # the centre of the plate. The seat badge and flag sit past a wider gap.
     k = cv2.getStructuringElement(cv2.MORPH_RECT, (max(3, int(0.9 * stack_h)), 1))
-    cols = cv2.dilate(located, k).sum(axis=0) > 0
+    cols = cv2.dilate(located, k).any(axis=0)
     centre = w // 2
     if not cols[centre]:
         lit = np.flatnonzero(cols)
@@ -425,11 +430,11 @@ def _name_ink(crop: np.ndarray, stack_h: int, hero: bool) -> np.ndarray | None:
     # through the top-left corner and came back as a leading '-', '~' or quote
     # on 8.8% of names, splitting 'G Stepanyan' into two players. Tighten the
     # run back to where the located glyphs actually start and end.
-    real = np.flatnonzero(located[:, left : right + 1].sum(axis=0) > 0)
+    real = np.flatnonzero(located[:, left : right + 1].any(axis=0))
     if not len(real):
         return None
     left, right = left + int(real[0]), left + int(real[-1])
-    rows = np.flatnonzero(located[:, left : right + 1].sum(axis=1) > 0)
+    rows = np.flatnonzero(located[:, left : right + 1].any(axis=1))
     if not len(rows):
         return None
     pad = 2
