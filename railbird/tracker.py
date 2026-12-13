@@ -102,20 +102,6 @@ DEAL_RISE = 2
 # Purple 08 read 2,3,2,3,3). Requiring the new seat to hold for two consecutive
 # reads rejects the flicker without hiding a real move, which lasts a whole hand.
 BUTTON_HOLD_S = 2.0
-# ...and the SETTLE test is made in frames, because two consecutive reads is
-# what the note above measures and 2.0 seconds is sixteen frames at the 8 fps
-# the ingest runs. Same trap as MIN_CARD_FRAMES above, in the same file: the
-# constant was written when the ingest sampled at 1-2 fps, where it meant the
-# two reads it describes. Sixteen frames of an identical disc is far more than
-# a move needs to prove itself, and the cost is not a wrong button but NO
-# button -- the post-deal read is then refused and the whole-record modal
-# stands, which is the stale read `_hand` went to the deal to avoid.
-#
-# How long a span must be to be voted on at all is a DIFFERENT question and
-# stays in seconds: that is the guard that cost 221 clean hands when it was
-# missing (see `_hand`), and a handful of readable frames is a thin vote
-# however cleanly it settles.
-BUTTON_HOLD_FRAMES = 2
 
 # A board that has really been cleared STAYS cleared: the next hand has to be
 # dealt and bet before a flop appears, and preflop runs a median of 22s on this
@@ -1288,11 +1274,11 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
     # record, which the RECORD fault below reports; there is nothing to choose
     # between them here.
     from_deal = tables[deals[0]:] if deals else tables
+    hold = _frames(BUTTON_HOLD_S, fps)
     settled_buttons = {b for b in _stable_buttons(
-        [t.dealer_seat for t in from_deal], BUTTON_HOLD_FRAMES)
-        if b is not None}
+        [t.dealer_seat for t in from_deal], hold) if b is not None}
     readable = sum(1 for t in from_deal if t.dealer_seat is not None)
-    if len(settled_buttons) == 1 and readable >= _frames(BUTTON_HOLD_S, fps):
+    if len(settled_buttons) == 1 and readable >= hold:
         button_seat = next(iter(settled_buttons))
     else:
         button_seat, _ = _modal([t.dealer_seat for t in tables])
@@ -1397,7 +1383,7 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
     nxt = _after(session, end, _frames(ENDING_S, fps))
     moved = any(b is not None and b != button_seat
                 for b in _stable_buttons([o.table.dealer_seat for o in nxt],
-                                         BUTTON_HOLD_FRAMES))
+                                         _frames(BUTTON_HOLD_S, fps)))
     end_lit = _lit_series([o.table for o in g])[-1] if g else 0
     rises = [n for n in _lit_series([o.table for o in nxt]) if n > end_lit]
     dealt = len(rises) >= PRESENCE_MIN_FRAMES

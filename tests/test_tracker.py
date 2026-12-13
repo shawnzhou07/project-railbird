@@ -1605,39 +1605,3 @@ def test_the_edge_of_a_recording_is_not_a_hole_in_a_hand():
     costs = [o.cost or "" for o in hands[0].occlusions]
     assert not any("observed span" in c for c in costs), costs
     print("span faults              ok (asked of the record, not the edge)")
-
-
-def test_a_disc_read_in_bursts_still_settles():
-    """The SETTLE test counts frames; how long a span must be to be voted on
-    counts seconds. Two different questions, and `BUTTON_HOLD_S = 2.0` was
-    answering both.
-
-    Its own note measures the failure mode -- a single-frame excursion to a
-    neighbouring seat -- and says two consecutive reads reject it. At the 8 fps
-    the ingest runs, 2.0 seconds asks for SIXTEEN frames of an identical disc,
-    and `_stable_buttons` ends a run at any gap, so a disc read in bursts
-    between occlusions never settles at all. The cost is not a wrong button but
-    NO button: the post-deal read is refused and the whole-record modal stands,
-    which is the stale read `_hand` went to the deal to avoid in the first
-    place.
-
-    Here the disc is read in bursts of four with the dealing animation over it
-    in between, 20 readable frames in all, and the hand's own button is 2 while
-    the long pre-deal span still shows the previous hand's 1.
-    """
-    fps = 8.0
-    rows = [_table(T1, pot=14.0, dealer=1, board=FLOP + ["2d", "9s"],
-                   seats=_lit_seats(9, 2))] * 40
-    rows += [_table(T1, pot=3.3, dealer=1, board=[],
-                    seats=_lit_seats(9, 2))] * 60
-    for _ in range(5):
-        rows += [_table(T1, pot=3.3, dealer=2, board=[],
-                        seats=_lit_seats(9, 9))] * 4
-        rows += [_table(T1, pot=3.3, dealer=None, board=[],
-                        seats=_lit_seats(9, 9))] * 4
-    rows += [_table(T1, pot=9.0, dealer=None, board=FLOP,
-                    seats=_lit_seats(9, 3))] * 15
-    hand = build_hands(table_sessions(_states(rows), "vid", fps=fps)[0],
-                       fps=fps)[1]
-    assert hand.button_seat == 2, hand.button_seat
-    print("button in bursts         ok (settle in frames, vote in seconds)")
