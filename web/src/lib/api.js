@@ -45,6 +45,11 @@ export const api = {
   shape: (videoId) => request(
     `/api/shape${videoId ? `?video_id=${encodeURIComponent(videoId)}` : ''}`),
   settings: () => request('/api/settings'),
+  // Replay the stored notes. No video is read, so this is seconds a
+  // recording rather than hours, and it is what applies a change to the
+  // tracker or the stats to recordings already parsed.
+  rebuild: () => request('/api/rebuild', { method: 'POST' }),
+  rebuildStatus: () => request('/api/rebuild'),
   reset: (confirm) => {
     const body = new FormData()
     body.append('confirm', confirm)

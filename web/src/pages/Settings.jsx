@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { api } from '../lib/api.js'
 import { useAsync } from '../lib/useAsync.js'
 import { gb } from '../lib/format.js'
@@ -13,6 +13,34 @@ export default function Settings() {
 
   if (loading && !data) return <Loading what="Loading settings" />
   if (error) return <Failed error={error} onRetry={reload} />
+
+  // Rebuild from the stored notes. Polled only while one is running: it is
+  // seconds a recording, so a permanent timer would be a permanent request
+  // loop for a page that is idle nearly all the time.
+  const [rebuild, setRebuild] = useState(null)
+  const [rebuildError, setRebuildError] = useState(null)
+  const rebuilding = rebuild?.state === 'running'
+
+  useEffect(() => {
+    if (!rebuilding) return
+    const t = setInterval(async () => {
+      try {
+        const r = await api.rebuildStatus()
+        setRebuild(r)
+        if (r.state !== 'running') reload()
+      } catch (err) { setRebuildError(err) }
+    }, 1000)
+    return () => clearInterval(t)
+  }, [rebuilding, reload])
+
+  async function startRebuild() {
+    setRebuildError(null)
+    try {
+      setRebuild(await api.rebuild())
+    } catch (err) {
+      setRebuildError(err)
+    }
+  }
 
   async function reset(e) {
     e.preventDefault()
@@ -58,6 +86,37 @@ export default function Settings() {
         as the CV improves — a hand that came back flagged today may read
         cleanly later, and that is only possible while the footage is still
         here.</p>
+      </section>
+
+      <section className="card">
+        <h2>Rebuild from notes</h2>
+        <p>Replays every recording's stored frames and reloads the database.
+        <strong> No video is read</strong>, so this is seconds per recording
+        rather than hours: everything after the frame — hand boundaries,
+        actions, the money channel, opponent identity — is worked out again
+        from what the parse already wrote down.</p>
+        <p className="note">Use it after a change to how hands or statistics
+        are worked out. A change to how the <em>pixels</em> are read needs a
+        re-parse instead, from the session itself.</p>
+        <button className="btn" type="button" onClick={startRebuild}
+          disabled={rebuilding}>
+          {rebuilding ? 'Rebuilding…' : 'Rebuild from notes'}</button>
+        {rebuild && (
+          <div className="note">
+            <p>{rebuild.phase}{rebuild.total
+              ? ` — ${rebuild.done} of ${rebuild.total} recording(s)` : ''}</p>
+            {rebuild.state === 'done' && rebuild.hands != null && (
+              <p className="ok-t">{rebuild.hands} hand(s) in the database.</p>)}
+            {rebuild.state === 'failed' && (
+              <pre className="err">{rebuild.error}</pre>)}
+            {/* A notes file predates today's dataclasses by definition, so
+                what it turned out to be missing is part of reading any
+                number that came out of it. */}
+            {(rebuild.drift || []).map((d, i) => (
+              <pre key={i} className="dim">{d}</pre>))}
+          </div>
+        )}
+        {rebuildError && <p className="err">{String(rebuildError.message || rebuildError)}</p>}
       </section>
 
       <section className="card danger">

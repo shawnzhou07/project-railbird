@@ -1119,3 +1119,50 @@ def test_a_failed_last_recording_still_links_what_the_queue_parsed(monkeypatch):
     assert status == "failed", status
     assert len(passes) == 1, passes
     print("corpus pass after a fail ok (the parse failed, the corpus linked)")
+
+
+def test_rebuild_from_notes_replays_the_corpus_and_reloads_the_database():
+    """The loop the user runs most: change how hands are worked out, see the
+    numbers. A re-parse is hours of video; this is a gunzip, and it has only
+    been reachable from the CLI.
+
+    Driven through the route rather than the function, because the point is
+    that the page can run it: the job is a thread, so what is pinned here is
+    that it starts, finishes, and leaves hands in the database.
+    """
+    import time
+
+    from railbird import replay
+    from railbird.frame import FrameState, SeatState, TableState
+
+    vid = "rebuildvideo01"
+    seats = [SeatState(seat=i, anchor=(0.5, 0.9), name=n, name_text=n,
+                       stack=100.0 - i, stack_text=f"{100 - i} BB",
+                       is_hero=i == 0, is_dealer=i == 1, action=None,
+                       has_cards=True)
+             for i, n in enumerate(["hero", "villain", "third"])]
+    states = [FrameState(frame_index=f, t_ms=f * 125, width=1436, height=1052,
+                         tables=[TableState(
+                             slot=0, bbox=(0, 0, 700, 500), clipped=(),
+                             title_text="", table=TABLE, max_seats=9,
+                             layout="", seats=seats,
+                             board=["Ah", "Kd", "7c"] if f > 15 else [],
+                             pot=4.5, dealer_seat=1)])
+              for f in range(30)]
+    replay.write_states(appmod.paths.out / f"{vid}.notes.jsonl.gz", states)
+    client = TestClient(appmod.app)
+    try:
+        assert client.post("/api/rebuild").json()["state"] == "running"
+        for _ in range(300):
+            status = client.get("/api/rebuild").json()
+            if status["state"] != "running":
+                break
+            time.sleep(0.1)
+        assert status["state"] == "done", status
+        assert status["total"] >= 1
+        assert status["hands"] and status["hands"] > 0
+        assert (appmod.paths.out / f"{vid}.jsonl").exists(), \
+            "the artifact is rewritten, not only the database"
+    finally:
+        for p in appmod.paths.out.glob(f"{vid}.*"):
+            p.unlink()

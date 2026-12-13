@@ -37,8 +37,8 @@ from railbird.render import render
 from railbird.video import INGEST_FPS, VideoError
 
 from . import verify
-from .jobs import (Paths, abandon_orphans, register, start,
-                   video_files)
+from .jobs import (Paths, abandon_orphans, rebuild_status, register, start,
+                   start_rebuild, video_files)
 
 ROOT = Path(__file__).resolve().parents[1]
 # Footage and the derived database live OUTSIDE the repo by default.
@@ -570,6 +570,30 @@ def api_reingest(video_id: str):
     # recording comparable at all.
     start(paths, video_id, source)
     return {"video_id": video_id, "fps": INGEST_FPS}
+
+
+@app.post("/api/rebuild")
+def api_rebuild():
+    """Replay every notes file in out/, then reload the database.
+
+    No video is read. Everything downstream of the frame -- hand boundaries,
+    the action and commitment channels, identity -- is a pure function of the
+    FrameStates a parse already wrote down, so this applies today's code to
+    recordings parsed by yesterday's for about ten seconds a recording,
+    against about three hours per hour of footage for a re-parse. It is the
+    right answer to "I changed a statistic, show me the numbers"; a re-parse
+    is only needed when the change is inside frame reading itself.
+    """
+    try:
+        start_rebuild(paths)
+    except RuntimeError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return rebuild_status()
+
+
+@app.get("/api/rebuild")
+def api_rebuild_status():
+    return rebuild_status()
 
 
 @app.post("/api/settings/reset")

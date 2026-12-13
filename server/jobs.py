@@ -463,3 +463,99 @@ def start(paths: Paths, video_id: str, video_path: Path, **kw) -> threading.Thre
                          name=f"ingest-{video_id[:8]}")
     t.start()
     return t
+
+
+# --- Rebuilding the corpus from its notes --------------------------------------
+# Everything downstream of the frame is a pure function of the FrameStates a
+# parse wrote to `out/<video_id>.notes.jsonl.gz`, so a change to hand
+# boundaries, the action channel, the commitment channel or identity costs a
+# gunzip rather than a re-read of the footage -- about ten seconds a recording
+# against about three hours per hour of video. That was reachable only from
+# the CLI, which meant the loop between changing a stat and seeing it was a
+# terminal session; it is the loop the user runs most, so it belongs on the
+# page they are already on.
+_REBUILD_LOCK = threading.Lock()
+_REBUILD: dict = {"state": "idle", "done": 0, "total": 0, "phase": "",
+                  "error": None, "hands": None, "drift": []}
+
+
+def rebuild_status() -> dict:
+    with _REBUILD_LOCK:
+        return dict(_REBUILD)
+
+
+def _set(**kw) -> None:
+    with _REBUILD_LOCK:
+        _REBUILD.update(kw)
+
+
+def rebuild_corpus(paths: Paths, *, link_players: bool = True) -> dict:
+    """Replay every notes file in `out/`, then reload the database.
+
+    Both halves, deliberately. `railbird rebuild` writes the artifacts and
+    stops, which leaves the database describing the parse before the change
+    -- the numbers on the page are the thing being rebuilt FOR, so a rebuild
+    that does not reach them is half a job.
+
+    Each recording's drift report is kept: a notes file predates today's
+    dataclasses by definition, and what it turned out to be missing is part
+    of reading any number that comes out of it.
+    """
+    from railbird.pipeline import rebuild as rebuild_notes
+    from railbird.cli import replay_artifact
+
+    notes = sorted(paths.out.glob("*.notes.jsonl.gz"))
+    _set(state="running", done=0, total=len(notes), phase="starting",
+         error=None, hands=None, drift=[])
+    if not notes:
+        _set(state="done", phase="no notes files to rebuild from")
+        return rebuild_status()
+    # The same lock a parse takes: this rewrites every artifact and clears the
+    # hand tables, and doing that underneath a running ingest is how two
+    # processes end up rebuilding one SQLite file.
+    with ingest_lock(paths, on_wait=lambda who: _set(
+            phase=f"waiting for the ingest already running ({who})")):
+        drift = []
+        for i, path in enumerate(notes, 1):
+            _set(phase=f"replaying {path.name} ({i}/{len(notes)})")
+            try:
+                _, report = rebuild_notes(path, out=replay_artifact(path),
+                                          link_players=link_players)
+            except Exception as exc:
+                # One unreadable notes file must not cost the other twenty-two,
+                # for the same reason one bad recording does not stop a batch.
+                drift.append(f"{path.name}: FAILED -- {exc}")
+                _set(done=i, drift=list(drift))
+                continue
+            if report.dropped or report.truncated:
+                drift.append(report.summary())
+            _set(done=i, drift=list(drift))
+        _set(phase="joining opponents across the corpus")
+        conn = connect(paths.db)
+        try:
+            hands = reload_whole_corpus(
+                paths, conn, on_phase=lambda name: _set(phase=name))
+        finally:
+            conn.close()
+    _set(state="done", phase="done", hands=hands)
+    return rebuild_status()
+
+
+def start_rebuild(paths: Paths, **kw) -> threading.Thread:
+    """Run `rebuild_corpus` in the background. One at a time."""
+    with _REBUILD_LOCK:
+        if _REBUILD["state"] == "running":
+            raise RuntimeError("a rebuild is already running")
+        _REBUILD.update(state="running", done=0, total=0, phase="starting",
+                        error=None, hands=None, drift=[])
+
+    def work():
+        try:
+            rebuild_corpus(paths, **kw)
+        except Exception:
+            _set(state="failed", error=traceback.format_exc(limit=3),
+                 phase="failed")
+
+    t = threading.Thread(target=work, daemon=True, name="rebuild")
+    t.start()
+    return t
