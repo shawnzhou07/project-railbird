@@ -251,7 +251,12 @@ class Writer:
     nowhere to write its notes either.
     """
 
-    NOTES_VERSION = 1
+    # 2 (2026-12-12): seats carry every candidate badge read
+    # (`action_texts`) and every card read carries its rank, suit, template
+    # score and box (`board_reads`, `hole_reads`). Version 1 notes replay
+    # unchanged -- the fields are additive and optional, and `replay.Report`
+    # lists them as absent rather than defaulting them silently.
+    NOTES_VERSION = 2
 
     def __init__(self, path: str | Path | None, *, append: bool = False,
                  parser_version: str | None = None):

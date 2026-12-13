@@ -110,6 +110,22 @@ class SeatState:
     is_hero: bool = False
     is_dealer: bool = False
     action: str | None = None
+    # Every candidate pill OCR'd in the badge band above this seat, in the
+    # order seats.py offered them, whether or not any read as an action.
+    #
+    # Kept because the badge is the weakest channel in the parse -- 37.6% of
+    # reads matched an action word exactly, 60.7% after fuzzy matching with
+    # the pill colour as a veto -- and it is the one most likely to be
+    # improved next. Without the raw strings, every such improvement means
+    # decoding 42 GB of footage again: the notes hold post-CV state, so
+    # `parse_action` and `match_action` were applied before anything was
+    # written down and their inputs were gone. With them, the same change is
+    # a `railbird rebuild`, which is a gunzip.
+    action_texts: list[str] = field(default_factory=list)
+    # The text of the pill that `action` was actually read from, or the first
+    # candidate when none matched. A subset of action_texts, named because
+    # that is the one a human is looking at when they ask why.
+    action_text: str = ""
     # What the badge's COLOUR said, from seats.CLASS_*. Carried separately from
     # `action` because it is available far more often -- GG's pill colour
     # survives the rounded border that ruins the text -- and because it is a
@@ -123,6 +139,13 @@ class SeatState:
     has_cards: bool | None = None
     hole_cards: list[str] = field(default_factory=list)
     hole_confidence: float | None = None
+    # The card reads behind `hole_cards`, one per card: rank, suit, the
+    # template score each was decided on, and where it sat. `hole_cards`
+    # keeps only the strings and `hole_confidence` only their minimum, so a
+    # change to how a rank or a suit is DECIDED -- a new template, a
+    # different score floor, a suit hue boundary -- could not be applied to
+    # an already-parsed recording. These are its inputs, written down.
+    hole_reads: list[cards_mod.Card] = field(default_factory=list)
 
 
 @dataclass
@@ -137,6 +160,8 @@ class TableState:
     seats: list[SeatState] = field(default_factory=list)
     board: list[str] = field(default_factory=list)
     board_confidence: float | None = None
+    # The card reads behind `board`, for the same reason as `hole_reads`.
+    board_reads: list[cards_mod.Card] = field(default_factory=list)
     pot: float | None = None
     pot_text: str = ""
     # Chips already collected into the middle, read off the felt. Distinct
@@ -206,14 +231,35 @@ class FrameState:
             t["table"] = TableId(**t["table"]) if t.get("table") else None
             t["bbox"] = tuple(t["bbox"]) if t.get("bbox") else None
             t["clipped"] = tuple(t.get("clipped") or ())
+            t["board_reads"] = _cards(t.get("board_reads"))
             t["seats"] = [
                 SeatState(**{**s, "anchor": tuple(s["anchor"]),
                              "stack_box": tuple(s["stack_box"]) if s.get("stack_box") else None,
-                             "name_box": tuple(s["name_box"]) if s.get("name_box") else None})
+                             "name_box": tuple(s["name_box"]) if s.get("name_box") else None,
+                             "hole_reads": _cards(s.get("hole_reads"))})
                 for s in t.get("seats", [])
             ]
             tables.append(TableState(**t))
         return cls(tables=tables, **d)
+
+
+def _cards(raw) -> list[cards_mod.Card]:
+    """Card records from a notes line back into Cards.
+
+    Written out by `dataclasses.asdict`, so a card arrives as a dict with
+    its `rel` and `box` as lists. A Card that is already a Card is passed
+    through: `from_dict` also serves the in-memory frame-state cache, where
+    nothing was ever serialised.
+    """
+    out = []
+    for c in raw or []:
+        if isinstance(c, cards_mod.Card):
+            out.append(c)
+            continue
+        c = dict(c)
+        out.append(cards_mod.Card(**{**c, "rel": tuple(c["rel"]),
+                                     "box": tuple(c["box"])}))
+    return out
 
 
 def ring_angle(rel: tuple[float, float]) -> float:
@@ -547,7 +593,8 @@ def plan_table(frame: np.ndarray, window: windows_mod.TableWindow, slot: int,
         tmp.append(SeatState(
             seat=i, anchor=sr.anchor, name=sr.name, name_text=sr.name_text,
             stack=sr.stack, stack_text=sr.stack_text, is_hero=sr.is_hero,
-            is_dealer=False, action=sr.action,
+            is_dealer=False, action=sr.action, action_text=sr.action_text,
+            action_texts=list(sr.action_texts),
             action_class=sr.action_class, has_cards=sr.has_cards,
             stack_box=sr.stack_box, name_box=sr.name_box,
         ))
@@ -591,6 +638,7 @@ def plan_table(frame: np.ndarray, window: windows_mod.TableWindow, slot: int,
         state.notes.append(f"{len(board_cards)} board cards read; kept {BOARD_MAX}")
     board_cards = board_cards[:BOARD_MAX]
     state.board = [str(c) for c in board_cards]
+    state.board_reads = list(board_cards)
     if board_cards:
         state.board_confidence = min(c.confidence for c in board_cards)
 
@@ -613,6 +661,7 @@ def plan_table(frame: np.ndarray, window: windows_mod.TableWindow, slot: int,
             got = got[:MAX_HOLE_CARDS]
         st.hole_confidence = min((c.confidence for c in got), default=None)
         st.hole_cards = [str(c) for c in got]
+        st.hole_reads = list(got)
 
     # Why an unreadable field was unreadable. Only runs where something failed,
     # so it costs nothing on a clean table.

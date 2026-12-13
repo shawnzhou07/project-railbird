@@ -216,13 +216,13 @@ def test_the_first_line_is_a_header_and_not_a_frame(tmp_path):
 
     with gzip.open(notes, "rt") as fh:
         first = json.loads(fh.readline())
-    assert first["notes_version"] == 1
+    assert first["notes_version"] == replay.Writer.NOTES_VERSION
     assert "parser_version" in first
 
     states, report = replay.load(notes)
     assert len(states) == 3, "the header must not be counted as a frame"
     assert report.frames == 3
-    assert report.header["notes_version"] == 1
+    assert report.header["notes_version"] == replay.Writer.NOTES_VERSION
 
 
 def test_a_header_from_an_older_writer_is_read_not_rejected(tmp_path):
@@ -278,3 +278,76 @@ def test_a_mid_batch_player_load_keeps_the_other_recordings_identities():
     assert names == {"LuckyJoker_2475"}, names
     conn.close()
     print("mid-batch player load    ok (adds; the relink clears)")
+
+
+def test_badge_candidates_and_card_reads_survive_the_notes(tmp_path):
+    """The inputs to the two weakest decisions in the parse are on disk.
+
+    `action` is `parse_action`/`match_action` applied to a pill's text, and a
+    card's rank and suit are a template score and a hue applied to a glyph.
+    Both were decided before anything was written down, so improving either
+    one meant decoding the footage again. These are the raw reads behind
+    them, and this pins that a round trip through the notes keeps them.
+    """
+    from railbird.cards import Card
+
+    card = Card(rank="A", suit="h", confidence=0.81, rel=(0.4, 0.5),
+                box=(10, 20, 30, 40))
+    seat = SeatState(seat=1, anchor=(0.5, 0.9), name="alice", name_text="alice",
+                     stack=100.0, stack_text="100 BB", is_hero=False,
+                     is_dealer=True, action="fold", action_text="FOLD",
+                     action_texts=["FOLD", "F0LD", "9"], action_class="passive",
+                     has_cards=True, hole_cards=["Ah"], hole_reads=[card])
+    state = FrameState(
+        frame_index=0, t_ms=0, width=1436, height=1052,
+        tables=[TableState(slot=0, bbox=(0, 0, 700, 500), clipped=(),
+                           title_text="", table=T, max_seats=9, layout="",
+                           seats=[seat], board=["Ah"], board_reads=[card],
+                           pot=4.5, dealer_seat=1)])
+
+    notes = tmp_path / "v2.notes.jsonl.gz"
+    replay.write_states(notes, [state])
+    back, report = replay.load(notes)
+
+    got = back[0].tables[0]
+    assert got.board_reads == [card]
+    assert got.seats[0].hole_reads == [card]
+    assert got.seats[0].action_texts == ["FOLD", "F0LD", "9"]
+    assert got.seats[0].action_text == "FOLD"
+    assert not report.dropped
+
+
+def test_notes_written_before_those_fields_still_replay(tmp_path):
+    """Version 1 notes are most of the corpus and must not need a re-parse to
+    be readable -- which is the entire point of the change that added them."""
+    import gzip
+    import json
+
+    old = _states()[:3]
+    lines = [json.dumps({"notes_version": 1, "parser_version": "v1-old"})]
+    for s in old:
+        raw = json.loads(json.dumps(_asdict(s)))
+        for t in raw["tables"]:
+            t.pop("board_reads")
+            for seat in t["seats"]:
+                seat.pop("hole_reads")
+                seat.pop("action_texts")
+                seat.pop("action_text")
+        lines.append(json.dumps(raw))
+    notes = tmp_path / "v1old.notes.jsonl.gz"
+    with gzip.open(notes, "wt", encoding="utf-8") as fh:
+        fh.write("\n".join(lines) + "\n")
+
+    states, report = replay.load(notes)
+    assert len(states) == 3
+    assert not report.dropped
+    assert states[0].tables[0].board_reads == []
+    assert states[0].tables[0].seats[0].action_texts == []
+    # Reported as never present, rather than defaulted in silence.
+    assert "table.board_reads" in report.absent
+    assert "seat.action_texts" in report.absent
+
+
+def _asdict(state):
+    import dataclasses
+    return dataclasses.asdict(state)

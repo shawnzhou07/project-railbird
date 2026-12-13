@@ -22,7 +22,7 @@ in white, so hero_seat needs no extra work.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 
@@ -327,6 +327,12 @@ class SeatRead:
     # Whether the plate is lit, i.e. the seat is still in the hand. None means
     # it could not be judged, which is not the same as folded.
     has_cards: bool | None = None
+    # Every candidate pill read in the badge band, in the order they were
+    # offered -- biggest first, so the badge before the flag and the seat
+    # number. `action_text` is whichever of these the action came from.
+    # Carried through to the notes so a later change to `parse_action` or
+    # `match_action` can be replayed without the video (railbird/replay.py).
+    action_texts: list[str] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -848,6 +854,7 @@ def plan_seats(frame: np.ndarray, window: TableWindow):
                 is_hero=is_hero,
                 action=action,
                 action_text=action_text,
+                action_texts=[badges[j] for j in badge_at.get(i, ())],
                 action_class=action_class,
                 has_cards=plate_lit(win, (bx, by, bw, bh)),
                 stack_box=(wx + bx, wy + by, bw, bh),
