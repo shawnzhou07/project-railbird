@@ -127,6 +127,17 @@ class VideoError(RuntimeError):
     pass
 
 
+class IncompleteVideo(VideoError):
+    """The container claims a duration the file does not actually hold.
+
+    What this catches is a copy that stopped half way: one of the twenty-three
+    recordings in the data directory was 673 MB of a 3.2 GB original, and
+    nothing noticed. A QuickTime recording written with the index at the front
+    still reports its full duration when the frames behind it are missing, so
+    the only honest test is to go and look at the end of the file.
+    """
+
+
 @dataclass
 class VideoInfo:
     path: str
@@ -206,6 +217,68 @@ def probe(path: str | Path) -> VideoInfo:
         sha256=file_sha256(p),
         started_at=started or None,
     )
+
+
+# How close to the stated end a readable frame has to be. Generous on
+# purpose: this is looking for a file that stops a third of the way in, not
+# for a recording whose last packet lands a beat early. A trailing gap under
+# this is simply not evidence of anything.
+END_TOLERANCE_S = 15.0
+
+
+def last_readable_t(path: str | Path, info: "VideoInfo | None" = None,
+                    *, tolerance_s: float = END_TOLERANCE_S) -> float | None:
+    """The last packet timestamp in the file, or None if the tail is missing.
+
+    One seek: ffprobe reads packet headers from `duration - tolerance` to the
+    end, so this costs the same on a 3-hour recording as on a 30-second one,
+    and it decodes nothing. A check that took as long as the parse would
+    never be run.
+
+    ffprobe seeks to the keyframe at or before the interval's start, so the
+    span read is a little wider than asked for; the MAXIMUM over it is still
+    the file's last packet, which is the question.
+    """
+    p = _safe_path(path)
+    info = info or probe(p)
+    if info.duration <= 0:
+        return None
+    seek = max(0.0, info.duration - tolerance_s)
+    out = subprocess.run(
+        [_require("ffprobe"), "-v", "error", "-select_streams", "v:0",
+         "-read_intervals", f"{seek:.3f}%",
+         "-show_entries", "packet=pts_time", "-of", "csv=p=0", str(p)],
+        capture_output=True, check=False,
+    )
+    if out.returncode != 0:
+        raise VideoError(out.stderr.decode("utf-8", "replace").strip())
+    times = [float(t) for t in out.stdout.decode().split() if t.strip()
+             and t.strip() not in ("N/A",)]
+    return max(times) if times else None
+
+
+def check_complete(path: str | Path, info: "VideoInfo | None" = None,
+                   *, tolerance_s: float = END_TOLERANCE_S) -> None:
+    """Raise IncompleteVideo when the file stops short of its own duration.
+
+    Called before a recording is registered, because the alternative is what
+    already happened once: a truncated copy parsed to the end of what it held,
+    reported `done`, and left an artifact of a third of a session that looked
+    exactly like a real one. A second of ffprobe buys a readable refusal.
+    """
+    info = info or probe(path)
+    if info.duration <= 0:
+        return
+    last = last_readable_t(path, info, tolerance_s=tolerance_s)
+    if last is not None and last >= info.duration - tolerance_s:
+        return
+    size = Path(path).stat().st_size
+    held = "nothing" if last is None else f"only {last:.0f}s"
+    raise IncompleteVideo(
+        f"the container says {info.duration:.0f}s but the file holds {held} "
+        f"({size / 1e9:.2f} GB) -- this looks like a copy that did not "
+        f"finish. Copy it again, or pass --allow-incomplete to parse what "
+        f"is there.")
 
 
 def iter_frames(path: str | Path, *, fps: float = INGEST_FPS, start: float = 0.0,

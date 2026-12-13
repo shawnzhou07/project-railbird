@@ -230,7 +230,8 @@ def cmd_ingest(args) -> int:
             skipped += 1
             continue
         try:
-            video_id = jobs.register(paths, video)
+            video_id = jobs.register(
+                paths, video, allow_incomplete=args.allow_incomplete)
         except Exception as exc:                     # unreadable file
             print(f"  cannot read: {exc}", file=sys.stderr)
             failed += 1
@@ -245,11 +246,16 @@ def cmd_ingest(args) -> int:
         # running -- jobs.run writes the reason on the row and returns -- so
         # fifty recordings do not come down with one unreadable file.
         started = time.monotonic()
-        jobs.run(paths, video_id, video, workers=args.workers,
-                 link_players=link, resume=not args.restart,
-                 reload_corpus=False,
-                 echo_progress=_progress(started),
-                 echo_phase=lambda name: sys.stderr.write(f"\n  {name}\n"))
+        # Across processes, not just across this one's threads: two ingests
+        # over the same folder oversubscribe the cores and rebuild the same
+        # SQLite file underneath each other, and that has happened.
+        with jobs.ingest_lock(paths, on_wait=lambda who: print(
+                f"  waiting for the ingest already running ({who})")):
+            jobs.run(paths, video_id, video, workers=args.workers,
+                     link_players=link, resume=not args.restart,
+                     reload_corpus=False,
+                     echo_progress=_progress(started),
+                     echo_phase=lambda name: sys.stderr.write(f"\n  {name}\n"))
         sys.stderr.write("\n")
         row = _video_row(paths.db, video_id)
         print(f"  {row['status']}" + (f": {row['error']}" if row["error"] else ""))
@@ -457,6 +463,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="re-parse recordings this parser has already finished")
     p.add_argument("--no-link", action="store_true",
                    help="skip opponent identity resolution (registry.py seam)")
+    p.add_argument("--allow-incomplete", action="store_true",
+                   help="parse a file that stops short of its own duration "
+                        "instead of refusing it as a half-finished copy")
     p.set_defaults(func=cmd_ingest)
 
     p = sub.add_parser(

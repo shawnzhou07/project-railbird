@@ -87,7 +87,7 @@ def test_one_unreadable_file_does_not_stop_the_batch(monkeypatch, capsys):
     root, paths, vids = _root(3)
     run, calls = _fake_run()
 
-    def register(paths_, video):
+    def register(paths_, video, **kw):
         if video.name == "rec1.mov":
             raise OSError("moov atom not found")
         vid = video.stem + "0" * 10
@@ -136,7 +136,7 @@ def test_a_recording_this_parser_already_finished_is_not_parsed_again(
 
     run, calls = _fake_run()
 
-    def register(paths_, video):
+    def register(paths_, video, **kw):
         vid = file_sha256(video)[:16]
         conn = connect(paths_.db)
         conn.execute("INSERT OR REPLACE INTO videos (video_id, path, status,"
@@ -185,7 +185,7 @@ def test_the_corpus_identity_pass_runs_once_for_the_batch(monkeypatch, capsys):
     run, calls = _fake_run()
     passes = []
 
-    def register(paths_, video):
+    def register(paths_, video, **kw):
         vid = video.stem + "0" * 10
         conn = connect(paths_.db)
         conn.execute("INSERT OR REPLACE INTO videos (video_id, path, status,"
@@ -214,7 +214,7 @@ def test_identity_off_skips_the_corpus_pass_entirely(monkeypatch, capsys):
     run, calls = _fake_run()
     passes = []
 
-    def register(paths_, video):
+    def register(paths_, video, **kw):
         vid = video.stem + "0" * 10
         conn = connect(paths_.db)
         conn.execute("INSERT OR REPLACE INTO videos (video_id, path, status,"

@@ -11,6 +11,9 @@ threads, and the worker writes progress while the request thread reads it.
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
+import os
 import threading
 import traceback
 from dataclasses import dataclass
@@ -22,7 +25,7 @@ from railbird.db.load import (HAND_TABLES, connect, load_hands,
                              rebuild)
 from railbird.pipeline import (PARSER_VERSION, ParseProgress, parse,
                                relink)
-from railbird.video import INGEST_FPS, probe
+from railbird.video import INGEST_FPS, check_complete, probe
 
 # Progress is written at most this often. Without it a parse writes to
 # SQLite once a frame, which is pointless contention for a bar that a human
@@ -85,9 +88,18 @@ def video_files(paths: list[str]) -> list[Path]:
     return out
 
 
-def register(paths: Paths, video_path: Path) -> str:
-    """Record a video as pending and return its id."""
+def register(paths: Paths, video_path: Path, *,
+             allow_incomplete: bool = False) -> str:
+    """Record a video as pending and return its id.
+
+    The file is checked against its own stated duration first (one ffprobe
+    seek, see video.check_complete). A copy that stopped half way parses
+    perfectly happily otherwise -- it reports `done` on a third of a session
+    -- and it has already cost this corpus one recording.
+    """
     info = probe(video_path)
+    if not allow_incomplete:
+        check_complete(video_path, info)
     conn = connect(paths.db)
     try:
         conn.execute(
@@ -383,8 +395,46 @@ def abandon_orphans(paths: Paths) -> int:
 _INGEST_LOCK = threading.Lock()
 
 
+@contextlib.contextmanager
+def ingest_lock(paths: Paths, *, on_wait=None):
+    """Hold the ingest lock across EVERY process on this machine.
+
+    `_INGEST_LOCK` is a `threading.Lock`, so it serialises the web worker's
+    own jobs and cannot see anything else. Two `railbird ingest` runs over the
+    same folder is the case it misses, and that has happened: they
+    oversubscribe the cores, both re-decode for the evidence pass, and both
+    rebuild the same SQLite file underneath each other.
+
+    `flock` on a file in the data directory covers both -- it is held by the
+    open file description, so a second lock from the SAME process waits too,
+    which is what keeps the thread lock and this one from disagreeing. The
+    lock is advisory and dies with the process that holds it, so a killed
+    parse leaves nothing to clean up. `on_wait` is called with the holder's
+    pid when the lock is not free, so a caller can say what it is waiting for
+    rather than looking hung.
+    """
+    paths.out.mkdir(parents=True, exist_ok=True)
+    path = paths.out / ".ingest.lock"
+    with open(path, "a+", encoding="utf-8") as fh:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            if on_wait is not None:
+                fh.seek(0)
+                on_wait(fh.read().strip() or "another process")
+            fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            fh.seek(0)
+            fh.truncate()
+            fh.write(f"pid {os.getpid()}\n")
+            fh.flush()
+            yield
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+
+
 def _run_serialised(paths: Paths, video_id: str, video_path: Path, **kw) -> None:
-    with _INGEST_LOCK:
+    with _INGEST_LOCK, ingest_lock(paths):
         run(paths, video_id, video_path, **kw)
 
 
