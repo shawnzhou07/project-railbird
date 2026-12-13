@@ -228,8 +228,8 @@ def _captures(root: Path, targets: list[Path], args) -> list[list]:
     if args.no_stitch:
         return [[stitch.Recording(video_id=p.name.split(".")[0], notes=p)]
                 for p in targets]
-    db = Path(args.db) if args.db else (root if root.is_dir() else root.parent) \
-        / "railbird.db"
+    notes_dir = root if root.is_dir() else root.parent
+    db = Path(args.db) if args.db else notes_dir / "railbird.db"
     if not db.exists():
         print(f"no database at {db}: rebuilding each recording on its own, so "
               f"a table split across two recordings stays split", file=sys.stderr)
@@ -237,7 +237,9 @@ def _captures(root: Path, targets: list[Path], args) -> list[list]:
                 for p in targets]
     conn = connect(db)
     try:
-        known = {r.notes: r for r in recordings(conn, db.parent)}
+        # Clocks come from the database; the notes to rebuild come from where
+        # the user pointed. They are usually the same folder and need not be.
+        known = {r.notes: r for r in recordings(conn, notes_dir)}
     finally:
         conn.close()
     wanted = [known.get(p) or stitch.Recording(video_id=p.name.split(".")[0],
