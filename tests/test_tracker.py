@@ -1270,6 +1270,28 @@ def test_the_disc_before_the_deal_is_the_last_hand_s_button():
                        fps=fps)[1]
     assert late.button_seat == 2, late.button_seat
 
+    # But only where the post-deal span can be VOTED on, and that guard is a
+    # measured repair rather than a precaution. Without it, bisected over 23
+    # recordings, the button audit went from 1309 hands / 523 sole to
+    # 1697 / 751 and the clean count from 1089 to 868 -- 221 clean hands lost
+    # -- because where the deal is detected late the tail is a handful of
+    # frames and can hold the NEXT hand's disc, which reads as no movement
+    # against the following record and refuses both hands.
+    #
+    # So a tail shorter than BUTTON_HOLD_S of readable frames falls back to
+    # the modal over the whole record. That answer can be the previous hand's
+    # disc, which is the trade: it is what the module did before any of this,
+    # and the measurement says it is the cheaper of the two errors.
+    thin = [_table(T1, pot=14.0, dealer=1, board=FLOP + ["2d", "9s"],
+                   seats=_lit_seats(9, 2))] * 40
+    thin += [_table(T1, pot=3.3, dealer=1, board=[],
+                    seats=_lit_seats(9, 2))] * 40
+    thin += [_table(T1, pot=3.3, dealer=2, board=[],
+                    seats=_lit_seats(9, 9))] * 8
+    short = build_hands(table_sessions(_states(thin), "vid", fps=fps)[0],
+                        fps=fps)[1]
+    assert short.button_seat == 1, short.button_seat
+
 
 def test_opening_stack_is_not_defined_by_the_first_read():
     """A glitch in frame one must not become the hand's opening stack.

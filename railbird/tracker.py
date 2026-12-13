@@ -1213,9 +1213,33 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
     #
     # Where no deal was observed the whole record is used, as before: there is
     # then nothing to say which reads are stale.
+    # Taken from the post-deal span ONLY WHERE THAT SPAN CAN BE VOTED ON, and
+    # the guard is not a precaution -- it is a measured repair. Without it this
+    # cost 221 clean hands: bisected over 23 recordings, the button audit went
+    # from 1309 hands / 523 sole to 1697 / 751 and the clean count from 1089 to
+    # 868, while hole cards held at 1192 and merely lost 109 SOLE hands to the
+    # button co-occurring with them. A fault spreading into hands it never
+    # touched is the signature of a thinner, noisier read, not of a changed
+    # one: where the deal is detected late the tail is a handful of frames and
+    # can hold the NEXT hand's disc, which reads as no movement against the
+    # following record and refuses both hands of the pair.
+    #
+    # So the hand's own disc is believed when it SETTLES after the deal -- one
+    # value, held for BUTTON_HOLD_S, over a span with that many readable
+    # frames in it -- and otherwise the modal over the whole record stands, as
+    # it did before any of this. Two settled values mean two hands in one
+    # record, which the RECORD fault below reports; there is nothing to choose
+    # between them here.
     deals = sorted(_deal_indices(_lit_series(tables)))
     from_deal = tables[deals[0]:] if deals else tables
-    button_seat, _ = _modal([t.dealer_seat for t in from_deal])
+    hold = _frames(BUTTON_HOLD_S, fps)
+    settled_buttons = {b for b in _stable_buttons(
+        [t.dealer_seat for t in from_deal], hold) if b is not None}
+    readable = sum(1 for t in from_deal if t.dealer_seat is not None)
+    if len(settled_buttons) == 1 and readable >= hold:
+        button_seat = next(iter(settled_buttons))
+    else:
+        button_seat, _ = _modal([t.dealer_seat for t in tables])
     max_seats, _ = _modal([t.max_seats for t in tables if t.max_seats])
 
     # Board and pot only grow within a hand, so the fullest reading wins. This
@@ -1519,11 +1543,8 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
     # and still sees both buttons. Where no deal was observed at all the
     # whole record is counted, as before -- there is then nothing to say
     # which reads are stale.
-    settled = {b for b in _stable_buttons(
-        [t.dealer_seat for t in from_deal], _frames(BUTTON_HOLD_S, fps))
-        if b is not None}
     hand.validity, faults = _validity(hand, truncated_start, truncated_end,
-                                      buttons=len(settled) or 1,
+                                      buttons=len(settled_buttons) or 1,
                                       hero_seated=hero_seated,
                                       showed_ending=showed_ending)
     for cause, cost, breaks in faults:
