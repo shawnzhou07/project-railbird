@@ -1569,3 +1569,39 @@ def test_a_second_deal_stops_the_rejoin_chaining():
     built = build_hands(table_sessions(_states(rows), "vid")[0], fps=2.0)
     assert len(built) == 2, [(h.frame_start, h.frame_end) for h in built]
     print("rejoin chaining          ok (two deals are two hands)")
+
+
+def test_the_edge_of_a_recording_is_not_a_hole_in_a_hand():
+    """Truncation is a fact about the RECORD, never about where it sits.
+
+    `_hand` already applies that to the start: a record whose own first frames
+    show a board began before the deal wherever it sits, and being first was
+    only the cause that was easy to see. Run the other way it was never
+    applied, so the FIRST hand of every table session was reported as having
+    begun before the span even when its frames opened on empty felt and then
+    showed the cards go out, and the LAST hand as having ended after the span
+    even when it reached a full board and left one player holding cards.
+    Across 23 recordings those two faults carry on ~1050 hands each and are
+    the sole reason ~190 hands each are excluded from every statistic, which
+    is far more than two per recording.
+
+    What can clear the end is exactly a hand that concluded inside its own
+    span: `swept`, `moved` and `dealt` read frames AFTER the record and a last
+    record has none, so this is `not unconcluded` and nothing looser.
+    """
+    def hero(hole=None, lit=None):
+        return _hero(hole, lit=lit)
+
+    rows = [_table(T1, pot=None, dealer=2, board=[],
+                   seats=[hero(lit=False), _seat(6, "V", 40.0, lit=False)])] * 3
+    rows += [_table(T1, pot=1.5, dealer=2, board=[],
+                    seats=[hero(["Qs", "2d"], lit=True),
+                           _seat(6, "V", 40.0, lit=True)])] * 6
+    rows += [_table(T1, pot=9.0, dealer=2, board=FLOP + ["2d", "9s"],
+                    seats=[hero(["Qs", "2d"], lit=True),
+                           _seat(6, "V", 40.0, lit=False)])] * 6
+    hands = build_hands(table_sessions(_states(rows), "vid")[0])
+    assert len(hands) == 1, [(h.frame_start, h.frame_end) for h in hands]
+    costs = [o.cost or "" for o in hands[0].occlusions]
+    assert not any("observed span" in c for c in costs), costs
+    print("span faults              ok (asked of the record, not the edge)")
