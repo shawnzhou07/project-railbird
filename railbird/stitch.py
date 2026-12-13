@@ -301,6 +301,10 @@ def stitch(per_recording: list[tuple[Recording, list[TableSession]]], *,
             by_table[s.table.key()].append((s, rec))
 
     out: list[TableSession] = []
+
+    def flush(run: list[tuple[TableSession, Recording]]) -> None:
+        out.append(_merge(run, fps=fps) if len(run) > 1 else run[0][0])
+
     for key, spans in by_table.items():
         spans.sort(key=lambda sr: (sr[1].started_at or dt.datetime.min,
                                    sr[0].frame_start))
@@ -312,7 +316,7 @@ def stitch(per_recording: list[tuple[Recording, list[TableSession]]], *,
                 # Within one recording the split is deliberate: stacks,
                 # seating and opponents have moved on (CLAUDE.md). Never
                 # rejoined here.
-                out.append(_merge(run, fps=fps) if len(run) > 1 else run[0][0])
+                flush(run)
                 run = [span]
                 continue
             ok, why = continues(prev_session, session, prev_rec, rec,
@@ -336,9 +340,9 @@ def stitch(per_recording: list[tuple[Recording, list[TableSession]]], *,
                 continue
             report.refused.append(
                 f"{key}: {prev_rec.video_id} -> {rec.video_id}: {why}")
-            out.append(_merge(run, fps=fps) if len(run) > 1 else run[0][0])
+            flush(run)
             run = [span]
-        out.append(_merge(run, fps=fps) if len(run) > 1 else run[0][0])
+        flush(run)
 
     out.sort(key=lambda s: (s.frame_start, s.table.key()))
     return out, report
