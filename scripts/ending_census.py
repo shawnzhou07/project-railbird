@@ -49,6 +49,10 @@ def main(paths, fps):
     boards = collections.defaultdict(collections.Counter)
     spans = collections.defaultdict(list)
     tails = collections.Counter()
+    # The headline the repair is judged on, so one run of this script is a
+    # before/after: hands carrying no fault at all, which is what counts in a
+    # statistic now (docs/stats.md 31).
+    clean = 0
     hands_total = flagged = 0
 
     for path in paths:
@@ -59,6 +63,8 @@ def main(paths, fps):
             by_frame = {o.frame: i for i, o in enumerate(obs)}
             hands = build_hands(session, fps=fps)
             hands_total += len(hands)
+            clean += sum(1 for h in hands
+                         if not any(o.breaks for o in h.occlusions))
             for hand in hands:
                 if not any("no showdown" in (o.cost or "")
                            for o in hand.occlusions):
@@ -97,7 +103,9 @@ def main(paths, fps):
                 boards[b][len(hand.board)] += 1
                 spans[b].append(span)
 
-    print(f"\n{hands_total} hands, {flagged} carrying the no-showdown fault")
+    print(f"\n{hands_total} hands, {clean} carrying no fault at all "
+          f"({100 * clean / hands_total:.1f}%), "
+          f"{flagged} carrying the no-showdown fault")
     if not flagged:
         return
     for b, n in buckets.most_common():
