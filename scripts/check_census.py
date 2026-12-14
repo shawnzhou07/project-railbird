@@ -46,6 +46,10 @@ def census(hands) -> Counter:
     for hand in hands:
         c["hands"] += 1
         ring = stats.ring(hand)
+        # Per-street gaps, to see whether a refused pair of adjacent streets
+        # cancels: a fall read only after the next board card lands is charged
+        # to the later street, which leaves +X on one and -X on the next.
+        gaps: dict[str, float | None] = {}
         pos = stats.positions(hand)
         lad = stats._ladder(hand, pos)
         order = stats.action_order(hand)
@@ -70,7 +74,27 @@ def census(hands) -> Counter:
             # the streets that survive over-represent the checked ones.
             c[("read " if sc.trusted else "refused ")
               + ("unbet" if unbet else "bet") + " streets"] += 1
+            # What the street's own repair ladder is worth, and where the
+            # refusals that are left actually come from. The bet/unbet split
+            # above is docs/stats.md 30.3's finding; this is the ranking for
+            # the work on it.
+            if sc.capped_seats:
+                c["rescued by the cap"] += 1
+            if sc.opening_repaired is not None:
+                c["rescued by the opening"] += 1
             if not sc.trusted:
+                if sc.pot_target is None:
+                    c["refused: no caption bounds it"] += 1
+                elif sc.gap is None:
+                    c["refused: nothing to check"] += 1
+                elif sc.gap < 0:
+                    c["refused: more money than caption"] += 1
+                else:
+                    c["refused: less money than caption"] += 1
+                if any(s.amount > (sc.pot_target or 0.0) + 0.6
+                       for s in sc.seats):
+                    c["refused: a seat still over the street's pot"] += 1
+                gaps[street] = sc.gap
                 continue
             c["streets reconciled"] += 1
             witness = {w.seat: w.basis for w in sc.checks}
@@ -100,6 +124,10 @@ def census(hands) -> Counter:
                 if row.get(f"bet_{letter}_opp") == 1:
                     c["Bet opportunities"] += 1
                     c["Bet made"] += row[f"bet_{letter}"] or 0
+        for a, b in (("flop", "turn"), ("turn", "river")):
+            if gaps.get(a) is not None and gaps.get(b) is not None:
+                if abs(gaps[a] + gaps[b]) <= 0.6:
+                    c["refused pair whose gaps cancel"] += 1
         # AFq preflop, which needs no new witness wherever the replay ran.
         lflags = ladder.flags(hand, order, lad)
         for seat in (order or []):

@@ -31,23 +31,25 @@ TURN = FLOP + ["2s"]
 RIVER = TURN + ["9h"]
 
 
-def _seat(i, stack):
+def _seat(i, stack, cards=True):
     return SeatState(seat=i, anchor=(0.5, 0.9), name=f"p{i}", name_text="",
                      stack=stack, stack_text="", is_hero=False,
                      is_dealer=False, action=None, committed=None,
-                     has_cards=True)
+                     has_cards=cards)
 
 
-def _table(stacks, board=(), pot=None):
+def _table(stacks, board=(), pot=None, empty=()):
+    """`empty` are seats the frame shows holding no cards."""
     return TableState(slot=0, bbox=(0, 0, 100, 100), clipped=(),
                       title_text="", table=T, max_seats=9, layout="",
-                      seats=[_seat(i, v) for i, v in stacks.items()],
+                      seats=[_seat(i, v, i not in empty)
+                             for i, v in stacks.items()],
                       board=list(board), pot=pot)
 
 
-def _streets(rows):
+def _streets(rows, empty=()):
     """`rows` is a list of (board, {seat: stack}, pot) per frame."""
-    tables = [_table(st, board, pot) for board, st, pot in rows]
+    tables = [_table(st, board, pot, empty) for board, st, pot in rows]
     return C.reconstruct_streets(tables, list(range(1, len(tables) + 1)),
                                  fps=C.STACK_FPS)
 
@@ -645,3 +647,62 @@ def test_afq_terms_sum_to_the_decisions_the_replay_made():
     # Seat 3 checks, seat 4 bets, seat 3 folds: three decisions, three counts.
     assert total == 3, {s: f[s] for s in (3, 4)}
     print("AFq terms                ok (they add up to the turns walked)")
+
+
+# ----------------------------------------- the street's own repair ladder
+
+
+def _bet_flop(extra=None, pot_turn=15.0):
+    """Seats 3 and 4 each put 2.5 in on a flop that opened at 10 BB.
+
+    The turn's opening caption is 15, so the flop's money is 5 -- the two
+    bets and nothing else. `extra` adds one more seat's stack series.
+    """
+    rows = []
+    series = {3: [100.0, 100.0, 97.5, 97.5], 4: [80.0, 80.0, 80.0, 77.5]}
+    if extra:
+        series.update(extra)
+    for i in range(4):
+        rows.append((FLOP, {s: v[i] for s, v in series.items()}, 10.0))
+    rows.append((TURN, {s: v[-1] for s, v in series.items()}, pot_turn))
+    return rows
+
+
+def test_a_seat_the_frames_show_holding_no_cards_puts_no_money_in():
+    """An empty chair's plate collapsing is not a 200 BB bet.
+
+    `tracker` hands this channel frames and no ring, so every chair at the
+    table was in the sum and one seat standing up refused the whole street --
+    and `post.flags` then voids a street whose money comes from a seat the
+    presence channel says was gone. A plate read repeatedly WITHOUT cards
+    cannot have put chips in, whatever its stack text did.
+    """
+    flop = _streets(_bet_flop({7: [200.0, 200.0, 0.0, 0.0]}), empty=(7,))[0]
+    assert [s.seat for s in flop.seats] == [3, 4]
+    assert flop.trusted and abs(flop.gap) <= C.POT_SLACK
+
+
+def test_a_seat_in_for_more_than_the_street_pot_is_put_back():
+    """`_cap`'s rule, on a street: the caption bounds every seat in it.
+
+    Seat 4's plate falls to zero after it called 2.5, which is one buy-in
+    rather than one bet, and nothing postflop enforced the bound the preflop
+    round has enforced since the overshoot was found.
+    """
+    series = {3: [100.0, 100.0, 97.5, 97.5], 4: [80.0, 80.0, 77.5, 0.0]}
+    rows = [(FLOP, {s: v[i] for s, v in series.items()}, 10.0)
+            for i in range(4)]
+    rows.append((TURN, {3: 97.5, 4: 0.0}, 15.0))
+    flop = _streets(rows)[0]
+    assert flop.trusted and flop.capped_seats == [4]
+    assert abs((flop.amount(4) or 0.0) - 2.5) <= C.RUNG_TOL
+
+
+def test_a_street_whose_money_no_level_explains_is_still_refused():
+    """The cap is a bound, not a licence to subtract until it fits."""
+    series = {3: [100.0, 100.0, 97.5, 97.5], 4: [80.0, 80.0, 60.0, 40.0]}
+    rows = [(FLOP, {s: v[i] for s, v in series.items()}, 10.0)
+            for i in range(4)]
+    rows.append((TURN, {3: 97.5, 4: 40.0}, 15.0))
+    flop = _streets(rows)[0]
+    assert not flop.trusted and flop.capped_seats == []

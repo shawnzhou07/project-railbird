@@ -3546,3 +3546,79 @@ then `test_a_long_seam_is_refused_even_when_everything_agrees` pins the shape.
 What still has no footage behind it: `rebuild_capture` with two recordings
 actually in one capture. That path cannot be reached on this corpus at all and
 rests on `tests/test_stitch.py` alone until the split recordings land.
+
+## 37. The street channel had no ring, and no repair ladder (2026-12-14)
+
+30.3 left one instruction: the bet streets reconcile 39.0% of the time against
+82.6% for the streets nobody bet, so the streets that pass the money gate
+over-represent the checked ones two to one, and raising that rate corrects
+three stats and roughly doubles the sample under every one. This is the first
+work on it, and it is two faults rather than a tuning exercise -- both of them
+things the preflop round has had an answer to since the overshoot was found,
+and neither of them ported to the streets when the channel was extended.
+
+### 37.1 The ring the caller never supplied
+
+`reconstruct_streets`'s own docstring said "the ring is whoever is still here,
+which the caller reads off `has_cards`". The caller does not: `tracker` hands
+it the frames and nothing else, so every chair at the table was in the sum.
+An empty chair, or a seat that folded preflop and then stood up, has its plate
+collapse to zero, and `_street` read that fall as chips going in -- the same
+~200 BB buy-in mistake `_cap` was written for preflop (section 11 / the
+overshoot), with nothing at all standing in its way postflop.
+
+The repair is a rule and not a filter: a plate read repeatedly WITHOUT cards
+and never with them cannot have put money in, whatever its stack text did. A
+seat with no card reads at all is KEPT -- nothing was observed either way, and
+dropping it would refuse real money rather than impossible money.
+
+This is worth more than the gap it closes, because `db/post.flags` already
+voids any street whose money comes from a seat the presence channel says was
+gone. Such a street was refused twice: once by the caption and once again
+downstream even if the arithmetic happened to work out.
+
+### 37.2 The repair ladder, on a street's own pot
+
+`reconstruct` runs `_cap`, then `_repair`, then `_decimal_slip` before it
+gives up on a hand. `reconstruct_streets` ran none of them. Two now do, with
+the street's own pot as the bound:
+
+  * `_cap`, with `target` the street's money and `base` zero -- a street opens
+    with nobody owing anything, so a seat cannot be in for more than the
+    caption difference says went in. It is put back to a level its own raw
+    series was seen at, and only when the caption then agrees and no other
+    level would.
+  * `_repair`, the uncorroborated opening read. `_street` now builds `seen`
+    and `spare` off the raw series, which is the only place they can come
+    from, and returns them alongside the commitments.
+
+`_decimal_slip` is deliberately NOT ported. A street's target is a DIFFERENCE
+of two captions, each a median over a plateau dozens of frames long, so a lost
+decimal point would have to survive the median in one of them -- and repairing
+a difference by scaling it has no reading behind it the way scaling a single
+caption does.
+
+### 37.3 Not measured yet, and how to measure it
+
+The ingest of 71 recordings was running when this shipped, so there is no
+corpus number against it. `scripts/check_census.py` now reports what to look
+at next, beside the bet/unbet split it already printed:
+
+    rescued by the cap / by the opening     what 37.2 is worth
+    refused: more money than the caption    overshoot that is left
+    refused: less money than the caption    a fall that was never read
+    refused: a seat still over the pot      an overshoot the cap could not place
+    refused: no caption bounds it           the last street never swept
+    refused pair whose gaps cancel          the street boundary, below
+
+The last one is the hypothesis worth testing before anything else is built: a
+fall first READ after the next board card lands is charged to the later
+street, which leaves +X on one street and -X on the next. If those pairs are a
+large share of the refusals, the repair is at the span boundary and not in the
+arithmetic. If they are rare, the boundary is not the problem and the honest
+next question is the per-fall read rate itself.
+
+439 tests pass. The two repairs are pinned by three cases in
+`tests/test_post.py`, including one that must still be REFUSED: a seat over
+the street's pot whose levels do not explain the gap stays refused, because
+the cap is a bound and not a licence to subtract until it fits.
