@@ -28,10 +28,14 @@ happened unobserved -- so the spans are not contiguous and are left apart.
 
 That rule has the shape this project wants: it refuses rather than guesses,
 and it reads the money channel, which is continuous, rather than the badge
-channel, which is a lower bound. It also makes the time bound secondary --
-present only to keep an absurd join off the table -- because a table sitting
-idle for five minutes really IS contiguous in hands, and a table played hard
-for thirty seconds really is not.
+channel, which is a lower bound.
+
+It does NOT make the time bound secondary, and this paragraph used to claim it
+did. Measured against real reads, the money rule on its own would join a
+72-minute seam (see `STITCH_GAP_S` below): a table can sit untouched for an
+hour, and stacks that have not moved cannot tell "nobody played" from "nobody
+was watching". Both tests are therefore doing work, and the clock is carrying
+the one decision in this corpus that reaches it.
 
 The other two signals are corroboration, not the test: the table's identity
 (from the title, as everywhere else) and the same names in the same seats.
@@ -64,10 +68,23 @@ from .model import table_session_id
 # tight here and a real seam is never even looked at.
 CAPTURE_GAP_S = 20 * 60.0
 
-# The outside limit on a seam that may be joined, once the stacks agree. The
-# stack rule is the real test (see the module docstring), so this is a guard
-# against the absurd rather than a measurement: a table nobody played for an
-# hour is not evidence of contiguity, it is evidence the clock is wrong.
+# The outside limit on a seam that may be joined, once the stacks agree.
+#
+# This said it was "a guard against the absurd rather than a measurement",
+# because the stack rule below is the real test. MEASURED, and that is not
+# true of the one case in the corpus that reaches it
+# (`scripts/stitch_probe.py`, which calls `continues` with this limit raised
+# out of the way): of 18 candidate seams, 17 are refused on the roster, in
+# every case naming a concrete seat count -- and the eighteenth, Purple 15
+# across 4,330s, the money lets THROUGH. Six seats agree and five stacks are
+# unmoved to the cent, and nothing was paid out, so the only thing refusing a
+# 72-minute join is this number.
+#
+# So it is load-bearing, not a sanity bound, and it is documented that way
+# rather than quietly relaxed. Raising it needs evidence this file does not
+# have: something that distinguishes a table nobody PLAYED from a table nobody
+# WATCHED -- a hand count over the gap, which only the other side of the seam
+# could supply.
 STITCH_GAP_S = 10 * 60.0
 
 # A stack is "unmoved" when it reads the same to the cent. Stack values are

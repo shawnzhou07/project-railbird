@@ -3499,3 +3499,50 @@ later record saw no deal but whose disc still moved exactly one seat -- a step
 of one is positive evidence that something advanced, whoever dealt it, so
 suppressing the CONTRADICTION for a no-deal pair should not also suppress the
 CONFIRMATION.
+
+### 35.4 The rebuild changes nothing, and the clock is load-bearing (2026-12-13)
+
+Two measurements on footage, after 35.2 found the corpus holds no joinable
+seam at all.
+
+**The new rebuild path is a no-op here, byte for byte.** Old path
+(`--no-stitch`) against new, on two pairs of recordings, artifacts compared
+with `cmp`:
+
+    ad1336154ff56dd8   21 hands,  6 ok   ->  21 hands,  6 ok   identical
+    f8f9af352baa0e17   32 hands, 15 ok   ->  32 hands, 15 ok   identical
+    a9a92531fc3e24e4  381 hands, 144 ok  -> 381 hands, 144 ok  identical
+    e638a92a8c08fedf  249 hands, 103 ok  -> 249 hands, 103 ok  identical
+
+Not merely equal counts: equal bytes, so no hand id moved. That is the
+regression check, and it is all it is -- every seam in the corpus is longer
+than `CAPTURE_GAP_S`, so the two recordings of each pair land in separate
+captures and `rebuild_capture` never holds both. On this footage the join is
+unreachable, and this result would read the same if the rule were broken.
+
+**So the rule was called directly instead** (`scripts/stitch_probe.py`, which
+raises `max_gap_s` out of the way and leaves everything else alone). Of 18
+candidate seams across the 23 recordings: **17 refused, 1 joined.** Every
+refusal names a seat count rather than falling through to a default, and the
+two that matter cross-check against the census from a separate code path --
+Purple 15 comes back "6 seats and 5 stacks hold", exactly the 6-of-8 and
+5-of-6 the census reported, and Purple 25, which shares no seat at all,
+refuses on `0 seats agree, 0 disagree`. Absence of evidence is not read as
+agreement, and that is a property worth not breaking.
+
+**And the one join is the finding.** The module docstring said the stacks were
+the real test and `STITCH_GAP_S` a guard against the absurd. That is backwards
+for the only case in this corpus that reaches it: the money rule, on its own,
+joins Purple 15 across a 4,330-second seam -- six seats agreeing, five stacks
+unmoved to the cent, nothing paid out. The clock is what refuses it.
+
+Stacks that have not moved cannot tell a table nobody PLAYED from a table
+nobody WATCHED, which is the whole of it. Both tests are doing work; the
+10-minute number is load-bearing and is now documented as such on the constant
+itself. Raising it needs a signal this module does not have -- a hand count
+over the gap, which only the other side of the seam could supply -- and until
+then `test_a_long_seam_is_refused_even_when_everything_agrees` pins the shape.
+
+What still has no footage behind it: `rebuild_capture` with two recordings
+actually in one capture. That path cannot be reached on this corpus at all and
+rests on `tests/test_stitch.py` alone until the split recordings land.
