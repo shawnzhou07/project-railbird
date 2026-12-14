@@ -3622,3 +3622,96 @@ next question is the per-fall read rate itself.
 `tests/test_post.py`, including one that must still be REFUSED: a seat over
 the street's pot whose levels do not explain the gap stays refused, because
 the cap is a bound and not a licence to subtract until it fits.
+## 37. The questions the replay was already answering (2026-12-14)
+
+Nothing new was read for this section. Twelve stats went in off columns that
+were already being filled, and the only reason they were not there before is
+that nobody had written down the second question each of them asks.
+
+### 37.1 The three that are a second answer to a question already asked
+
+`fold_cr_<x>` recorded the bettor FOLDING to a check-raise and nothing else,
+`donk_<x>` recorded the donk bet with no column for what happened to it, and
+the limp family stopped at the limp. In each case the opportunity was already
+located exactly; what was missing were the other answers.
+
+    call_cr_<x>, raise_cr_<x>       beside fold_cr_<x>, one denominator
+    fold_donk_<x>, call_donk_<x>,
+    raise_donk_<x>                  the answers to a donk bet
+    limp_fold, limp_call,
+    limp_raise                      what a limper did when it got raised
+
+The donk answers are not a slice of `fold_bet_<x>`, and that is the argument
+for having them: Fold to Bet pools every bettor, and the two cases it pools
+are opposites. Being bet into by the aggressor is a continuation bet, which
+`fold_cbet_<x>` already splits out; being bet into by a seat out of position
+that did NOT have the betting lead, in front of the continuation bet you were
+about to make, is the other one. Both halves were inside one number.
+
+The limp family is the sharpest of the three and costs the least. A limp on
+its own is weak evidence -- most limps are never punished and the seat is
+never asked a second time -- so `limp` conflates a station with a trapper. The
+answer to the raise separates them, and it is a decision `paths.read` already
+walked: first turn a CALL with no raise standing, then a later turn facing a
+raise. Only the FIRST such turn is scored; a limper that raised and then faced
+a 4bet is being asked Fold to 3Bet's question, not this one. Blinds are
+excluded, as they are from Isolate and Over-limp, because posted chips are not
+a limp.
+
+It inherits one undercount and does not paper over it: two of a seat's stack
+falls merging between samples read as one level, so a limp that later called a
+raise can read as an open and leave the denominator entirely. That is `_rfi`'s
+known loss (`db/paths.py`), and it biases toward too FEW opportunities rather
+than toward a wrong answer.
+
+### 37.2 The barrel, which is not CBet with a smaller denominator
+
+`barrel_t` and `barrel_r`: firing again having fired the street before -- the
+double barrel and the triple. It looks like a slice of CBet and the difference
+is the question. CBet Turn counts the standing aggressor betting the turn
+however the flop went, the flop it CHECKED through included -- by THE CARRY
+RULE (`db/post.py`), which is deliberate and is what makes "CBet Turn" mean
+what players mean. Delayed CBet already names that checked-through shape. What
+had no column was the plainest version of all: having bet, does it bet again.
+
+Both halves come from the cbet columns of this street and the previous one, so
+there is no new evidence and no new gate. Where the previous street was not
+read it is withheld entirely rather than scored, because whether the seat fired
+is exactly what is unknown there.
+
+### 37.3 Pooled AF and AFq, and the NULL that would have ruined them
+
+AF and AFq existed per street and per preflop round, which is not how anybody
+reads them: nobody quotes a flop AF. The pooled versions -- AF Postflop, AFq
+Postflop, AF Total, AFq Total -- are sums over the same counts, and the whole
+of the work is in what a NULL means.
+
+A round that was not read is NULL in every one of its columns, and a plain
+`af_f_agg + af_t_agg + af_r_agg` is NULL if any term is. That would have
+restricted AF Postflop to the seat-hands where EVERY street replayed, which is
+mostly hands that reached the river with nothing refused on the way -- a far
+narrower and much more selected sample than the question needs, and selected
+by precisely the thing 30.3 says is already skewing these numbers. So each
+round contributes what it has, a round that was not read contributes nothing,
+and the expression is NULL only where NO round was read, which reports those
+seat-hands as unobserved rather than as a silent zero (`battery._pooled`).
+
+AFq needs that kept per ROUND rather than per seat-hand, because its check
+term is NULL where the check was not witnessed (section 30). A street whose
+checks went unwitnessed contributes to NEITHER half while its neighbours still
+count (`battery._pooled_afq`). Three tests pin the three cases.
+
+Read AF Postflop in preference to AF Total: preflop is dominated by folds and
+by blinds matching an open, so Total reads lower without being about anything
+different. Both inherit 30.3's mix bias on AFq and neither inherits it on AF.
+
+### 37.4 What this did NOT do
+
+It added no stat that needed a detector, closed no flag, and moved the clean
+hand count by nothing -- the gates are the same gates. The blocked list is now
+"Fold BB to SB Steal" (sample, not evidence), Without Blind and Rake.
+
+Every one of these twelve inherits its tab's gates, so the work that is worth
+more than any of them is section 36's: each point of street reconciliation
+lands on forty stats at once, these included, and the barrel and the donk
+answers need TWO streets read rather than one.

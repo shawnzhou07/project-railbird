@@ -187,9 +187,8 @@ AF_NOTE = (
     "missed bet or a missed call would have refused it. That is what moves "
     "AF off the blocked list, where it sat because the badge channel "
     "under-detects bets, raises and calls at different rates and skewed the "
-    "ratio by an unknown factor. AFq stays blocked for a narrower reason: it "
-    "divides by checks too, and a check on a street nobody bet is the one "
-    "action a closed round cannot witness. The sample to judge this on is "
+    "ratio by an unknown factor. AFq beside it divides by checks too, and "
+    "so rests on the check witness this one never needs. The sample to judge this on is "
     "the number of CALLS, shown beside it; 30 is a stated judgement rather "
     "than a binomial interval, since a ratio of two unbounded counts does "
     "not have one.")
@@ -471,12 +470,33 @@ def _street_tab(key, label, letter, saw, fold, fold_opp, saw_typical,
                  "raised after a donk bet or in a reopened pot. The "
                  "opportunity needs the bettor to get another turn, so an "
                  "all-in check-raise records none."),
+            Rate(f"call_cr_{key}", f"Call {label} Check Raise",
+                 f"s.call_cr_{letter}", f"s.fold_cr_{letter}_opp", 0.35,
+                 STREET_NOTE + " Same denominator as the fold above."),
+            Rate(f"raise_cr_{key}", f"Reraise {label} Check Raise",
+                 f"s.raise_cr_{letter}", f"s.fold_cr_{letter}_opp", 0.08,
+                 STREET_NOTE + " Same denominator as the two above."),
             Rate(f"donk_{key}", f"Donk {label}", f"s.donk_{letter}",
                  f"s.donk_{letter}_opp", 0.08, STREET_NOTE +
                  " The FIRST seat to act betting into an aggressor still to "
                  "come. Restricted to the first actor, which is what the "
                  "stat names -- a later seat leading in a multiway pot is "
                  "not counted."),
+            Rate(f"fold_donk_{key}", f"Fold to {label} Donk",
+                 f"s.fold_donk_{letter}", f"s.fold_donk_{letter}_opp", 0.45,
+                 STREET_NOTE +
+                 " The answer to a donk bet, which is its own question and "
+                 "not a slice of Fold to Bet: the bet came from a seat out "
+                 "of position that did not have the betting lead, and -- for "
+                 "the aggressor, which is the seat most often asked -- it "
+                 "arrived in front of the continuation bet it was about to "
+                 "make. Fold, call and raise share this denominator."),
+            Rate(f"call_donk_{key}", f"Call {label} Donk",
+                 f"s.call_donk_{letter}", f"s.fold_donk_{letter}_opp", 0.45,
+                 STREET_NOTE + " Same denominator as the fold above."),
+            Rate(f"raise_donk_{key}", f"Raise {label} Donk",
+                 f"s.raise_donk_{letter}", f"s.fold_donk_{letter}_opp", 0.10,
+                 STREET_NOTE + " Same denominator as the two above."),
             Rate(f"checkraise_{key}", f"Check Raise {label}",
                  f"s.checkraise_{letter}", f"s.checkraise_{letter}_opp", 0.09,
                  STREET_NOTE +
@@ -488,8 +508,8 @@ def _street_tab(key, label, letter, saw, fold, fold_opp, saw_typical,
                  "the replay refuses any story leaving a live seat short of "
                  "the final bet. A check-raise needs a bet by definition, so "
                  "it never rests on the one check that cannot be seen -- a "
-                 "check on a street NOBODY bet, which is why the aggression "
-                 "frequencies below are still blocked."),
+                 "check on a street NOBODY bet, which is the one the aggression "
+                 "frequencies below need and this does not."),
             Mean(f"bet_size_{key}", f"{label} bet size (% pot)",
                  f"s.bet_size_{letter}", sd=25.0, half_width=5.0,
                  note=STREET_NOTE +
@@ -533,7 +553,22 @@ def _street_tab(key, label, letter, saw, fold, fold_opp, saw_typical,
                     "PT3's, which does not ask who checked first -- so this "
                     "rate is not comparable with a PT3 float. A seat asked "
                     "before the previous bettor gets no opportunity rather "
-                    "than a loosely scored one.")] if prev_street else []),
+                    "than a loosely scored one."),
+               Rate(f"barrel_{key}", f"Barrel {label}",
+                    f"s.barrel_{letter}", f"s.barrel_{letter}_opp", 0.45,
+                    STREET_NOTE +
+                    " Firing again having fired the street before -- the "
+                    "double barrel on the turn, the triple on the river. It "
+                    "is not a slice of CBet beside it with a smaller "
+                    "denominator: CBet counts the standing aggressor betting "
+                    "however the previous street went, the one it checked "
+                    "through included, while this asks only of the seat that "
+                    "actually bet last street. Both halves come from the cbet "
+                    "columns of the two streets, so there is no new evidence "
+                    "and no new gate; it is withheld entirely where the "
+                    "previous street was not read, since whether the seat "
+                    "fired is exactly what is unknown there.")]
+             if prev_street else []),
             Ratio(f"af_{key}", f"AF {label}", f"s.af_{letter}_agg",
                   f"s.af_{letter}_call", min_n=AF_MIN_N, note=AF_NOTE +
                   " Counted on this street alone, over the seat-hands whose "
@@ -606,6 +641,55 @@ def _street_tab(key, label, letter, saw, fold, fold_opp, saw_typical,
 # else is quoted as the distance it actually is.
 POSITION_LABELS = {0: "BTN", 1: "CO", 8: "BB", 9: "SB"}
 POSITION_SEQUENCE = [7, 6, 5, 4, 3, 2, 1, 0, 9, 8]
+
+
+def _pooled(streets: tuple[str, ...], term: str) -> str:
+    """Sum one AF term over several rounds, counting only the rounds READ.
+
+    A round that was not read is NULL in every one of its columns, and a plain
+    sum of a NULL is NULL -- which would restrict a pooled AF to the seat-hands
+    where EVERY round replayed, i.e. mostly hands that got to the river with
+    nothing refused on the way. That is a far narrower and more selected
+    sample than the question needs.
+
+    So each round contributes what it has and a round that was not read
+    contributes nothing, exactly as pooling the per-round numbers by hand
+    would. The whole expression is still NULL where NO round was read, so
+    those seat-hands are reported as unobserved rather than as a silent zero.
+    """
+    parts = "+".join(f"COALESCE(s.af_{x}_{term},0)" for x in streets)
+    read = " OR ".join(f"s.af_{x}_{term} IS NOT NULL" for x in streets)
+    return f"(CASE WHEN {read} THEN ({parts}) END)"
+
+
+def _pooled_afq(streets: tuple[str, ...], top: bool) -> str:
+    """AFq's numerator or denominator, pooled over rounds, check-gated.
+
+    AFq divides by checks, and a check is counted only where it was witnessed
+    (`CHECK_NOTE`): per round the check column is NULL where it was not, and
+    the whole round then goes unobserved. Pooling has to keep that per ROUND
+    rather than per seat-hand, so a round whose checks were not witnessed
+    contributes nothing to EITHER half while its neighbours still count.
+    """
+    def one(x: str) -> str:
+        inner = (f"s.af_{x}_agg" if top else
+                 f"(s.af_{x}_agg + s.af_{x}_call + s.af_{x}_check "
+                 f"+ s.af_{x}_fold)")
+        return f"CASE WHEN s.af_{x}_check IS NOT NULL THEN {inner} ELSE 0 END"
+    parts = "+".join(one(x) for x in streets)
+    read = " OR ".join(f"s.af_{x}_check IS NOT NULL" for x in streets)
+    return f"(CASE WHEN {read} THEN ({parts}) END)"
+
+
+POSTFLOP = ("f", "t", "r")
+WHOLE_HAND = ("p", "f", "t", "r")
+
+POOLED_NOTE = (
+    "Pooled over the rounds that were READ, each contributing what it has: a "
+    "street the money refused contributes nothing and does not withhold the "
+    "others. That is the same arithmetic as adding up the per-street numbers "
+    "beside it, and it is the version players quote, since nobody reads a "
+    "flop AF on its own. ")
 
 
 def position_label(p: int) -> str:
@@ -828,6 +912,27 @@ def tabs() -> list[dict]:
                      "decision Isolate scores, and the first limper is not in "
                      "it -- that seat had a first-in chance and is counted "
                      "under RFI."),
+                Rate("limp_fold", "Limp-Fold", "s.limp_fold",
+                     "s.limp_fold_opp", 0.55, LADDER_NOTE +
+                     " What a limper did when the pot got raised behind it. "
+                     "The limp itself says little -- most limps are never "
+                     "punished -- and the answer to the raise is what "
+                     "separates a passive limper from a trapper. Fold, call "
+                     "and raise share this denominator: three answers to one "
+                     "question. Blinds excluded, as they are from Isolate "
+                     "and Over-limp, since posted chips are not a limp; a "
+                     "blind facing a raise is the defend pair instead. Only "
+                     "the FIRST raise the limper faced is scored, because a "
+                     "limper that raised and then faced a 4bet has been "
+                     "asked a different question."),
+                Rate("limp_call", "Limp-Call", "s.limp_call",
+                     "s.limp_fold_opp", 0.35,
+                     "Same decision and the same denominator as Limp-Fold."),
+                Rate("limp_raise", "Limp-Raise", "s.limp_raise",
+                     "s.limp_fold_opp", 0.08,
+                     "Same decision and the same denominator as the two "
+                     "above -- the limp-reraise, which at these stakes is "
+                     "the strongest single read in the limp family."),
                 Rate("p_3bet_ip", "3Bet IP", "s.p_3bet_ip",
                      "s.p_3bet_ip_opp", 0.07, PATH_NOTE +
                      " 3Bet, restricted to seats that will act AFTER the "
@@ -1038,6 +1143,49 @@ def tabs() -> list[dict]:
                 "up, which puts any pot smaller than a big blind out of "
                 "reach, and a conservation check that refuses the whole "
                 "hand when the nets do not add up to the pot less rake."),
+        },
+        {
+            "key": "overall", "label": "Overall",
+            "stats": [
+                Ratio("af_post", "AF Postflop",
+                      _pooled(POSTFLOP, "agg"), _pooled(POSTFLOP, "call"),
+                      min_n=AF_MIN_N,
+                      note=AF_NOTE + " " + POOLED_NOTE +
+                      "Postflop only, which is the AF players mean when they "
+                      "say AF: preflop is dominated by folds and by the "
+                      "blinds' forced calls, and mixing it in moves the "
+                      "number without changing what it is about."),
+                Rate("afq_post", "AFq Postflop",
+                     _pooled_afq(POSTFLOP, True), _pooled_afq(POSTFLOP, False),
+                     0.16, "Aggression frequency over the flop, turn and "
+                     "river together: bets and raises as a share of every "
+                     "action taken on them. " + POOLED_NOTE + CHECK_NOTE +
+                     " " + MIX_BIAS),
+                Ratio("af_all", "AF Total",
+                      _pooled(WHOLE_HAND, "agg"), _pooled(WHOLE_HAND, "call"),
+                      min_n=AF_MIN_N,
+                      note=AF_NOTE + " " + POOLED_NOTE +
+                      "Every round of the hand, preflop included. It is the "
+                      "PT3 column called Total AF, and it reads lower than "
+                      "AF Postflop above because a preflop call is a call "
+                      "like any other while most preflop aggression is one "
+                      "raise."),
+                Rate("afq_all", "AFq Total",
+                     _pooled_afq(WHOLE_HAND, True),
+                     _pooled_afq(WHOLE_HAND, False),
+                     0.14, "Aggression frequency over the whole hand. " +
+                     POOLED_NOTE + "Dominated by preflop folds, which is why "
+                     "it sits well below AFq Postflop and is not comparable "
+                     "with it. " + CHECK_NOTE + " " + MIX_BIAS),
+            ],
+            "blocked": [],
+            "note": (
+                "The whole-hand versions of the aggression pair, which is how "
+                "players read them -- a flop AF on its own is three numbers "
+                "nobody quotes. Nothing new is read for these: they are the "
+                "per-street counts of the four tabs above, added up over the "
+                "rounds that were read, so a seat-hand counts here as soon as "
+                "ONE of its rounds replayed."),
         },
     ]
 

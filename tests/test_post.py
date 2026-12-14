@@ -706,3 +706,88 @@ def test_a_street_whose_money_no_level_explains_is_still_refused():
     rows.append((TURN, {3: 97.5, 4: 40.0}, 15.0))
     flop = _streets(rows)[0]
     assert not flop.trusted and flop.capped_seats == []
+# ------------------------------------- the answers to a donk, the answers to
+# ------------------------------------- a check-raise, and the barrel
+
+
+def test_the_answer_to_a_donk_bet_is_its_own_question():
+    """Seat 3 acts first and bets into the preflop raiser, which is a donk;
+    seat 4, the aggressor, folds to it.
+
+    Not a slice of Fold to Bet: the bet came from a seat out of position that
+    did not have the betting lead, and it arrived in front of the continuation
+    bet seat 4 was about to make.
+    """
+    f = _flags({"flop": {3: [2.0]}}, aggressor=4, live={3: True, 4: "flop"})
+    assert f[3]["donk_f"] == 1, f[3]
+    assert f[4]["fold_donk_f"] == 1 and f[4]["fold_donk_f_opp"] == 1, f[4]
+    assert f[4]["call_donk_f"] == 0 and f[4]["raise_donk_f"] == 0, f[4]
+    # The donker was not the seat asked, so it is not in its own denominator.
+    assert f[3]["fold_donk_f_opp"] is None, f[3]["fold_donk_f_opp"]
+
+
+def test_calling_and_raising_a_donk_share_its_denominator():
+    f = _flags({"flop": {3: [2.0], 4: [2.0]}}, aggressor=4,
+               live={3: True, 4: True})
+    assert f[4]["fold_donk_f"] == 0 and f[4]["fold_donk_f_opp"] == 1, f[4]
+    assert f[4]["call_donk_f"] == 1 and f[4]["raise_donk_f"] == 0, f[4]
+
+    g = _flags({"flop": {3: [2.0, 6.0], 4: [6.0]}}, aggressor=4,
+               live={3: True, 4: True})
+    assert g[4]["raise_donk_f"] == 1 and g[4]["fold_donk_f"] == 0, g[4]
+    print("answers to a donk        ok (three answers, one denominator)")
+
+
+def test_a_bet_by_the_aggressor_asks_no_donk_question():
+    """The aggressor betting first is a continuation bet, so the seat facing
+    it is in the cbet denominator and not in the donk one."""
+    f = _flags({"flop": {3: [2.5], 4: [2.5]}}, aggressor=3,
+               live={3: True, 4: True})
+    assert f[4]["fold_cbet_f_opp"] == 1, f[4]
+    assert f[4]["fold_donk_f_opp"] is None, f[4]["fold_donk_f_opp"]
+
+
+def test_calling_or_reraising_a_check_raise_sits_beside_folding_to_it():
+    """Seat 4 bets 3, seat 3 (having checked) makes it 9, seat 4 calls."""
+    f = _flags({"flop": {3: [9.0], 4: [3.0, 9.0]}}, aggressor=None,
+               live={3: True, 4: True})
+    assert f[4]["fold_cr_f"] == 0 and f[4]["fold_cr_f_opp"] == 1, f[4]
+    assert f[4]["call_cr_f"] == 1 and f[4]["raise_cr_f"] == 0, f[4]
+
+    # And the reraise: seat 4 bets 3, seat 3 makes it 9, seat 4 makes it 27
+    # and seat 3 gives up -- so seat 3 is seen on the flop and no later.
+    g = _flags({"flop": {3: [9.0], 4: [3.0, 27.0]}}, aggressor=None,
+               live={3: "flop", 4: True})
+    assert g[4]["raise_cr_f"] == 1 and g[4]["call_cr_f"] == 0, g[4]
+    print("answers to a check-raise ok (fold, call and reraise together)")
+
+
+def test_betting_the_turn_having_bet_the_flop_is_a_barrel():
+    """Seat 3 cbets the flop and bets again on the turn: the double barrel.
+    Both halves come from the cbet columns of the two streets."""
+    f = _flags({"flop": {3: [2.0], 4: [2.0]}, "turn": {3: [5.0], 4: [5.0]}},
+               aggressor=3, live={3: True, 4: True})
+    assert f[3]["cbet_f"] == 1 and f[3]["cbet_t"] == 1, f[3]
+    assert f[3]["barrel_t"] == 1 and f[3]["barrel_t_opp"] == 1, f[3]
+    # The seat that only called has fired nothing, so it is asked nothing.
+    assert f[4]["barrel_t_opp"] is None, f[4]["barrel_t_opp"]
+
+
+def test_checking_back_the_turn_is_the_barrel_declined():
+    f = _flags({"flop": {3: [2.0], 4: [2.0]}, "turn": {}},
+               aggressor=3, live={3: True, 4: True})
+    assert f[3]["barrel_t"] == 0 and f[3]["barrel_t_opp"] == 1, f[3]
+
+
+def test_no_barrel_is_claimed_where_the_previous_street_was_not_read():
+    """The flop's money does not reconcile, so whether seat 3 fired it is
+    exactly what is unknown -- and the turn bet is not called a barrel."""
+    hand, agg = _hand({"flop": {3: [2.0], 4: [2.0]},
+                       "turn": {3: [5.0], 4: [5.0]}},
+                      aggressor=3, live={3: True, 4: True})
+    for c in hand.street_commitments:
+        if c.street == "flop":
+            c.trusted = False
+    f = post.flags(hand, stats.ring(hand), _Path(agg))
+    assert f[3]["barrel_t_opp"] is None, f[3]["barrel_t_opp"]
+    print("barrel                   ok (and withheld where the flop was not read)")
