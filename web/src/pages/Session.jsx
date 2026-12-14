@@ -10,12 +10,22 @@ export default function Session() {
   const { id } = useParams()
   const [params, setParams] = useSearchParams()
   const validity = params.get('validity') || 'all'
+  const fault = params.get('fault') || ''
   const { data, loading, error, reload } =
-    useAsync(() => api.session(id, validity), [id, validity])
+    useAsync(() => api.session(id, validity, fault), [id, validity, fault])
+
+  // The two filters are independent and both live in the URL, so a filtered
+  // hand list is a link someone can keep: changing one must not drop the
+  // other.
+  const setFilter = (next) => {
+    const q = { validity, fault, ...next }
+    setParams(Object.fromEntries(
+      Object.entries(q).filter(([k, v]) => v && !(k === 'validity' && v === 'all'))))
+  }
 
   if (loading && !data) return <Loading what="Loading session" />
   if (error) return <Failed error={error} onRetry={reload} />
-  const { session: s, tables, hands, counts, total, players } = data
+  const { session: s, tables, hands, counts, total, players, faults } = data
   const ok = counts.ok || 0
 
   return (
@@ -116,6 +126,47 @@ export default function Session() {
         </section>
       )}
 
+      {!!faults.length && (
+        <section className="card">
+          <h2>Why hands are flagged <span className="dim">({faults.length} fault{faults.length === 1 ? '' : 's'})</span></h2>
+          {/* Unflagging hands is the standing job, and until now this number
+              could only be read in a terminal, one recording's notes file at
+              a time (scripts/flag_census.py). Counted per HAND, the same way
+              that script counts, so the two are comparable: a fault that
+              reports itself over four hundred frames is one hand's problem. */}
+          <table className="grid">
+            <thead><tr>
+              <th>fault</th><th>breaks</th><th className="num">hands</th>
+              <th className="num">of all</th><th></th>
+            </tr></thead>
+            <tbody>
+              {faults.map((f) => (
+                <tr key={`${f.kind}|${f.breaks}`}
+                  className={fault === f.kind ? 'sel' : ''}>
+                  <td>{f.kind}
+                    {f.cost && <div className="dim">lost {f.cost}</div>}</td>
+                  <td>{f.breaks
+                    ? <Pill>{f.breaks}</Pill>
+                    : <span className="dim" title="reported blocked, but the record read the field anyway">cost nothing</span>}</td>
+                  <td className="num">{f.hands}</td>
+                  <td className="num dim">
+                    {total ? `${Math.round(100 * f.hands / total)}%` : '—'}</td>
+                  <td className="num">
+                    <button className="chip"
+                      onClick={() => setFilter({
+                        fault: fault === f.kind ? '' : f.kind })}>
+                      {fault === f.kind ? 'clear' : 'show hands'}</button></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p className="note">A hand carrying any fault counts in no statistic,
+          so the top row is the detector that costs the most. “Breaks” says
+          what the fault takes down; a fault with nothing there was reported
+          blocked and read anyway, and rides on a good hand.</p>
+        </section>
+      )}
+
       <section className="card">
         <div className="head">
           <h2>Hands</h2>
@@ -135,14 +186,21 @@ export default function Session() {
         <div className="filters">
           {FILTERS.map((f) => (
             <button key={f} className={`chip ${validity === f ? 'on' : ''}`}
-              onClick={() => setParams(f === 'all' ? {} : { validity: f })}>{f}</button>
+              onClick={() => setFilter({ validity: f })}>{f}</button>
           ))}
         </div>
+        {!!fault && (
+          <p className="note">Showing the {hands.length} hand{hands.length === 1 ? '' : 's'} flagged
+          <strong> {fault}</strong>.{' '}
+          <button className="linkish" onClick={() => setFilter({ fault: '' })}>
+            show all hands</button></p>
+        )}
         {!hands.length ? <p className="empty">No hands match.</p> : (
           <table className="grid">
             <thead><tr>
               <th>hand</th><th>table</th><th>at</th><th className="num">seats</th>
               <th>board</th><th className="num">pot</th><th>validity</th>
+              <th>why</th>
             </tr></thead>
             <tbody>
               {hands.map((h) => (
@@ -155,6 +213,15 @@ export default function Session() {
                   <td className="mono">{h.board || '—'}</td>
                   <td className="num">{h.pot == null ? '—' : h.pot.toFixed(1)}</td>
                   <td><Pill kind={`v-${h.validity}`}>{h.validity}</Pill></td>
+                  {/* What put it there, in the list rather than one click
+                      down: a row reading `partial` with no reason is a row
+                      that has to be opened to be understood. */}
+                  <td className="dim why">
+                    {h.faults.filter((f) => f.breaks).map((f, i) => (
+                      <div key={i} title={f.cause || ''}>{f.kind}</div>
+                    ))}
+                    {!h.faults.some((f) => f.breaks) && '—'}
+                  </td>
                 </tr>
               ))}
             </tbody>
