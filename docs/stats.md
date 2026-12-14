@@ -3547,7 +3547,7 @@ What still has no footage behind it: `rebuild_capture` with two recordings
 actually in one capture. That path cannot be reached on this corpus at all and
 rests on `tests/test_stitch.py` alone until the split recordings land.
 
-## 37. The street channel had no ring, and no repair ladder (2026-12-14)
+## 36. The street channel had no ring, and no repair ladder (2026-12-14)
 
 30.3 left one instruction: the bet streets reconcile 39.0% of the time against
 82.6% for the streets nobody bet, so the streets that pass the money gate
@@ -3557,7 +3557,7 @@ work on it, and it is two faults rather than a tuning exercise -- both of them
 things the preflop round has had an answer to since the overshoot was found,
 and neither of them ported to the streets when the channel was extended.
 
-### 37.1 The ring the caller never supplied
+### 36.1 The ring the caller never supplied
 
 `reconstruct_streets`'s own docstring said "the ring is whoever is still here,
 which the caller reads off `has_cards`". The caller does not: `tracker` hands
@@ -3577,7 +3577,7 @@ voids any street whose money comes from a seat the presence channel says was
 gone. Such a street was refused twice: once by the caption and once again
 downstream even if the arithmetic happened to work out.
 
-### 37.2 The repair ladder, on a street's own pot
+### 36.2 The repair ladder, on a street's own pot
 
 `reconstruct` runs `_cap`, then `_repair`, then `_decimal_slip` before it
 gives up on a hand. `reconstruct_streets` ran none of them. Two now do, with
@@ -3598,7 +3598,7 @@ decimal point would have to survive the median in one of them -- and repairing
 a difference by scaling it has no reading behind it the way scaling a single
 caption does.
 
-### 37.3 Not measured yet, and how to measure it
+### 36.3 Not measured yet, and how to measure it
 
 The ingest of 71 recordings was running when this shipped, so there is no
 corpus number against it. `scripts/check_census.py` now reports what to look
