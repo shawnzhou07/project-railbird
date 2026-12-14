@@ -3604,7 +3604,7 @@ The ingest of 71 recordings was running when this shipped, so there is no
 corpus number against it. `scripts/check_census.py` now reports what to look
 at next, beside the bet/unbet split it already printed:
 
-    rescued by the cap / by the opening     what 37.2 is worth
+    rescued by the cap / by the opening     what 36.2 is worth
     refused: more money than the caption    overshoot that is left
     refused: less money than the caption    a fall that was never read
     refused: a seat still over the pot      an overshoot the cap could not place
