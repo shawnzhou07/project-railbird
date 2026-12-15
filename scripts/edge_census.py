@@ -43,7 +43,11 @@ from railbird.tracker import build_hands, table_sessions
 
 EDGE_START = "hand begins before the observed span"
 EDGE_END = "hand ends after the observed span"
-LIMITS = [5.0, 10.0, 30.0, 60.0, 120.0, 300.0]
+# Each limit costs a full rebuild of every hand in the corpus, on top of the
+# as-parsed one, so three is the default rather than the whole curve. The
+# quantiles and the refusal reasons are printed whatever the limits are, and
+# they are what says where to look; pass --limits to widen it afterwards.
+LIMITS = [10.0, 60.0, 300.0]
 
 
 def _counts(sessions, fps):
@@ -83,6 +87,7 @@ def main(paths, fps, limits):
             tot["interior end"] += s.frame_end < last
 
         # Every interior seam: consecutive spans of one table in this file.
+        joined_before = {lim: at_limit[lim]["joined"] for lim in limits}
         by_table = collections.defaultdict(list)
         for s in sessions:
             by_table[s.table.key()].append(s)
@@ -105,6 +110,13 @@ def main(paths, fps, limits):
         tot["ends after"] += en
 
         for lim in limits:
+            # No candidate in range means the rebuild is the as-parsed one.
+            if not at_limit[lim]["joined"] - joined_before[lim]:
+                at_limit[lim]["sessions"] += len(sessions)
+                at_limit[lim]["hands"] += h
+                at_limit[lim]["clean"] += c
+                at_limit[lim]["edge flags"] += st + en
+                continue
             joined, _ = rejoin_within(sessions, fps=fps, max_gap_s=lim)
             jh, jc, jst, jen = _counts(joined, fps)
             at_limit[lim]["sessions"] += len(joined)
