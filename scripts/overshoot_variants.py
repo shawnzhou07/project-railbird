@@ -55,14 +55,14 @@ def variants(seat):
 
 
 def main(paths, fps, clean_only):
-    # The first four are per seat. The last two are per hand: every seat
-    # that SAW THE FLOP matched the last preflop level by the rules, so one
-    # with no commitment at all is money the channel missed. "flop" charges
-    # it the top rung; "flop-bb" charges it one big blind less, which is what
-    # a blind posted before the span opened does to the fall (docs/stats.md
-    # 15, the stack-ladder blind offset).
+    # MEASURED AND DROPPED, 70 recordings: charging every seat that SAW THE
+    # FLOP and was charged nothing the top rung won 33 hands and cost 203
+    # (17 and 141 charging it one big blind less, for the blind posted
+    # before the span). The count says why -- a silent flop survivor sits
+    # on 18% of RECONCILING hands against 24% of short ones, so it is not
+    # what separates them. Do not rebuild it.
     per_seat = ("as read", "chips", "live", "both")
-    names = per_seat + ("flop", "flop-bb")
+    names = per_seat
     ok = collections.Counter()          # variant -> hands reconciling
     broke = collections.Counter()       # variant -> hands it costs
     fixed = collections.Counter()       # variant -> hands it wins
@@ -100,6 +100,21 @@ def main(paths, fps, clean_only):
     # trimmed, so if that is the fault the shortfall equals it.
     trimmed = collections.Counter()
     residue = []
+    # Which caption the hand was checked against. A hand that saw a flop is
+    # checked against the flop street's plateau; one that ended preflop is
+    # checked against its largest corroborated caption, the pot being
+    # AWARDED -- and the record is not trimmed at its back end, so that one
+    # can in principle be read off the hand that follows. If the shortfall
+    # is a target read too high rather than money missed, it lives on one
+    # side of this split and not the other.
+    source = collections.Counter()
+    source_gap = collections.defaultdict(list)
+    source_share = collections.defaultdict(list)
+    # What the channel itself says it had to do to the hand, by how the hand
+    # landed. A seat whose raw series contained a rise a stack cannot make
+    # (`repaired`) rests on the filter having picked the right value, so if
+    # the short hands are full of them the fall was simply mis-measured.
+    marks = collections.defaultdict(collections.Counter)
     # How many seats put money in, short hands against reconciling ones. If
     # the shortfall really is one player's whole contribution going
     # uncounted, the short hands are a seat light.
@@ -137,11 +152,6 @@ def main(paths, fps, clean_only):
                         moved[n] += 1
             spoke = {x.seat for x in c.seats}
             mute = [x for x in c.at_flop if x not in spoke]
-            top = max((x.amount for x in c.seats), default=0.0)
-            sums["flop"] = sums["as read"] + top * len(mute)
-            sums["flop-bb"] = sums["as read"] + max(top - 1.0, 0.0) * len(mute)
-            moved["flop"] += len(mute)
-            moved["flop-bb"] += len(mute)
             good = {n: abs(room - sums[n]) <= POT_SLACK for n in names}
             for n in names:
                 ok[n] += good[n]
@@ -152,6 +162,14 @@ def main(paths, fps, clean_only):
             landed = ("reconciling" if good["as read"] else
                       ("short" if room > sums["as read"] else "over"))
             mutes[landed][min(len(mute), 3)] += 1
+            marks[landed]["hands"] += 1
+            marks[landed]["a seat's series had a rise"] += any(
+                x.repaired for x in c.seats)
+            marks[landed]["a seat was capped"] += bool(c.capped_seats)
+            marks[landed]["an opening read was dropped"] += (
+                c.opening_repaired is not None)
+            marks[landed]["the caption lost a decimal point"] += (
+                c.pot_slip is not None)
             counted["reconciling" if good["as read"] else
                     ("short" if room > sums["as read"] else "over")
                     ][min(len(c.seats), 5)] += 1
@@ -172,6 +190,10 @@ def main(paths, fps, clean_only):
                     dead.append(short / c.dead)
                 if room > 0:
                     share.append(short / room)
+                source[c.pot_source or "none"] += 1
+                source_gap[c.pot_source or "none"].append(short)
+                if room > 0:
+                    source_share[c.pot_source or "none"].append(short / room)
                 trimmed["the deal was located" if c.deal_frame is not None
                         else "no deal caption; whole span kept"] += 1
                 if c.deal_frame is not None:
@@ -224,6 +246,13 @@ def main(paths, fps, clean_only):
             r = sorted(residue)
             print("  shortfall minus what the deal locator trimmed, deciles: "
                   + " ".join(f"{r[len(r) * i // 10]:+.2f}" for i in range(1, 10)))
+        print("  short hands by the caption they were checked against:")
+        for k in sorted(source):
+            g = source_gap[k]
+            sh = source_share[k]
+            print(f"    {k:14} {source[k]:5} hands  median short "
+                  f"{statistics.median(g):6.2f} BB  median share of the pot "
+                  f"{statistics.median(sh):.3f}")
         print("  seats that SAW THE FLOP and were charged nothing:")
         for k in ("reconciling", "short", "over"):
             row = mutes[k]
@@ -232,6 +261,13 @@ def main(paths, fps, clean_only):
                 print(f"    {k:12} " + "  ".join(
                     f"{i}{'+' if i == 3 else ''}:{100 * row[i] / n:4.0f}%"
                     for i in sorted(row)))
+        print("  what the channel did to the hand, by how it landed:")
+        for k in ("reconciling", "short", "over"):
+            row = marks[k]
+            n = row.pop("hands", 0)
+            if n:
+                print(f"    {k:12} " + "  ".join(
+                    f"{name} {100 * v / n:.0f}%" for name, v in row.items()))
         print("  seats that put money in, by how the hand landed:")
         for k in ("reconciling", "short", "over"):
             row = counted[k]
