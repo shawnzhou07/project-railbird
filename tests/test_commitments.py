@@ -769,3 +769,22 @@ def test_how_much_flop_the_record_holds_is_recorded():
                         sb=T.sb, bb=T.bb, ante=T.ante)
     assert out.flop_frames == 2
     assert out.board_max == 4
+
+
+def test_the_flop_streets_opening_caption_is_recorded_beside_its_median():
+    """A street's caption only grows, so its smallest corroborated reading is
+    what the middle held when it opened. The flop's own bets are swept in
+    before the turn lands, so a long flop street ends on a caption a whole
+    street bigger -- and the median of it is not the preflop pot."""
+    rows = [(2.1, (), {1: 100, 2: 100}),
+            (2.1, (), {1: 97, 2: 97}),
+            (8.1, FLOP, {1: 97, 2: 97}),
+            (8.1, FLOP, {1: 90, 2: 90}),
+            (22.1, FLOP, {1: 90, 2: 90}),      # the flop's bets are swept in
+            (22.1, FLOP, {1: 90, 2: 90}),
+            (22.1, FLOP, {1: 90, 2: 90})]
+    out = C.reconstruct([_table(st, board, pot) for pot, board, st in rows],
+                        list(range(1, 8)), dealt_in=[1, 2],
+                        sb=T.sb, bb=T.bb, ante=T.ante)
+    assert out.pot_target == pytest.approx(22.1)     # the street's median
+    assert out.pot_target_low == pytest.approx(8.1)  # what it opened on

@@ -422,7 +422,8 @@ def preflop_span(tables, frames, start: int = 0, base: float = 0.0):
     for i, (frame, t) in enumerate(zip(frames[start:], tables[start:]),
                                    start=start):
         if t.board:
-            return pre_t, pre_f, _flop_target(tables, i), TARGET_FLOP
+            street = _flop_street(tables, i)
+            return pre_t, pre_f, plateau(street), TARGET_FLOP
         pre_t.append(t)
         pre_f.append(frame)
     return (pre_t, pre_f,
@@ -448,14 +449,44 @@ def plateau(tables) -> float | None:
     return statistics.median(pots) if pots else None
 
 
-def _flop_target(tables, flop: int) -> float | None:
-    """The preflop pot: the flop street's own plateau."""
+def _flop_street(tables, flop: int) -> list:
+    """The frames showing this hand's flop, from the first one."""
     street = []
     for t in tables[flop:]:
         if len(t.board) > 3:
             break
         street.append(t)
-    return plateau(street)
+    return street
+
+
+def _flop_target(tables, flop: int) -> float | None:
+    """The preflop pot: the flop street's own plateau."""
+    return plateau(_flop_street(tables, flop))
+
+
+def _opening_pot(tables) -> float | None:
+    """The SMALLEST corroborated caption on a street, which is its opening.
+
+    A street's caption never falls -- chips only arrive -- so the smallest
+    reading on it is the money that was already in the middle when it
+    opened, which for the flop is the preflop total. The median of the whole
+    street is a different number, and on a LONG street it is the wrong one:
+    the street's own bets are swept into the middle before the next card
+    lands, so the frames after that sweep still show three cards and a
+    caption that has grown by a whole street.
+
+    Corroboration -- two frames reading the same value within POT_SLACK --
+    is what keeps a single caption misread low from becoming the opening,
+    the same standard `_final_target` holds the award caption to.
+
+    Recorded beside the plateau rather than replacing it, until the corpus
+    says which is right (scripts/overshoot_variants.py).
+    """
+    pots = sorted(t.pot for t in tables if t.pot is not None)
+    for v in pots:
+        if sum(1 for w in pots if abs(w - v) <= POT_SLACK) > 1:
+            return v
+    return pots[0] if pots else None
 
 
 def _final_target(pots: list[float], base: float = 0.0,
@@ -607,6 +638,9 @@ def reconstruct(tables, frames, *, dealt_in, sb: float, bb: float,
 
     out.pot_target, out.pot_source = target, source
     out.at_flop = _at_flop(tables, dealt_in)
+    out.pot_target_low = next(
+        (_opening_pot(_flop_street(tables, i))
+         for i, t in enumerate(tables) if t.board), None)
     out.flop_frames = sum(1 for t in tables if len(t.board) == 3)
     out.board_max = max((len(t.board) for t in tables), default=0)
 

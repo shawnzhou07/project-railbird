@@ -390,6 +390,14 @@ class Commitments:
     # that says so.
     flop_frames: int = 0
     board_max: int = 0
+    # The smallest CORROBORATED caption on the flop street, which is what
+    # the middle held when the flop was dealt -- i.e. the preflop total.
+    # `pot_target` is the street's median instead, and on a long street that
+    # is the wrong number: the flop's own bets are swept in before the turn
+    # lands, so the frames after that sweep still show three cards and a
+    # caption a whole street bigger. Recorded beside it, acted on by
+    # nothing, until the corpus says which is right.
+    pot_target_low: float | None = None
     gap: float | None = None      # pot_target - (pot_base or dead) - total
     trusted: bool = False
     raises: int = 0               # voluntary rungs above one big blind

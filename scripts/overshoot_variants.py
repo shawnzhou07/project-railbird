@@ -38,7 +38,7 @@ import statistics
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from railbird.commitments import POT_SLACK
+from railbird.commitments import POT_SLACK, TARGET_FLOP as FLOP_CAPTION
 from railbird.replay import Report, iter_states
 from railbird.tracker import track
 
@@ -68,6 +68,7 @@ def main(paths, fps, clean_only):
     # such a seat sits on 19% of short hands against 20% of reconciling
     # ones and 20% of overshooting ones. It is not what separates them.
     names = per_seat
+    scored = names + ("opening pot",)
     ok = collections.Counter()          # variant -> hands reconciling
     broke = collections.Counter()       # variant -> hands it costs
     fixed = collections.Counter()       # variant -> hands it wins
@@ -167,7 +168,12 @@ def main(paths, fps, clean_only):
             mute = [x for x in c.at_flop if x not in spoke]
             tardy = [x for x in c.late_open if x not in spoke]
             good = {n: abs(room - sums[n]) <= POT_SLACK for n in names}
-            for n in names:
+            # Not a change to any seat: the same money, checked against the
+            # flop street's OPENING caption instead of its median.
+            low = (c.pot_target_low - base) if c.pot_target_low is not None \
+                else room
+            good["opening pot"] = abs(low - sums["as read"]) <= POT_SLACK
+            for n in scored:
                 ok[n] += good[n]
                 if n == "as read":
                     continue
@@ -178,7 +184,7 @@ def main(paths, fps, clean_only):
             mutes[landed][min(len(mute), 3)] += 1
             tardies[landed][min(len(tardy), 3)] += 1
             marks[landed]["hands"] += 1
-            if c.pot_source and "flop" in c.pot_source:
+            if c.pot_source == FLOP_CAPTION:
                 flop_seen[landed].append(c.flop_frames)
             marks[landed]["a seat's series had a rise"] += any(
                 x.repaired for x in c.seats)
@@ -232,7 +238,7 @@ def main(paths, fps, clean_only):
     print()
     print(f"{'repair':10} {'reconciles':>12} {'wins':>7} {'costs':>7} "
           f"{'seats moved':>12}")
-    for n in names:
+    for n in scored:
         print(f"{n:10} {ok[n]:7} {100 * ok[n] / hands:5.1f}% "
               f"{fixed[n]:7} {broke[n]:7} {moved[n]:12}")
     over = [g for g in gaps if g < -POT_SLACK]
