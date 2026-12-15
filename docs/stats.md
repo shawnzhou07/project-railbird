@@ -3715,3 +3715,65 @@ Every one of these twelve inherits its tab's gates, so the work that is worth
 more than any of them is section 36's: each point of street reconciliation
 lands on forty stats at once, these included, and the barrel and the donk
 answers need TWO streets read rather than one.
+
+## 38. A step of zero names a pair, not a hand (2026-12-15)
+
+`_audit_buttons` refused BOTH hands of every pair reading the same button.
+The rule it applied was deliberate, and it is written in the function: "a step
+of zero outranks any confirmation from the other side: the button cannot stay
+put between two real hands, so one of the pair is wrong whatever its far
+neighbour says." The first half of that is the rules of poker. The second half
+is a guess about which hand, and the function takes the loudest one available:
+both.
+
+Its own defence names the condition under which that is right -- "a rule that
+merely declined to confirm would let every one of them through, since each
+hand of such a pair is still confirmed on its outer side" -- and that
+condition is BOTH. It was applied to the case where exactly one is, which is
+exactly the case the question is decidable in:
+
+    hand      n-1      n        n+1      n+2
+    button     1       2        2         9
+    step         one      ZERO     (incomparable)
+
+Hand n's disc agrees with the chain it sits in. A misread at n would have
+broken the step into it as well, so the read at n is corroborated by evidence
+from outside the pair, and the error is at n+1. The audit is already built on
+that principle -- "blame is localised rather than spread. A hand sitting
+between two neighbours it both contradicts is the wrong one" -- and step zero
+was the one relation it was not applied to.
+
+So: for each contradicting pair, a step of exactly one on the OUTER side of
+exactly one of the two localises the fault to its partner, and only the
+partner is refused. Where both outer sides corroborate, or neither does,
+nothing distinguishes them and both are refused, as before
+(`flagged([h(1), h(2), h(2), h(3)]) == [1, 2]`, unchanged). Four cases are
+pinned by tests, including the commonest real shape -- a session's first
+record reading the previous hand's stale disc, where the second hand is
+confirmed by the third and only the first loses its positions.
+
+This is a ceiling of one hand per localisable pair, not a repair of the read.
+It is worth stating what it is NOT: the button at n+1 is still wrong, that
+hand still cannot be positioned, and nothing here recovers it.
+
+### 38.1 The residue is still 150 pairs, and it is now asked INSIDE the records
+
+Section 35 left ~150 step-0 pairs that nothing explains: both records saw
+their own deal, both played a hand, the next seat was occupied, median 174
+frames. `scripts/unexplained_census.py` (new, replays the notes, no re-parse)
+splits them by what is wrong inside the records, because the four candidates
+want different repairs and all four are visible in the artifacts:
+
+  - **two deals in one record.** `from_deal` then spans both discs, never
+    settles, and `button_seat` falls back to the modal over the WHOLE record
+    -- the stale-read failure 877f78a fixed, reintroduced for a record that
+    covers two hands. Repair: boundaries, or a modal from the LAST deal.
+  - **the disc never settled after the deal**, so the modal stands and the
+    pre-deal frames are voting. Repair: the read.
+  - **the right seat was read as the disc and outvoted.** Repair: the vote.
+  - **the right seat was never the disc in any frame.** Repair: the detector.
+
+It reports `local` beside each bucket -- the pairs the localisation above
+halves -- so the two numbers are measured in one run. NOT yet run: the Mac is
+mid-reingest. Run it and `scripts/clean_census.py` over
+`~/railbird-data/out/*.notes.jsonl.gz` from a /tmp clone when it finishes.

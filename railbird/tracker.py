@@ -1047,6 +1047,14 @@ def _audit_buttons(hands: list[Hand], dealt: list[bool] | None = None) -> None:
     two seats may have left -- so it is counted as satisfying nothing rather
     than as a contradiction in itself, and a hand with such a step on one side
     and a clean step on the other is left alone.
+
+    A step of ZERO names a PAIR rather than a hand: one of the two buttons is
+    wrong and the pair cannot say which. Blame is localised there the same way
+    -- by the OUTER neighbours -- and only where they distinguish the two: a
+    step of exactly one into or out of exactly one of the pair corroborates
+    that hand, since a misread in it would have broken that step as well, and
+    the partner alone is refused. Where both outer sides corroborate, or
+    neither does, both ends are refused, as they always were. docs/stats.md 38.
     """
     saw_deal = dealt if dealt is not None else [True] * len(hands)
 
@@ -1103,19 +1111,56 @@ def _audit_buttons(hands: list[Hand], dealt: list[bool] | None = None) -> None:
             return "contradict" if b_dealt else None
         return "neutral"
 
-    for n, h in enumerate(hands):
-        checks = [c for c in (step(hands[n - 1], h, saw_deal[n]) if n else None,
-                              step(h, hands[n + 1], saw_deal[n + 1])
-                              if n + 1 < len(hands) else None)
-                  if c is not None]
-        # A step of zero outranks any confirmation from the other side: the
-        # button cannot stay put between two real hands, so one of the pair is
-        # wrong whatever its far neighbour says. This is the commonest fault
-        # of the three -- 15 of 92 pairs -- and a rule that merely declined to
-        # confirm would let every one of them through, since each hand of such
-        # a pair is still confirmed on its outer side.
-        if "contradict" not in checks and (not checks or "confirm" in checks):
+    # What each adjacent pair says, once: rel[n] is the relation between hand
+    # n and hand n+1. Read twice below -- a hand's own two sides, and, for a
+    # contradiction, the OUTER side of each hand in it.
+    rel = [step(hands[n], hands[n + 1], saw_deal[n + 1])
+           for n in range(len(hands) - 1)]
+
+    flagged: set[int] = set()
+
+    # A step of zero says one of the two buttons is wrong -- the disc cannot
+    # stand still between two real hands -- but it does not say WHICH, and
+    # refusing both doubles the fault on every one of them. Blame is localised
+    # the same way it is everywhere else in this audit, by what the OUTER
+    # neighbours say: a hand whose other side steps by exactly one is
+    # corroborated by the chain it sits in, because a misread there would have
+    # broken that step too, so the error is in its partner. Where both ends
+    # are corroborated, or neither is, nothing distinguishes them and both are
+    # refused, as before.
+    #
+    # This is the half of "a step of zero outranks any confirmation from the
+    # other side" that was too strong. The claim behind it -- that each hand
+    # of such a pair is confirmed on its outer side, so a rule that merely
+    # declined to confirm would let every one of them through -- holds only
+    # when BOTH are; it was applied to the case where exactly one is, which is
+    # precisely the case the step is decidable in.
+    for n, r in enumerate(rel):
+        if r != "contradict":
             continue
+        earlier_ok = n - 1 >= 0 and rel[n - 1] == "confirm"
+        later_ok = n + 1 < len(rel) and rel[n + 1] == "confirm"
+        if earlier_ok and not later_ok:
+            flagged.add(n + 1)
+        elif later_ok and not earlier_ok:
+            flagged.add(n)
+        else:
+            flagged.update((n, n + 1))
+
+    # A hand every comparison available to it merely fails to corroborate --
+    # every step bigger than one -- is refused on its own account. A step of
+    # more than one is not wrong in itself (a player between the two seats may
+    # have left), so it confirms nothing rather than contradicting; a hand with
+    # such a step on one side and a clean step on the other is left alone.
+    for n in range(len(hands)):
+        checks = [c for c in ((rel[n - 1] if n else None),
+                              (rel[n] if n < len(rel) else None))
+                  if c is not None]
+        if checks and "confirm" not in checks and "contradict" not in checks:
+            flagged.add(n)
+
+    for n in sorted(flagged):
+        h = hands[n]
         h.occlusions.append(Occlusion(
             frame_start=h.frame_start, frame_end=h.frame_end,
             region="button",
