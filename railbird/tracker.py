@@ -1103,18 +1103,45 @@ def _audit_buttons(hands: list[Hand], dealt: list[bool] | None = None) -> None:
             return "contradict" if b_dealt else None
         return "neutral"
 
+    # One verdict per adjacent pair, so each hand can see not only its own two
+    # checks but what its partner was told from the far side.
+    verdicts = [step(a, b, saw_deal[i + 1])
+                for i, (a, b) in enumerate(zip(hands, hands[1:]))]
+
+    def check(n: int, side: int) -> str | None:
+        """Hand `n`'s check on one side: -1 its left neighbour, +1 its right."""
+        i = n - 1 if side < 0 else n
+        return verdicts[i] if 0 <= i < len(verdicts) else None
+
     for n, h in enumerate(hands):
-        checks = [c for c in (step(hands[n - 1], h, saw_deal[n]) if n else None,
-                              step(h, hands[n + 1], saw_deal[n + 1])
-                              if n + 1 < len(hands) else None)
-                  if c is not None]
+        left = verdicts[n - 1] if n else None
+        right = verdicts[n] if n < len(verdicts) else None
+        checks = [c for c in (left, right) if c is not None]
         # A step of zero outranks any confirmation from the other side: the
         # button cannot stay put between two real hands, so one of the pair is
         # wrong whatever its far neighbour says. This is the commonest fault
         # of the three -- 15 of 92 pairs -- and a rule that merely declined to
         # confirm would let every one of them through, since each hand of such
         # a pair is still confirmed on its outer side.
-        if "contradict" not in checks and (not checks or "confirm" in checks):
+        #
+        # "Still confirmed on its outer side" is the whole of that argument,
+        # and it is only true when BOTH hands of the pair are. Where one of
+        # them is corroborated from outside and the other is not, the pair is
+        # no longer symmetric and the audit's own rule applies -- blame goes to
+        # the hand that satisfies nothing, not to both ends of the
+        # disagreement. B1, B1, B2 is the shape: the second hand's disc is one
+        # seat on from nothing and one seat before a confirmed neighbour,
+        # while the first hand's is corroborated by no one. Flagging both was
+        # the audit doubling a single fault, which its own docstring forbids.
+        shifted = []
+        for side, c in ((-1, left), (1, right)):
+            if c != "contradict":
+                continue
+            if (check(n, -side) == "confirm"
+                    and check(n + side, side) != "confirm"):
+                continue          # the partner is the uncorroborated one
+            shifted.append(c)
+        if not shifted and (not checks or "confirm" in checks):
             continue
         h.occlusions.append(Occlusion(
             frame_start=h.frame_start, frame_end=h.frame_end,

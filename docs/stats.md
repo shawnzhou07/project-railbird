@@ -3715,3 +3715,81 @@ Every one of these twelve inherits its tab's gates, so the work that is worth
 more than any of them is section 36's: each point of street reconciliation
 lands on forty stats at once, these included, and the barrel and the donk
 answers need TWO streets read rather than one.
+
+## 38. The half-read hole card was a dedupe, not a detector (2026-12-15)
+
+Top of the ranking after section 35's button work: **one of two hole cards
+read, 1041 hands, 441 of them with no other flag.** The census
+(`scripts/holecard_census.py`, 23 recordings) had already narrowed it to
+something that could not be flaky detection -- 1355 half-read seats, **811
+(60%) the HERO's**, whose cards are face up from the deal to the muck; every
+one of them had ten or more frames reading a card at that seat; and **1075 of
+1355 never showed two cards in ANY frame**. A card in plain view, missed over
+dozens of chances, at one particular seat, is a rule firing, not a coin
+landing the same way fifty times.
+
+### 38.1 What it was
+
+`cards.read_cards` reads a card twice over: the big glyph on the face, and --
+for a card whose face is clipped, which for the hero is every hand, because
+the seat plate's badge and flag cover the bottom of the big glyph -- the small
+rank in its top-left corner. The second pass has to skip any corner whose card
+the first pass already read. It asked:
+
+    if any(abs(c[0] - cx) < 0.045 and -0.01 < c[1] - cy < 0.09 for c in claimed)
+
+`cx, cy` is the CORNER. A corner sits 0.0319 left of and 0.0720 above its own
+face (`CORNER_TO_FACE`, section 34's measurement, sd 0.0038/0.0035). The
+hero's two cards sit 0.050-0.058 of the window apart. So for the right-hand
+card of a pair:
+
+    its corner to the LEFT card's face:  0.054 - 0.0319 = 0.022   < 0.045  ✗
+    its corner to its OWN face:                           0.0319  < 0.045  ✓
+
+Both satisfy the test. Whenever the left card's big glyph read and the right
+one's did not -- the normal case at the hero's seat -- the left card's face
+claimed the right card's corner and the right card was thrown away as a
+duplicate of its neighbour. One card of two, in every frame of the hand.
+
+Board cards are 0.084-0.087 apart, so a board corner sat 0.053 from its
+neighbour's face and cleared 0.045 with room to spare. The bug could only bite
+at hole-card spacing, which is exactly why the board never showed it and why
+the fault concentrates on the one seat whose cards are read from the corner.
+
+### 38.2 The repair
+
+Project the corner to where its OWN face would be, and ask for a claimed face
+THERE: `abs(c - (corner + CORNER_TO_FACE)) < CORNER_FACE_TOL` on both axes.
+`CORNER_FACE_TOL = 0.015` is four standard deviations of that offset and a
+third of the closest the hero's two cards ever sit, so a real duplicate is
+still caught and a neighbour can never be one. The reported `rel` is the same
+projected point it already was. Commit 7196f05; the test
+(`test_a_neighbours_face_does_not_claim_a_cards_corner`) builds the two-card
+geometry synthetically and fails against the parent.
+
+NOT yet measured on footage -- the reingest is running. Re-rank with
+`scripts/clean_census.py` when it finishes; the hypothesis predicts a large
+fall in the half-read row AND no new duplicate-card flags.
+
+Worth noting what this does NOT explain: the 340 illegal-board hands were the
+other candidate cause (a second card misfiled onto the board by
+`frame.split_cards`). This card never reached `split_cards` at all -- it was
+dropped inside `read_cards` -- so illegal boards are still unaccounted for.
+
+### 38.3 The button audit doubled a single fault
+
+Section 35 left 150 "unexplained" step-0 pairs and 247 all-neutral refusals.
+One of those is an audit defect rather than a read defect.
+
+`_audit_buttons` localises blame -- "a hand that agrees with one side and not
+the other is simply adjacent to the error, and flagging both ends would double
+every fault" -- but the step-0 override then suppresses that, on the grounds
+that "each hand of such a pair is still confirmed on its outer side". That
+argument holds only when BOTH hands are. For B1, B1, B2 it is false: the
+second hand is one seat before a confirmed neighbour while the first is
+corroborated by nobody, and the audit refused both.
+
+The override now applies only to the symmetric pair. Where exactly one hand of
+a step-0 pair is confirmed from outside, the flag goes to the other one alone.
+`flagged([h(1), h(2), h(2), h(3)]) == [1, 2]` still holds; `flagged([h(1),
+h(1), h(2)])` is now `[0]` rather than `[0, 1]`. Also not yet measured.

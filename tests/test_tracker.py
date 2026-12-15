@@ -1135,10 +1135,22 @@ def test_consecutive_hands_audit_each_others_buttons():
     # bad.
     assert flagged([h(1), h(4), h(3)]) == [0, 1, 2]
 
-    # A button that does not move at all. Both hands lose their positions:
-    # either one button is misread or the two records are one hand, and
-    # neither can be told from inside the pair.
+    # A button that does not move at all, with BOTH hands of the pair
+    # confirmed from outside. Both lose their positions: either one button is
+    # misread or the two records are one hand, and neither can be told from
+    # inside the pair.
     assert flagged([h(1), h(2), h(2), h(3)]) == [1, 2]
+
+    # The same step of zero, but only ONE hand of the pair is corroborated
+    # from outside -- and then the audit's own blame rule applies, because the
+    # symmetry its override rests on is gone. Hand 1 is one seat before a
+    # confirmed neighbour; hand 0 is one seat on from nothing and confirmed by
+    # no one. Flagging both doubled a single fault.
+    assert flagged([h(1), h(1), h(2)]) == [0]
+    assert flagged([h(1), h(2), h(2)]) == [2]
+    # And blame does not shift to a hand that is itself corroborated: here the
+    # pair is symmetric again at the far end, so the override stands.
+    assert flagged([h(1), h(2), h(2), h(3), h(4)]) == [1, 2]
 
     # With no neighbour to ask, there is nothing to say.
     assert flagged([h(7)]) == []
