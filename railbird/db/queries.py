@@ -465,3 +465,81 @@ def session_tables(conn: sqlite3.Connection, video_id: str) -> list[dict]:
          WHERE ts.video_id = ?
       GROUP BY ts.table_session_id
       ORDER BY ts.frame_start""", (video_id,)))
+
+
+# ---------------------------------------------------------------------
+# Why hands are flagged.
+#
+# Every fault is written to `occlusions` with the tag saying what it BREAKS,
+# and `scripts/flag_census.py` counts them per hand off the notes -- but that
+# census could only be read in a terminal, over one recording's notes file at
+# a time, while the app showed a hand as `partial` and said nothing about
+# which detector put it there. Unflagging hands is the standing job, so which
+# fault costs the most hands is the number the app should be answering.
+
+def fault_kind(cause: str | None) -> str:
+    """A fault's stable kind: its cause with the per-hand particulars removed.
+
+    Causes carry the seats and counts that make them useful on one hand --
+    "seats present but unreadable: 3, 5", "the button settles in 2 places" --
+    and those are exactly what stops them being countable across hands.
+    Everything after the first ": " is such a particular, and so is any number.
+    What is left names the detector, which is the unit a fix is made in.
+    """
+    text = (cause or "unknown").split(": ")[0].strip()
+    out, digits = [], False
+    for ch in text:
+        if ch.isdigit():
+            if not digits:
+                out.append("N")
+            digits = True
+        else:
+            out.append(ch)
+            digits = False
+    return "".join(out) or "unknown"
+
+
+def session_faults(conn: sqlite3.Connection,
+                   video_id: str) -> dict[str, list[dict]]:
+    """Every fault on a recording's hands, keyed by hand id.
+
+    One read of the recording's occlusions serves both the per-hand tags in
+    the hand list and the census over the whole recording, so the page costs
+    one query rather than one per hand.
+    """
+    out: dict[str, list[dict]] = {}
+    for r in conn.execute(
+            """SELECT o.hand_id, o.breaks, o.cause, o.region, o.cost
+                 FROM hands h JOIN occlusions o USING (hand_id)
+                WHERE h.video_id = ?
+             ORDER BY o.region, o.cause""", (video_id,)):
+        f = dict(r)
+        f["kind"] = fault_kind(f["cause"])
+        out.setdefault(f.pop("hand_id"), []).append(f)
+    return out
+
+
+def fault_census(by_hand: dict[str, list[dict]]) -> list[dict]:
+    """Faults counted per HAND, worst first.
+
+    Per hand, not per row: a fault that reports itself over four hundred
+    frames is one hand's problem, and `scripts/flag_census.py` counts the same
+    way, so the two numbers can be compared.
+    """
+    counts: dict[tuple[str, str], dict] = {}
+    for faults in by_hand.values():
+        for kind in {(f["kind"], f["breaks"] or "") for f in faults}:
+            row = counts.setdefault(kind, {
+                "kind": kind[0], "breaks": kind[1], "hands": 0,
+                "example": "", "cost": ""})
+            row["hands"] += 1
+        for f in faults:
+            row = counts[(f["kind"], f["breaks"] or "")]
+            # The full cause of one hand, so a kind that was collapsed can
+            # still be read back in the words the detector used.
+            if not row["example"]:
+                row["example"] = f["cause"] or ""
+            if not row["cost"]:
+                row["cost"] = f["cost"] or ""
+    return sorted(counts.values(),
+                  key=lambda r: (-r["hands"], r["kind"]))

@@ -991,7 +991,7 @@ def reconstruct_streets(tables, frames, *, fps: float = STACK_FPS
             # readings is where a caption read 10x high wins outright.
             pots = [t.pot for t in st if t.pot is not None]
             target, source = _final_target(pots, opening or 0.0), TARGET_LAST
-        c = _street(st, sf, fps=fps)
+        c, seen, spare = _street(st, sf, fps=fps)
         c.street = street
         # Before any decimation, for the reason `reconstruct` states: the
         # badge is a transient and the stride is sized for stacks.
@@ -1008,27 +1008,68 @@ def reconstruct_streets(tables, frames, *, fps: float = STACK_FPS
             c.gap = c.pot_target - c.total
             c.trusted = abs(c.gap) <= POT_SLACK
             if not c.trusted:
-                c.note = (f"the {street} commitments miss the caption by "
-                          f"{c.gap:+.2f} BB; one seat's stack is misread and "
-                          f"which one is not knowable")
+                # The same repair ladder the preflop round has had since the
+                # overshoot was found, run over a street's own pot. It was
+                # missing here for no reason but scope, and the arithmetic it
+                # rests on is the street's rather than the hand's: a seat
+                # cannot be in for more than THIS street put in, and base is
+                # zero because a street opens with nobody owing anything.
+                # Measured per street, a street somebody bet reconciles 39% of
+                # the time against 83% for one nobody bet (docs/stats.md 30.3)
+                # -- a bet is one more fall to get right, and an unguarded
+                # fall is what `_cap` exists to put back.
+                capped, why = _cap(c, c.pot_target, 0.0, seen)
+                if capped:
+                    fixed = (f"seat {c.capped_seat} was in for more than the "
+                             f"{street} pot ever held; put back to a level it "
+                             f"was seen at, which the caption agrees with")
+                elif _repair(c, spare, c.pot_target, 0.0):
+                    fixed = (f"seat {c.opening_repaired}'s first stack read "
+                             f"on the {street} is uncorroborated and the "
+                             f"caption agrees with the reading that drops it")
+                else:
+                    fixed = ""
+                    c.note = why or (
+                        f"the {street} commitments miss the caption by "
+                        f"{c.gap:+.2f} BB; one seat's stack is misread and "
+                        f"which one is not knowable")
+                if fixed:
+                    c.gap = c.pot_target - c.total
+                    c.trusted = True
+                    c.note = f"{fixed}; {c.note}" if c.note else fixed
         else:
             c.note = "no pot caption bounding this street; nothing to check"
         out.append(c)
     return out
 
 
-def _street(tables, frames, *, fps: float) -> Commitments:
+def _street(tables, frames, *, fps: float
+            ) -> tuple[Commitments, dict[int, list[float]],
+                       dict[int, SeatCommitment]]:
     """One street's per-seat falls and trajectories, with no pot check.
 
-    Every seat with a stack read is included rather than a named ring: who
-    was still in is a question about cards, not about money, and the caller
-    knows the answer. A seat that put nothing in contributes nothing and is
-    left out the same way it is preflop.
+    A seat is included where the frames do not positively deny it a hand: a
+    plate read repeatedly WITHOUT cards and never with them is an empty chair
+    or a seat that folded earlier, and a fall read there is money that cannot
+    have gone in. That was the docstring's "the ring is whoever is still
+    here", which the caller never supplied -- `tracker` passes frames and
+    nothing else -- so every chair at the table was in the sum, and
+    `db/post.flags` then voids the whole street when money comes from a seat
+    the presence channel says was gone. A seat with NO card reads at all is
+    kept: nothing was observed either way, and dropping it would refuse real
+    money rather than impossible money.
+
+    Returns the commitments, the levels each seat was seen at and each seat's
+    spare reading with an uncorroborated opening dropped -- the two candidate
+    lists `_cap` and `_repair` work from. They are built here because they
+    come off the RAW series, which only this function has.
     """
     out = Commitments()
+    seen: dict[int, list[float]] = {}
+    spare: dict[int, SeatCommitment] = {}
     if len(tables) < 2:
         out.note = "fewer than two frames on this street; a stack cannot step"
-        return out
+        return out, seen, spare
     stride = max(1, round(fps / STACK_FPS)) if fps > 0 else 1
     if stride > 1 and len(tables) >= 2:
         keep = sorted(set(range(0, len(tables), stride)) | {len(tables) - 1})
@@ -1037,6 +1078,10 @@ def _street(tables, frames, *, fps: float) -> Commitments:
     seats = sorted({s.seat for t in tables for s in t.seats
                     if s.stack is not None})
     for seat in seats:
+        cards = [s.has_cards for t in tables for s in t.seats
+                 if s.seat == seat and s.has_cards is not None]
+        if cards and True not in cards:
+            continue                    # seen without cards, never with
         raw = _series(tables, frames, seat)
         if len(raw) < 2:
             continue
@@ -1054,4 +1099,11 @@ def _street(tables, frames, *, fps: float) -> Commitments:
             seat=seat, amount=amount,
             settled_frame=steps[-1].frame if steps else raw[-1][0],
             frames_read=len(raw), repaired=dirty, steps=steps))
-    return out
+        seen[seat] = _levels_seen(values)
+        k = _corroborated(values)
+        if k:
+            other = _commitment(seat, raw[k:])
+            if other is not None and abs(other.amount - amount) > RUNG_TOL:
+                other.repaired = True
+                spare[seat] = other
+    return out, seen, spare

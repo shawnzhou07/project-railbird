@@ -91,17 +91,20 @@ FLAGS = tuple(
                          ("fold_cbet", ""), ("fold_cbet", "_opp"),
                          ("call_cbet", ""), ("raise_cbet", ""),
                          ("donk", ""), ("donk", "_opp"),
+                         ("fold_donk", ""), ("fold_donk", "_opp"),
+                         ("call_donk", ""), ("raise_donk", ""),
                          ("checkraise", ""), ("checkraise", "_opp"),
                          ("fold_bet", ""), ("fold_bet", "_opp"),
                          ("call_bet", ""), ("raise_bet", ""),
                          ("fold_raise", ""), ("fold_raise", "_opp"),
                          ("fold_cr", ""), ("fold_cr", "_opp"),
+                         ("call_cr", ""), ("raise_cr", ""),
                          ("bet", ""), ("bet", "_opp"))
 ) + tuple(f"af_{letter}_{k}" for letter in LETTERS.values()
           for k in ("agg", "call", "check", "fold")
 ) + tuple(f"bet_size_{letter}" for letter in LETTERS.values()
 ) + tuple(f"{name}_{letter}{suffix}" for letter in ("t", "r")
-          for name in ("float", "probe", "dcbet")
+          for name in ("float", "probe", "dcbet", "barrel")
           for suffix in ("", "_opp")) + tuple(
     f"path_{letter}_{k}" for letter in LETTERS.values()
     for k in ("read", "void"))
@@ -135,6 +138,10 @@ def flags(hand: m.Hand, ring: list[int] | None,
     # was never read, which withholds the float rather than guessing at what
     # the seat did last street.
     prev: paths.Path | None = None
+    # The letter of the last street that was READ, for the barrel: a double
+    # barrel is this street's continuation bet made by the seat that made the
+    # last one, so it needs the previous street's own cbet column.
+    prev_letter: str | None = None
 
     for street in ("flop", "turn", "river"):
         c = _street(hand, street)
@@ -175,18 +182,51 @@ def flags(hand: m.Hand, ring: list[int] | None,
             # the float, which asks what this seat did on the street before.
             aggressor = None
             prev = None
+            prev_letter = None
             continue
         for seat in live:
             out[seat][f"path_{letter}_read"] = 1
             out[seat][f"path_{letter}_void"] = 0
         _score(out, letter, live, path, aggressor, prev, c.pot_base,
                {w.seat for w in c.checks})
+        _barrel(out, letter, prev_letter, live)
         prev = path
+        prev_letter = letter
         # Carry: the last raiser of this street, or the standing aggressor
         # where nobody bet. See the module docstring.
         if path.raisers:
             aggressor = path.raisers[-1]
     return out
+
+
+def _barrel(out: dict[int, dict], letter: str, prev_letter: str | None,
+            live: list[int]) -> None:
+    """Barrelling: continuation-betting again, having continuation-bet the
+    street before.
+
+    Not a slice of CBet <street> and the difference is the question asked. CBet
+    Turn counts the standing aggressor betting the turn however the flop went,
+    including the flop it checked through -- a shape the delayed continuation
+    bet already separates out. This asks only of the seat that FIRED the last
+    street: having bet once, how often does it fire again. That is the double
+    barrel players mean, and on the river the triple.
+
+    Both halves come from columns this street and the last one already filled,
+    so there is no new evidence and no new gate: the opportunity is a seat with
+    a continuation-bet opportunity on this street that cbet the previous one,
+    and the numerator is whether it bet. Withheld entirely where the previous
+    street was not read -- `prev_letter` is None then -- because whether it
+    fired is exactly what is unknown.
+    """
+    if prev_letter is None:
+        return
+    for seat in live:
+        row = out[seat]
+        if row.get(f"cbet_{prev_letter}") != 1:
+            continue
+        if row.get(f"cbet_{letter}_opp") != 1:
+            continue
+        _mark(row, f"barrel_{letter}", row.get(f"cbet_{letter}") == 1)
 
 
 NEXT = {"flop": "turn", "turn": "river"}
@@ -259,6 +299,8 @@ def _score(out: dict[int, dict], letter: str, live: list[int],
             and first.seat != aggressor and aggressor in live
             and first.raises_standing == 0):
         _mark(out[first.seat], f"donk_{letter}", first.kind == paths.RAISE)
+        if first.kind == paths.RAISE:
+            _vs_donk(out, letter, path, first.seat)
 
     _any_bet(out, letter, path)
     _af(out, letter, path, witness or set())
@@ -273,6 +315,39 @@ def _score(out: dict[int, dict], letter: str, live: list[int],
         # was checked through is the question both of them ask.
         if not prev.raisers:
             _after_a_checked_street(out, letter, path, aggressor)
+
+
+def _vs_donk(out: dict[int, dict], letter: str, path: paths.Path,
+             donker: int) -> None:
+    """The answers to a donk bet, which is its own question.
+
+    Facing a donk is not facing a continuation bet and not a slice of Fold to
+    Bet: the seat was bet into by a player who is out of position and who did
+    not have the betting lead, and -- for the preflop aggressor, the seat this
+    is most asked of -- it is a bet made in front of the continuation bet it
+    was about to make. `_any_bet` lumps that in with being bet into by the
+    aggressor, which is the opposite situation.
+
+    The opportunity is every seat asked with the donk standing as the only
+    raise, the donker excluded; fold, call and raise share it, as they do in
+    the cbet family, because they are the three answers to one question and
+    they sum to the opportunity.
+
+    Restricted to the donker's own bet by `raises_standing == 1` with the
+    donker as the opening raiser: once somebody raises it, the next seat is
+    answering that raise instead, which is Fold to Raise.
+    """
+    if not path.raisers or path.raisers[0] != donker:
+        return
+    for d in path.decisions:
+        if d.raises_standing != 1 or d.seat == donker:
+            continue
+        row = out[d.seat]
+        _mark(row, f"fold_donk_{letter}", d.kind == paths.FOLD)
+        row[f"call_donk_{letter}"] = int(
+            d.kind == paths.CALL or row.get(f"call_donk_{letter}") == 1)
+        row[f"raise_donk_{letter}"] = int(
+            d.kind == paths.RAISE or row.get(f"raise_donk_{letter}") == 1)
 
 
 def _any_bet(out: dict[int, dict], letter: str, path: paths.Path) -> None:
@@ -480,7 +555,14 @@ def _fold_to_it(out: dict[int, dict], letter: str, path: paths.Path,
                   None)
     if answer is None:
         return
-    _mark(out[bettor], f"fold_cr_{letter}", answer.kind == paths.FOLD)
+    row = out[bettor]
+    _mark(row, f"fold_cr_{letter}", answer.kind == paths.FOLD)
+    # Call and raise share fold_cr_<x>_opp, as they do under the cbet: the
+    # three answers to one question, summing to the opportunity.
+    row[f"call_cr_{letter}"] = int(
+        answer.kind == paths.CALL or row.get(f"call_cr_{letter}") == 1)
+    row[f"raise_cr_{letter}"] = int(
+        answer.kind == paths.RAISE or row.get(f"raise_cr_{letter}") == 1)
 
 
 def _sizing(out: dict[int, dict], letter: str, path: paths.Path,

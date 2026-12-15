@@ -350,6 +350,15 @@ CREATE TABLE IF NOT EXISTS hand_player_stats (
     -- does not. See db/ladder._from_path.
     p_3bet_steal    INTEGER,  p_3bet_steal_opp INTEGER,
 
+    -- What a limper did when the pot got raised behind it. The limp itself
+    -- is in limp/limp_opp above; this is the second question, and it is the
+    -- one that separates a passive limper from a trapper. Fold, call and
+    -- raise share limp_fold_opp -- three answers to one question. Blinds
+    -- excluded, as they are from isolate/over_limp: posted chips are not a
+    -- limp. See db/ladder._limp_answers.
+    limp_fold       INTEGER,  limp_fold_opp   INTEGER,
+    limp_call       INTEGER,  limp_raise      INTEGER,
+
     -- Amounts, not flags: the trajectory holds what every rung was TO, so
     -- the sizing family is arithmetic over it. Big blinds, except the
     -- multiple, which is the 3bet over the open it raised.
@@ -395,6 +404,13 @@ CREATE TABLE IF NOT EXISTS hand_player_stats (
     -- answers to one question and they sum to the opportunity.
     call_cbet_f     INTEGER,  raise_cbet_f  INTEGER,
     donk_f          INTEGER,  donk_f_opp      INTEGER,
+
+    -- The answers to a DONK bet, which is its own question: bet into by a
+    -- seat that is out of position and did not have the betting lead, in
+    -- front of the continuation bet the aggressor was about to make.
+    -- fold/call/raise share fold_donk_f_opp. See db/post._vs_donk.
+    fold_donk_f     INTEGER,  fold_donk_f_opp INTEGER,
+    call_donk_f     INTEGER,  raise_donk_f    INTEGER,
     -- Checked with nobody having bet, then faced a bet. checkraise_<x> is 1
     -- where the answer was a raise; the fold and the call live in the same
     -- denominator as the three cbet answers do. A check inside a closed,
@@ -416,6 +432,8 @@ CREATE TABLE IF NOT EXISTS hand_player_stats (
     -- rather than a slice of fold_raise_f: the raise came from a seat that
     -- had checked to it and could have bet itself. See db/post._fold_to_it.
     fold_cr_f        INTEGER,  fold_cr_f_opp    INTEGER,
+    -- Call and raise of that check-raise, sharing fold_cr_f_opp.
+    call_cr_f        INTEGER,  raise_cr_f       INTEGER,
     -- The street's OPENING bet as a percentage of the pot it was made into.
     -- The denominator is the street's opening pot caption, kept by
     -- commitments.reconstruct_streets as pot_base, and it is exact for the
@@ -429,6 +447,10 @@ CREATE TABLE IF NOT EXISTS hand_player_stats (
     -- answers to one question and they sum to the opportunity.
     call_cbet_t     INTEGER,  raise_cbet_t  INTEGER,
     donk_t          INTEGER,  donk_t_opp      INTEGER,
+
+    -- The answers to a donk bet; fold/call/raise share fold_donk_t_opp.
+    fold_donk_t     INTEGER,  fold_donk_t_opp INTEGER,
+    call_donk_t     INTEGER,  raise_donk_t    INTEGER,
     checkraise_t    INTEGER,  checkraise_t_opp INTEGER,
     -- Facing a bet from ANYONE, and facing a raise. Fold, call and raise
     -- share fold_bet_t_opp; facing a raise is a second question and carries
@@ -442,6 +464,8 @@ CREATE TABLE IF NOT EXISTS hand_player_stats (
     -- rather than a slice of fold_raise_t: the raise came from a seat that
     -- had checked to it and could have bet itself. See db/post._fold_to_it.
     fold_cr_t        INTEGER,  fold_cr_t_opp    INTEGER,
+    -- Call and raise of that check-raise, sharing fold_cr_t_opp.
+    call_cr_t        INTEGER,  raise_cr_t       INTEGER,
     -- The street's OPENING bet as a percentage of the pot it was made into.
     -- The denominator is the street's opening pot caption, kept by
     -- commitments.reconstruct_streets as pot_base, and it is exact for the
@@ -455,6 +479,10 @@ CREATE TABLE IF NOT EXISTS hand_player_stats (
     -- answers to one question and they sum to the opportunity.
     call_cbet_r     INTEGER,  raise_cbet_r  INTEGER,
     donk_r          INTEGER,  donk_r_opp      INTEGER,
+
+    -- The answers to a donk bet; fold/call/raise share fold_donk_r_opp.
+    fold_donk_r     INTEGER,  fold_donk_r_opp INTEGER,
+    call_donk_r     INTEGER,  raise_donk_r    INTEGER,
     checkraise_r    INTEGER,  checkraise_r_opp INTEGER,
     -- Facing a bet from ANYONE, and facing a raise. Fold, call and raise
     -- share fold_bet_r_opp; facing a raise is a second question and carries
@@ -468,6 +496,8 @@ CREATE TABLE IF NOT EXISTS hand_player_stats (
     -- rather than a slice of fold_raise_r: the raise came from a seat that
     -- had checked to it and could have bet itself. See db/post._fold_to_it.
     fold_cr_r        INTEGER,  fold_cr_r_opp    INTEGER,
+    -- Call and raise of that check-raise, sharing fold_cr_r_opp.
+    call_cr_r        INTEGER,  raise_cr_r       INTEGER,
     -- The street's OPENING bet as a percentage of the pot it was made into.
     -- The denominator is the street's opening pot caption, kept by
     -- commitments.reconstruct_streets as pot_base, and it is exact for the
@@ -481,7 +511,15 @@ CREATE TABLE IF NOT EXISTS hand_player_stats (
     -- have acted FIRST this street, so it is narrower than PT3's float and
     -- the rate is not comparable with it. See db/post._float.
     float_t         INTEGER,  float_t_opp     INTEGER,
+    -- Barrelling: a continuation bet by the seat that made the last one --
+    -- the double barrel on the turn, the triple on the river. Both halves
+    -- come from the cbet columns of this street and the previous one, so
+    -- there is no new evidence and no new gate; withheld where the previous
+    -- street was not read. See db/post._barrel.
+    barrel_t         INTEGER,  barrel_t_opp     INTEGER,
     float_r         INTEGER,  float_r_opp     INTEGER,
+    -- The triple barrel. See db/post._barrel.
+    barrel_r         INTEGER,  barrel_r_opp     INTEGER,
     -- What happens on a street after a street NOBODY bet: the standing
     -- aggressor coming back with the bet it passed up (a DELAYED
     -- continuation bet), and any other seat betting into the pot it

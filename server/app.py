@@ -109,7 +109,15 @@ def api_sessions():
 
 
 @app.get("/api/sessions/{video_id}")
-def api_session(video_id: str, validity: str = "all"):
+def api_session(video_id: str, validity: str = "all", fault: str = ""):
+    """One recording: its tables, its opponents, and its hands.
+
+    `fault` narrows the hand list to the hands one detector flagged, by the
+    kind `queries.fault_kind` names. It is the whole point of the census
+    beside it -- the census says which fault costs the most hands, and this
+    is how those hands get opened without reading every `partial` in the
+    recording to find them.
+    """
     conn = db()
     try:
         s = queries.session(conn, video_id)
@@ -125,6 +133,12 @@ def api_session(video_id: str, validity: str = "all"):
                          WHERE p.hand_id = h.hand_id) AS n_seats
                   FROM hands h JOIN table_sessions ts USING (table_session_id)
                   {where} ORDER BY h.frame_start""", args)]
+        by_hand = queries.session_faults(conn, video_id)
+        for h in hands:
+            h["faults"] = by_hand.get(h["hand_id"], [])
+        if fault:
+            hands = [h for h in hands
+                     if any(f["kind"] == fault for f in h["faults"])]
         counts = dict(conn.execute(
             """SELECT validity, COUNT(*) FROM hands WHERE video_id = ?
                 GROUP BY validity""", (video_id,)).fetchall())
@@ -140,7 +154,13 @@ def api_session(video_id: str, validity: str = "all"):
              ORDER BY tables DESC, hands DESC""", (video_id,))]
         return {"session": s, "tables": queries.session_tables(conn, video_id),
                 "hands": hands, "counts": counts,
-                "total": sum(counts.values()), "players": players}
+                "total": sum(counts.values()), "players": players,
+                # Hands carrying at least one fault ROW, which is not the
+                # same as flagged: a region reported blocked that the record
+                # read anyway is written here and costs nothing, so it rides
+                # on an `ok` hand with no `breaks` tag.
+                "faults": queries.fault_census(by_hand),
+                "hands_with_faults": len(by_hand)}
     finally:
         conn.close()
 
