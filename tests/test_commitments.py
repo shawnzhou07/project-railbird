@@ -124,7 +124,7 @@ def test_a_hand_whose_money_misses_the_pot_is_not_trusted_and_says_why():
     r = _run([{1: 100, 2: 100}, {1: 50, 2: 100}],
              dealt_in=[1, 2], flop_pot=9.3)
     assert not r.trusted
-    assert "against a witnessed ceiling" in r.note
+    assert "the pot only ever held" in r.note
     assert r.raises == 0 and r.aggressor_seat is None
 
 
@@ -457,7 +457,7 @@ def test_a_seat_cannot_be_in_for_more_than_the_pot_ever_held():
     assert out.capped_seat == 2
     assert out.amount(2) == pytest.approx(3.0)
     assert out.trusted, out.note
-    assert "more than the felt witnessed" in out.note
+    assert "more than the pot ever held" in out.note
 
 
 def test_an_impossible_stack_no_level_explains_is_still_refused():
@@ -708,72 +708,3 @@ def test_the_witnesses_survive_a_seat_being_capped():
     two = next(s for s in out.seats if s.seat == 2)
     assert two.chips == 3.0 and two.chips_reads == 6
     assert two.amount_live == pytest.approx(3.0)
-
-
-def test_a_seat_over_what_the_felt_witnessed_is_put_back_too():
-    """The pot is a weak ceiling: whether a collapsed plate exceeds it is
-    luck. Here seat 2 opens to 3 and stands up, and its 20 BB buy-in is well
-    inside a 63 BB pot -- so only the plate going dark says the fall is not
-    money. The pot is still the judge of what goes back."""
-    rows = [(2.1, (), {1: 100, 2: 20, 3: 100}),
-            (2.1, (), {1: 100, 2: 20, 3: 100}),
-            (2.1, (), {1: 70, 2: 17, 3: 70}),
-            (2.1, (), {1: 70, 2: 17, 3: 70}),
-            (2.1, (), {1: 70, 2: 0, 3: 70}),
-            (2.1, (), {1: 70, 2: 0, 3: 70}),
-            (65.1, FLOP, {1: 70, 2: 0, 3: 70})]
-    tables = [_table(st, board, pot) for pot, board, st in rows]
-    for i, t in enumerate(tables):
-        next(s for s in t.seats if s.seat == 2).has_cards = i < 4
-    out = C.reconstruct(tables, list(range(1, len(tables) + 1)),
-                        dealt_in=[1, 2, 3], sb=T.sb, bb=T.bb, ante=T.ante)
-    assert out.capped_seats == [2]
-    assert out.amount(2) == pytest.approx(3.0)
-    assert out.trusted, out.note
-
-
-def test_a_witnessed_ceiling_alone_cannot_repair_a_hand():
-    """The witnesses are not believed on their own -- measured, as a blanket
-    ceiling they cost 76 and 120 reconciling hands to win 3 and 22. Here the
-    plate says seat 2 is over, and no level it was seen at makes the pot
-    agree, so the hand is still refused rather than reduced until it fits."""
-    rows = [(2.1, (), {1: 100, 2: 20, 3: 100}),
-            (2.1, (), {1: 100, 2: 20, 3: 100}),
-            (2.1, (), {1: 70, 2: 17, 3: 70}),
-            (2.1, (), {1: 70, 2: 17, 3: 70}),
-            (2.1, (), {1: 70, 2: 0, 3: 70}),
-            (2.1, (), {1: 70, 2: 0, 3: 70}),
-            (80.0, FLOP, {1: 70, 2: 0, 3: 70})]
-    tables = [_table(st, board, pot) for pot, board, st in rows]
-    for i, t in enumerate(tables):
-        next(s for s in t.seats if s.seat == 2).has_cards = i < 4
-    out = C.reconstruct(tables, list(range(1, len(tables) + 1)),
-                        dealt_in=[1, 2, 3], sb=T.sb, bb=T.bb, ante=T.ante)
-    assert not out.trusted
-    assert out.capped_seat is None
-
-
-def test_a_chip_label_read_too_low_does_not_bound_what_goes_back():
-    """The witness says this seat is misread; the POT says what it put in.
-
-    Measured, bounding the candidate levels by the witness as well cost 46 of
-    888 reconciling clean hands, because the chip label is the maximum seen
-    and a later unread raise makes it too low -- exactly this hand, where the
-    label was caught at the blind and never again.
-    """
-    rows = [(2.1, (), {1: 100, 2: 20, 3: 100}),
-            (2.1, (), {1: 100, 2: 20, 3: 100}),
-            (2.1, (), {1: 70, 2: 17, 3: 70}),
-            (2.1, (), {1: 70, 2: 17, 3: 70}),
-            (2.1, (), {1: 70, 2: 0, 3: 70}),
-            (2.1, (), {1: 70, 2: 0, 3: 70}),
-            (65.1, FLOP, {1: 70, 2: 0, 3: 70})]
-    tables = [_table(st, board, pot) for pot, board, st in rows]
-    for i, t in enumerate(tables):
-        two = next(s for s in t.seats if s.seat == 2)
-        two.committed = 1.0 if i < 2 else None
-    out = C.reconstruct(tables, list(range(1, len(tables) + 1)),
-                        dealt_in=[1, 2, 3], sb=T.sb, bb=T.bb, ante=T.ante)
-    assert out.capped_seats == [2]
-    assert out.amount(2) == pytest.approx(3.0)
-    assert out.trusted, out.note

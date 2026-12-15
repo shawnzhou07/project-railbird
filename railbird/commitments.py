@@ -644,8 +644,8 @@ def reconstruct(tables, frames, *, dealt_in, sb: float, bb: float,
         # misread whatever else is true of the hand.
         capped, why = _cap(out, target, base, seen)
         if capped:
-            fixed = (f"seat {out.capped_seat} was in for more than the felt "
-                     f"witnessed; put back to a level it was seen at, which "
+            fixed = (f"seat {out.capped_seat} was in for more than the pot "
+                     f"ever held; put back to a level it was seen at, which "
                      f"the pot agrees with")
         elif _repair(out, spare, target, base):
             fixed = (f"seat {out.opening_repaired}'s first stack read is "
@@ -772,7 +772,7 @@ def _levels_seen(values: list[float], tol: float = RUNG_TOL) -> list[float]:
 
 def _cap(out: Commitments, target: float, base: float,
          seen: dict[int, list[float]] | None = None) -> tuple[bool, str]:
-    """Put back a seat that is in for more than the felt witnessed.
+    """Put back a seat that is in for more than the pot ever held.
 
     This one is a RULE, not a filter: the pot contains every chip committed,
     so a seat whose fall exceeds `target - base` is reading money that is not
@@ -812,30 +812,32 @@ def _cap(out: Commitments, target: float, base: float,
     other combination would -- two explanations are no explanation -- which
     is the standard `_decimal_slip` and `_repair` are held to, and which gets
     stricter rather than looser as the candidate space grows.
+
+    MEASURED AND REVERTED 2026-12-15, so it is not tried a third time: the
+    pot is a weak ceiling -- whether a collapsed plate exceeds it is luck --
+    and the two witnesses on SeatCommitment (`chips`, `amount_live`) are
+    tighter. Flagging a seat that exceeds THEM, with the pot still choosing
+    what goes back, was built and scored over 70 recordings: 886 of 2624
+    clean hands reconcile against 888 without it. It finds nothing. Bounding
+    the candidate LEVELS by the witness as well is worse again, 842, because
+    a chip label is the maximum seen and a plate goes dark a frame early, so
+    either excludes the level the pot would have agreed with. Both witnesses
+    are also useless as blanket ceilings -- 3 hands won for 69 lost, and 17
+    for 113. See scripts/overshoot_variants.py, which measures all of it
+    off the stored notes in a few minutes.
     """
     room = target - base
-    limits = {s.seat: _ceiling(s, room) for s in out.seats}
-    impossible = [s for s in out.seats
-                  if s.amount > limits[s.seat] + POT_SLACK]
+    impossible = [s for s in out.seats if s.amount > room + POT_SLACK]
     if not impossible:
         return False, ""
     say = (f"seat {impossible[0].seat} is in for {impossible[0].amount:.2f} BB "
-           f"against a witnessed ceiling of {limits[impossible[0].seat]:.2f}, "
-           f"so that stack is misread; no level it was seen at reconciles "
-           f"the hand")
+           f"and the pot only ever held {room:.2f}, so that stack is misread; "
+           f"no level it was seen at reconciles the hand")
     if len(impossible) > MAX_CAPPED:
         return False, (f"{len(impossible)} seats are each in for more than the "
                        f"pot ever held, which is a hand this channel misread "
                        f"rather than a stack it did")
     rest = out.total - sum(s.amount for s in impossible)
-    # Bounded by the POT, not by the witness that flagged the seat. Bounding
-    # the candidates by the witness too was measured and REVERTED: it took
-    # the clean reconcile rate from 888 of 2624 hands to 842, because a chip
-    # label read too low or a plate gone dark a frame early excludes the very
-    # level the pot would have agreed with. With the pot as the only bound,
-    # widening the TRIGGER cannot lose a hand -- a hand that reconciles never
-    # reaches here, and a `_cap` that finds no unique fit mutates nothing and
-    # falls through to `_repair` exactly as before.
     choices = [sorted({round(lv, 4) for lv
                        in [0.0] + [st.amount for st in s.steps]
                        + (seen or {}).get(s.seat, [])
@@ -860,34 +862,6 @@ def _cap(out: Commitments, target: float, base: float,
     out.capped_seat = impossible[0].seat
     out.capped_seats = [s.seat for s in impossible]
     return True, ""
-
-
-def _ceiling(s: SeatCommitment, room: float) -> float:
-    """The most this seat can have committed, before the pot is consulted.
-
-    The pot is one bound: it contains every chip committed, so no seat is in
-    for more than the whole of it. Two more are read off the seat itself and
-    are often far tighter, which matters because the common overshoot -- a
-    seat standing up and its plate collapsing to zero -- is a seat in for its
-    whole buy-in, and whether that exceeds the POT is luck.
-
-    Neither witness is believed on its own, and that is measured rather than
-    assumed: used as a blanket ceiling over 70 recordings they cost 76 and 120
-    reconciling hands to win 3 and 22. The chip label is read on 22% of seats
-    and is the MAXIMUM seen, which a later unread raise makes too low; a plate
-    goes dark before the end of the span often enough to cut real money off a
-    seat that was still in. So they are used only HERE, where the pot is still
-    the judge: a seat over its ceiling is a candidate for being put back, and
-    the hand is repaired only when exactly one combination of levels the seat
-    was SEEN at makes the pot agree. A hand already reconciling never reaches
-    this function, so a bad ceiling cannot cost one.
-    """
-    bounds = [room]
-    if s.chips is not None:
-        bounds.append(s.chips)
-    if s.amount_live is not None:
-        bounds.append(s.amount_live)
-    return min(bounds)
 
 
 def _repair(out: Commitments, spare: dict[int, SeatCommitment],

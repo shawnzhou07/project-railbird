@@ -80,6 +80,12 @@ def main(paths, fps, clean_only):
     # read -- blinds and an ante per dealt seat -- so a shortfall that is a
     # fixed fraction of it is an accounting error and not a missed read.
     dead = []
+    # And the same against the POT itself. A shortfall that is a steady
+    # FRACTION of the money is a scale error -- something read or converted
+    # wrong -- while one that is a steady NUMBER of big blinds is a missed
+    # read. The deciles of the shortfall alone run 1.20 to 20.70 BB, which
+    # is neither on its own.
+    share = []
     for path in paths:
         report = Report(path=path)
         states = list(iter_states(path, report))
@@ -129,6 +135,8 @@ def main(paths, fps, clean_only):
                 explained["one big blind"] += abs(short - 1.0) <= POT_SLACK
                 if c.dead:
                     dead.append(short / c.dead)
+                if room > 0:
+                    share.append(short / room)
             if not good["both"]:
                 left.append(room - sums["both"])
 
@@ -167,6 +175,10 @@ def main(paths, fps, clean_only):
             cut = [every[len(every) * i // 10] for i in range(1, 10)]
             print("  shortfall deciles: "
                   + " ".join(f"{x:.2f}" for x in cut))
+        if share:
+            r = sorted(share)
+            print("  shortfall / pot deciles: "
+                  + " ".join(f"{r[len(r) * i // 10]:.3f}" for i in range(1, 10)))
         if dead:
             r = sorted(dead)
             print("  shortfall / dead money deciles: "
