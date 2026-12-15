@@ -762,3 +762,59 @@ def test_the_hero_name_cap_is_looser_and_only_the_hero_feels_it():
     # is what rejects the flag and the seat badge and must stay tight.
     assert NAME_W_MAX == 0.5
     print(f"name width caps: opponents {NAME_W_MAX}, hero {HERO_NAME_W_MAX}")
+
+
+def test_a_neighbours_face_does_not_claim_a_cards_corner():
+    """The corner fallback deduped against ANY nearby face, not its OWN.
+
+    The hero's two cards sit 0.050-0.058 of the window apart and a corner rank
+    sits 0.0319 to the LEFT of its own face (CORNER_TO_FACE). So when the left
+    card's big glyph read and the right card's did not -- which is the normal
+    case for the hero, whose faces are clipped by the seat plate -- the right
+    card's corner sat 0.054-0.0319 = 0.022 from the LEFT card's claimed face,
+    inside the old 0.045 window, and was thrown away as a duplicate. One card
+    of two came back, in every frame of the hand, for the one seat whose cards
+    are face up throughout. That is the half-read hole card fault.
+
+    Board cards are 0.084-0.087 apart, so 0.085-0.032 = 0.053 cleared 0.045
+    and the board never felt it: the bug was specific to hole-card spacing.
+
+    The dedupe now projects the corner to where its own face would be and asks
+    for a face THERE, within the measured spread of that offset.
+    """
+    import cv2
+    import numpy as np
+    from railbird.cards import CORNER_TO_FACE, read_cards, templates
+    from railbird.windows import TableWindow
+
+    wh, ww = 860, 1160
+    frame = np.zeros((wh, ww, 3), np.uint8)
+    win = TableWindow(lights=((0, 0), (0, 0), (0, 0)), title_strip=(0, 0, 0, 0),
+                      bbox=(0, 0, ww, wh))
+
+    def draw(rank, cx, cy, h, corner=True):
+        """Draw a rank glyph centred on (cx, cy); return its centre in rel."""
+        g = (templates(corner)[rank] * 255).astype(np.uint8)
+        g = cv2.resize(g, (int(h * 0.7), h), interpolation=cv2.INTER_NEAREST)
+        gh, gw = g.shape
+        x, y = int(cx - gw / 2), int(cy - gh / 2)
+        frame[y:y + gh, x:x + gw][g > 127] = 255
+        return (x + gw / 2) / ww, (y + gh / 2) / wh
+
+    def pip(cx, top):
+        frame[int(top):int(top) + 22, int(cx) - 12:int(cx) + 12] = 255
+
+    # Left card: corner, pip, and a big face glyph that read fine.
+    ax, ay = 500.0, 640.0
+    draw("8", ax, ay, 24)
+    pip(ax, ay + 16)
+    draw("8", ax + CORNER_TO_FACE[0] * ww, ay + CORNER_TO_FACE[1] * wh, 45,
+         corner=False)
+    # Right card, 0.054 of the window along: corner only, its face clipped away.
+    bx = ax + 0.054 * ww
+    draw("K", bx, ay, 24)
+    pip(bx, ay + 16)
+
+    got = sorted(str(c) for c in read_cards(frame, win))
+    assert got == ["8s", "Ks"], got
+    print("corner dedupe            ok (a neighbour's face claims nothing)")
