@@ -1135,22 +1135,10 @@ def test_consecutive_hands_audit_each_others_buttons():
     # bad.
     assert flagged([h(1), h(4), h(3)]) == [0, 1, 2]
 
-    # A button that does not move at all, with BOTH hands of the pair
-    # confirmed from outside. Both lose their positions: either one button is
-    # misread or the two records are one hand, and neither can be told from
-    # inside the pair.
+    # A button that does not move at all. Both hands lose their positions:
+    # either one button is misread or the two records are one hand, and
+    # neither can be told from inside the pair.
     assert flagged([h(1), h(2), h(2), h(3)]) == [1, 2]
-
-    # The same step of zero, but only ONE hand of the pair is corroborated
-    # from outside -- and then the audit's own blame rule applies, because the
-    # symmetry its override rests on is gone. Hand 1 is one seat before a
-    # confirmed neighbour; hand 0 is one seat on from nothing and confirmed by
-    # no one. Flagging both doubled a single fault.
-    assert flagged([h(1), h(1), h(2)]) == [0]
-    assert flagged([h(1), h(2), h(2)]) == [2]
-    # And blame does not shift to a hand that is itself corroborated: here the
-    # pair is symmetric again at the far end, so the override stands.
-    assert flagged([h(1), h(2), h(2), h(3), h(4)]) == [1, 2]
 
     # With no neighbour to ask, there is nothing to say.
     assert flagged([h(7)]) == []
@@ -1167,6 +1155,21 @@ def test_consecutive_hands_audit_each_others_buttons():
     # It does not blunt the rule. With that seat still in its chair, the same
     # buttons skip a live player and nothing is confirmed.
     assert flagged([h(2, (1, 2, 3, 4)), h(4, (1, 2, 3, 4))]) == [0, 1]
+
+    # A step of zero where exactly ONE of the two hands is corroborated from
+    # outside. The chain 1 -> 2 steps by one, so hand 1's disc agrees with the
+    # hand before it -- a misread there would have broken that step too -- and
+    # the error is in its partner. Hand 3 is outside any ring here, so it says
+    # nothing about hand 2 either way, and hand 2 stands alone.
+    assert flagged([h(1), h(2), h(2), h(9)]) == [2]
+    # The same, mirrored: now it is the LATER hand of the pair that the chain
+    # after it corroborates, and the earlier one that is wrong. The first
+    # hand's disc was never read, so it says nothing about hand 1.
+    assert flagged([h(None), h(2), h(2), h(3)]) == [1]
+    # The commonest real shape, at the start of a session: a first record that
+    # reads the previous hand's stale disc. The second hand is confirmed by
+    # the third, so only the first loses its positions.
+    assert flagged([h(1), h(1), h(2)]) == [0]
     print("button audit             ok (blame localised to the odd hand)")
 
 

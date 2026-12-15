@@ -3716,7 +3716,69 @@ more than any of them is section 36's: each point of street reconciliation
 lands on forty stats at once, these included, and the barrel and the donk
 answers need TWO streets read rather than one.
 
-## 38. The half-read hole card was a dedupe, not a detector (2026-12-15)
+## 38. A step of zero names a pair, not a hand (2026-12-15)
+
+`_audit_buttons` refused BOTH hands of every pair reading the same button.
+The rule it applied was deliberate, and it is written in the function: "a step
+of zero outranks any confirmation from the other side: the button cannot stay
+put between two real hands, so one of the pair is wrong whatever its far
+neighbour says." The first half of that is the rules of poker. The second half
+is a guess about which hand, and the function takes the loudest one available:
+both.
+
+Its own defence names the condition under which that is right -- "a rule that
+merely declined to confirm would let every one of them through, since each
+hand of such a pair is still confirmed on its outer side" -- and that
+condition is BOTH. It was applied to the case where exactly one is, which is
+exactly the case the question is decidable in:
+
+    hand      n-1      n        n+1      n+2
+    button     1       2        2         9
+    step         one      ZERO     (incomparable)
+
+Hand n's disc agrees with the chain it sits in. A misread at n would have
+broken the step into it as well, so the read at n is corroborated by evidence
+from outside the pair, and the error is at n+1. The audit is already built on
+that principle -- "blame is localised rather than spread. A hand sitting
+between two neighbours it both contradicts is the wrong one" -- and step zero
+was the one relation it was not applied to.
+
+So: for each contradicting pair, a step of exactly one on the OUTER side of
+exactly one of the two localises the fault to its partner, and only the
+partner is refused. Where both outer sides corroborate, or neither does,
+nothing distinguishes them and both are refused, as before
+(`flagged([h(1), h(2), h(2), h(3)]) == [1, 2]`, unchanged). Four cases are
+pinned by tests, including the commonest real shape -- a session's first
+record reading the previous hand's stale disc, where the second hand is
+confirmed by the third and only the first loses its positions.
+
+This is a ceiling of one hand per localisable pair, not a repair of the read.
+It is worth stating what it is NOT: the button at n+1 is still wrong, that
+hand still cannot be positioned, and nothing here recovers it.
+
+### 38.1 The residue is still 150 pairs, and it is now asked INSIDE the records
+
+Section 35 left ~150 step-0 pairs that nothing explains: both records saw
+their own deal, both played a hand, the next seat was occupied, median 174
+frames. `scripts/unexplained_census.py` (new, replays the notes, no re-parse)
+splits them by what is wrong inside the records, because the four candidates
+want different repairs and all four are visible in the artifacts:
+
+  - **two deals in one record.** `from_deal` then spans both discs, never
+    settles, and `button_seat` falls back to the modal over the WHOLE record
+    -- the stale-read failure 877f78a fixed, reintroduced for a record that
+    covers two hands. Repair: boundaries, or a modal from the LAST deal.
+  - **the disc never settled after the deal**, so the modal stands and the
+    pre-deal frames are voting. Repair: the read.
+  - **the right seat was read as the disc and outvoted.** Repair: the vote.
+  - **the right seat was never the disc in any frame.** Repair: the detector.
+
+It reports `local` beside each bucket -- the pairs the localisation above
+halves -- so the two numbers are measured in one run. NOT yet run: the Mac is
+mid-reingest. Run it and `scripts/clean_census.py` over
+`~/railbird-data/out/*.notes.jsonl.gz` from a /tmp clone when it finishes.
+
+## 39. The half-read hole card was a dedupe, not a detector (2026-12-15)
 
 Top of the ranking after section 35's button work: **one of two hole cards
 read, 1041 hands, 441 of them with no other flag.** The census
@@ -3728,7 +3790,7 @@ one of them had ten or more frames reading a card at that seat; and **1075 of
 dozens of chances, at one particular seat, is a rule firing, not a coin
 landing the same way fifty times.
 
-### 38.1 What it was
+### 39.1 What it was
 
 `cards.read_cards` reads a card twice over: the big glyph on the face, and --
 for a card whose face is clipped, which for the hero is every hand, because
@@ -3743,8 +3805,8 @@ face (`CORNER_TO_FACE`, section 34's measurement, sd 0.0038/0.0035). The
 hero's two cards sit 0.050-0.058 of the window apart. So for the right-hand
 card of a pair:
 
-    its corner to the LEFT card's face:  0.054 - 0.0319 = 0.022   < 0.045  ✗
-    its corner to its OWN face:                           0.0319  < 0.045  ✓
+    its corner to the LEFT card's face:  0.054 - 0.0319 = 0.022   < 0.045
+    its corner to its OWN face:                           0.0319  < 0.045
 
 Both satisfy the test. Whenever the left card's big glyph read and the right
 one's did not -- the normal case at the hero's seat -- the left card's face
@@ -3756,7 +3818,7 @@ neighbour's face and cleared 0.045 with room to spare. The bug could only bite
 at hole-card spacing, which is exactly why the board never showed it and why
 the fault concentrates on the one seat whose cards are read from the corner.
 
-### 38.2 The repair
+### 39.2 The repair
 
 Project the corner to where its OWN face would be, and ask for a claimed face
 THERE: `abs(c - (corner + CORNER_TO_FACE)) < CORNER_FACE_TOL` on both axes.
@@ -3771,25 +3833,13 @@ NOT yet measured on footage -- the reingest is running. Re-rank with
 `scripts/clean_census.py` when it finishes; the hypothesis predicts a large
 fall in the half-read row AND no new duplicate-card flags.
 
-Worth noting what this does NOT explain: the 340 illegal-board hands were the
-other candidate cause (a second card misfiled onto the board by
-`frame.split_cards`). This card never reached `split_cards` at all -- it was
-dropped inside `read_cards` -- so illegal boards are still unaccounted for.
+### 39.3 What this does NOT explain
 
-### 38.3 The button audit doubled a single fault
-
-Section 35 left 150 "unexplained" step-0 pairs and 247 all-neutral refusals.
-One of those is an audit defect rather than a read defect.
-
-`_audit_buttons` localises blame -- "a hand that agrees with one side and not
-the other is simply adjacent to the error, and flagging both ends would double
-every fault" -- but the step-0 override then suppresses that, on the grounds
-that "each hand of such a pair is still confirmed on its outer side". That
-argument holds only when BOTH hands are. For B1, B1, B2 it is false: the
-second hand is one seat before a confirmed neighbour while the first is
-corroborated by nobody, and the audit refused both.
-
-The override now applies only to the symmetric pair. Where exactly one hand of
-a step-0 pair is confirmed from outside, the flag goes to the other one alone.
-`flagged([h(1), h(2), h(2), h(3)]) == [1, 2]` still holds; `flagged([h(1),
-h(1), h(2)])` is now `[0]` rather than `[0, 1]`. Also not yet measured.
+The 340 illegal-board hands were the other candidate cause of the same census
+row: a second card found and then MISFILED onto the board by
+`frame.split_cards`, which assigns a run of cards to the nearest chair within
+`HOLE_RADIUS` and everything else to the board. That is not what happened
+here. The card never reached `split_cards` at all -- it was dropped inside
+`read_cards`, before any assignment -- so illegal boards remain unaccounted
+for, and `scripts/second_card_census.py` is still the tool for the remaining
+280 seats that DID show two cards in some frame.
