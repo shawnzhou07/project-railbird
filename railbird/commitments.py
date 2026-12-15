@@ -606,6 +606,8 @@ def reconstruct(tables, frames, *, dealt_in, sb: float, bb: float,
     seen: dict[int, list[float]] = {}
     for seat in sorted(dealt_in):
         raw = _series(pre_t, pre_f, seat)
+        if len(raw) < 2:
+            out.unread.append(seat)
         got = _commitment(seat, raw)
         if got is None:
             continue

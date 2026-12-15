@@ -352,6 +352,13 @@ class Commitments:
     # is the first of them, kept because one is the common case.
     capped_seat: int | None = None
     capped_seats: list[int] = field(default_factory=list)
+    # Dealt seats the money channel could not measure at all: fewer than two
+    # stack reads inside the span, so no fall could be seen whatever they
+    # did. Distinct from a seat read repeatedly and seen to put nothing in,
+    # which is a fact about the hand rather than a hole in the reading, and
+    # distinct again from a seat with no SeatCommitment -- most seats fold
+    # preflop having committed nothing, and that is not a miss.
+    unread: list[int] = field(default_factory=list)
     gap: float | None = None      # pot_target - (pot_base or dead) - total
     trusted: bool = False
     raises: int = 0               # voluntary rungs above one big blind

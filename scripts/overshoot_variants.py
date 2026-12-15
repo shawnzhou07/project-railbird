@@ -73,9 +73,13 @@ def main(paths, fps, clean_only):
     # shape -- the hand is short by one commitment -- so this counts the
     # DEALT seats the money channel never spoke for, and asks whether the
     # shortfall is the size of a level some other seat stands on.
-    silent = collections.Counter()      # silent dealt seats -> hands under
+    silent = collections.Counter()      # unreadable dealt seats -> hands under
     under_gaps = collections.defaultdict(list)
     explained = collections.Counter()
+    # The dead money is the one part of the sum that is COMPUTED rather than
+    # read -- blinds and an ante per dealt seat -- so a shortfall that is a
+    # fixed fraction of it is an accounting error and not a missed read.
+    dead = []
     for path in paths:
         report = Report(path=path)
         states = list(iter_states(path, report))
@@ -113,15 +117,18 @@ def main(paths, fps, clean_only):
             short = room - sums["as read"]
             gaps.append(short)
             if short > POT_SLACK:
-                spoke = {x.seat for x in c.seats}
-                quiet = sum(1 for st in hand.seats
-                            if st.dealt_in and st.seat not in spoke)
-                silent[min(quiet, 4)] += 1
-                under_gaps[min(quiet, 4)].append(short)
+                # Seats the channel could not measure, NOT seats that
+                # committed nothing: most of a 9-max ring folds preflop
+                # having put nothing in, and counting those says nothing.
+                quiet = min(len(c.unread), 4)
+                silent[quiet] += 1
+                under_gaps[quiet].append(short)
                 levels = {round(x.amount, 2) for x in c.seats}
                 explained["a level another seat stands on"] += any(
                     abs(short - lv) <= POT_SLACK for lv in levels)
                 explained["one big blind"] += abs(short - 1.0) <= POT_SLACK
+                if c.dead:
+                    dead.append(short / c.dead)
             if not good["both"]:
                 left.append(room - sums["both"])
 
@@ -148,13 +155,22 @@ def main(paths, fps, clean_only):
         total_under = sum(silent.values())
         print()
         print(f"the {total_under} hands SHORT of the pot, by how many dealt "
-              f"seats the money channel never spoke for:")
+              f"seats the channel could not measure (under two stack reads):")
         for n in sorted(silent):
             g = under_gaps[n]
-            print(f"  {n}{'+' if n == 4 else ' '} silent  {silent[n]:5} hands"
+            print(f"  {n}{'+' if n == 4 else ' '} unread  {silent[n]:5} hands"
                   f"  median short {statistics.median(g):6.2f} BB")
         for k, v in explained.items():
             print(f"  short by {k}: {v} ({100 * v / total_under:.1f}%)")
+        every = sorted(g for gs in under_gaps.values() for g in gs)
+        if len(every) >= 10:
+            cut = [every[len(every) * i // 10] for i in range(1, 10)]
+            print("  shortfall deciles: "
+                  + " ".join(f"{x:.2f}" for x in cut))
+        if dead:
+            r = sorted(dead)
+            print("  shortfall / dead money deciles: "
+                  + " ".join(f"{r[len(r) * i // 10]:.2f}" for i in range(1, 10)))
     if left:
         lo = [g for g in left if g < -POT_SLACK]
         lu = [g for g in left if g > POT_SLACK]
