@@ -570,6 +570,8 @@ def reconstruct(tables, frames, *, dealt_in, sb: float, bb: float,
         out.pre_deal_frames = start
         out.deal_frame = pre_f[start]
         out.pot_base = base
+        out.pre_deal_fall = _dropped(pre_t[:start + 1], pre_f[:start + 1],
+                                     dealt_in)
         pre_t, pre_f, target, source = preflop_span(tables, frames, start,
                                                     base)
     # The check witness is taken BEFORE decimation, unlike everything else
@@ -670,6 +672,23 @@ def reconstruct(tables, frames, *, dealt_in, sb: float, bb: float,
     if fixed:
         out.note = f"{fixed}; {out.note}" if out.note else fixed
     return out
+
+
+def _dropped(tables, frames, dealt_in) -> float:
+    """How much the dealt ring's stacks fell before the deal, summed.
+
+    Measured the same way a commitment is, so the two numbers are on one
+    scale: a seat's fall over these frames is what this hand would have
+    counted had the deal not been located here. It belongs to the hand
+    before -- unless the deal was located late, in which case it is this
+    hand's first action and the hand comes up short by it.
+    """
+    total = 0.0
+    for seat in sorted(dealt_in):
+        got = _commitment(seat, _series(tables, frames, seat))
+        if got is not None:
+            total += got.amount
+    return round(total, 4)
 
 
 def _corroborated(values: list[float]) -> int:

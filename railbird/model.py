@@ -359,6 +359,12 @@ class Commitments:
     # distinct again from a seat with no SeatCommitment -- most seats fold
     # preflop having committed nothing, and that is not a miss.
     unread: list[int] = field(default_factory=list)
+    # How much every dealt seat's stack fell BEFORE the located deal, summed.
+    # That money is attributed to the hand before, which is the whole point
+    # of locating the deal -- but a deal located one frame late takes this
+    # hand's first action with it, and the hand then comes up short by
+    # exactly that. Recorded so the two cases can be told apart.
+    pre_deal_fall: float = 0.0
     gap: float | None = None      # pot_target - (pot_base or dead) - total
     trusted: bool = False
     raises: int = 0               # voluntary rungs above one big blind

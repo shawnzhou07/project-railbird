@@ -86,6 +86,17 @@ def main(paths, fps, clean_only):
     # read. The deciles of the shortfall alone run 1.20 to 20.70 BB, which
     # is neither on its own.
     share = []
+    # The lead the shortfall's shape points at: the deal locator. It trims
+    # the frames before this hand's deal, and a deal located one frame late
+    # takes this hand's first action with it -- which is roughly half the
+    # money and leaves every seat looking read. `pre_deal_fall` is what was
+    # trimmed, so if that is the fault the shortfall equals it.
+    trimmed = collections.Counter()
+    residue = []
+    # How many seats put money in, short hands against reconciling ones. If
+    # the shortfall really is one player's whole contribution going
+    # uncounted, the short hands are a seat light.
+    counted = collections.defaultdict(collections.Counter)
     for path in paths:
         report = Report(path=path)
         states = list(iter_states(path, report))
@@ -120,6 +131,9 @@ def main(paths, fps, clean_only):
                     continue
                 fixed[n] += good[n] and not good["as read"]
                 broke[n] += good["as read"] and not good[n]
+            counted["reconciling" if good["as read"] else
+                    ("short" if room > sums["as read"] else "over")
+                    ][min(len(c.seats), 5)] += 1
             short = room - sums["as read"]
             gaps.append(short)
             if short > POT_SLACK:
@@ -137,6 +151,14 @@ def main(paths, fps, clean_only):
                     dead.append(short / c.dead)
                 if room > 0:
                     share.append(short / room)
+                trimmed["the deal was located" if c.deal_frame is not None
+                        else "no deal caption; whole span kept"] += 1
+                if c.deal_frame is not None:
+                    trimmed["trimmed money would cover the shortfall"] += (
+                        c.pre_deal_fall >= short - POT_SLACK)
+                    trimmed["trimmed money IS the shortfall"] += (
+                        abs(c.pre_deal_fall - short) <= POT_SLACK)
+                    residue.append(short - c.pre_deal_fall)
             if not good["both"]:
                 left.append(room - sums["both"])
 
@@ -175,6 +197,20 @@ def main(paths, fps, clean_only):
             cut = [every[len(every) * i // 10] for i in range(1, 10)]
             print("  shortfall deciles: "
                   + " ".join(f"{x:.2f}" for x in cut))
+        for k, v in trimmed.items():
+            print(f"  {k}: {v} ({100 * v / total_under:.1f}%)")
+        if len(residue) >= 10:
+            r = sorted(residue)
+            print("  shortfall minus what the deal locator trimmed, deciles: "
+                  + " ".join(f"{r[len(r) * i // 10]:+.2f}" for i in range(1, 10)))
+        print("  seats that put money in, by how the hand landed:")
+        for k in ("reconciling", "short", "over"):
+            row = counted[k]
+            n = sum(row.values())
+            if n:
+                print(f"    {k:12} " + "  ".join(
+                    f"{i}{'+' if i == 5 else ''}:{100 * row[i] / n:4.0f}%"
+                    for i in sorted(row)))
         if share:
             r = sorted(share)
             print("  shortfall / pot deciles: "
