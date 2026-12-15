@@ -246,6 +246,23 @@ class SeatCommitment:
     # has a single step. Empty on a record parsed before the trajectory was
     # kept, which is why every reader of it falls back to the totals.
     steps: list[Step] = field(default_factory=list)
+    # --- diagnostics, recorded and not acted on (see commitments.reconstruct)
+    # The largest chip amount read on the felt in FRONT of this seat during
+    # the span, and how many frames gave one. An independent reading of the
+    # same quantity `amount` estimates: bets.py reads the white "N BB" label
+    # beside the seat, which shares no pixels with the stack text. Unlike
+    # `amount` it includes any blind this seat posted before the span opened.
+    # None means the label was never read, which is not "the seat bet
+    # nothing".
+    chips: float | None = None
+    chips_reads: int = 0
+    # `amount` recomputed over the reads up to the last frame this seat was
+    # SEEN holding cards. A seat that stands up or sits out mid-hand has its
+    # plate collapse to zero, which the stack channel reads as a shove, and
+    # the collapse happens after the cards are gone. None when the plate was
+    # never judged, so there is nothing to cut at.
+    amount_live: float | None = None
+    live_reads: int = 0
 
 
 @dataclass

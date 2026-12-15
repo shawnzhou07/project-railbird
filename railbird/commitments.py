@@ -317,6 +317,57 @@ def witnessed_checks(tables, frames) -> list[SeatCheck]:
     return out
 
 
+def chips_seen(tables) -> dict[int, tuple[float, int]]:
+    """Per seat, the largest chip label read in front of it, and how many.
+
+    The money channel measures a stack FALL. This is the same money read from
+    the other side -- the white "N BB" label bets.py reads off the felt beside
+    the seat -- and it shares no pixels with the stack text, so the two are
+    independent witnesses of one quantity.
+
+    It is the largest rather than the last because committed chips sit in
+    front of a seat until the street is swept, so any frame of the street can
+    carry the completed amount while a late frame may already be post-sweep
+    (frame.py, `centre_pile`). It includes any blind posted before the span
+    opened, which `amount` does not: as a CEILING on the stack fall that is
+    the safe direction.
+
+    Recorded, not yet acted on. Whether it is read often enough to be worth
+    capping a stack with is an empirical question and is being measured --
+    see scripts/overshoot_variants.py.
+    """
+    out: dict[int, tuple[float, int]] = {}
+    for t in tables:
+        for s in t.seats:
+            if s.committed is None:
+                continue
+            best, n = out.get(s.seat, (0.0, 0))
+            out[s.seat] = (max(best, s.committed), n + 1)
+    return out
+
+
+def last_live_frame(tables, frames) -> dict[int, int]:
+    """Per seat, the last frame it was READ holding cards.
+
+    The documented cause of the pot overshoot is a seat standing up or sitting
+    out mid-hand: its plate collapses to zero and the stack channel reads a
+    ~200 BB shove. The collapse happens after the cards are gone, so the last
+    frame the plate was seen lit bounds the frames in which this seat could
+    still have put chips in.
+
+    The LAST True rather than the first False on purpose: a plate judged dark
+    for one frame in the middle is a detector miss, and cutting there would
+    throw away real money. Only reads after the final sighting are in
+    question.
+    """
+    out: dict[int, int] = {}
+    for frame, t in zip(frames, tables):
+        for s in t.seats:
+            if s.has_cards:
+                out[s.seat] = frame
+    return out
+
+
 def _last(cards: list[bool]) -> int:
     """Index of the last True in a seat's has_cards reads."""
     return max(i for i, v in enumerate(cards) if v)
@@ -526,6 +577,11 @@ def reconstruct(tables, frames, *, dealt_in, sb: float, bb: float,
     # have no use for, and a pill painted for one second can fall in a frame
     # the stride drops. Nothing it reads needs the lower rate.
     out.checks = witnessed_checks(pre_t, pre_f)
+    # Both taken before decimation, for the same reason as the checks: they
+    # read what a frame SHOWED rather than measuring a fall across frames, so
+    # every frame is worth having.
+    chips = chips_seen(pre_t)
+    live = last_live_frame(pre_t, pre_f)
     # Decimate AFTER the span is found, so the pot target still comes from the
     # true first flop frame: that caption is a narrow window, unlike the stacks.
     stride = max(1, round(fps / STACK_FPS)) if fps > 0 else 1
@@ -553,6 +609,7 @@ def reconstruct(tables, frames, *, dealt_in, sb: float, bb: float,
         got = _commitment(seat, raw)
         if got is None:
             continue
+        _record_witnesses(got, raw, chips.get(seat), live.get(seat))
         out.seats.append(got)
         seen[seat] = _levels_seen([v for _, v in raw])
         # The same seat read with its opening frames dropped to the first
@@ -665,6 +722,28 @@ def _commitment(seat: int, raw: list[tuple[int, float]]
                           steps=trajectory(pairs))
 
 
+def _record_witnesses(got: SeatCommitment, raw: list[tuple[int, float]],
+                      chips: tuple[float, int] | None,
+                      live: int | None) -> None:
+    """Attach the two independent readings of this seat's commitment.
+
+    Neither changes `amount`. They are recorded so the two candidate repairs
+    for the pot overshoot can be scored on footage already parsed, which is a
+    rebuild rather than a re-parse -- see SeatCommitment.chips and
+    SeatCommitment.amount_live.
+    """
+    if chips is not None:
+        got.chips, got.chips_reads = chips
+    if live is None:
+        return
+    trimmed = [(f, v) for f, v in raw if f <= live]
+    got.live_reads = len(trimmed)
+    other = _commitment(got.seat, trimmed)
+    # None is "nothing measurable went in while this seat still held cards",
+    # which is 0.0 and not "unknown" -- the seat WAS watched, by construction.
+    got.amount_live = other.amount if other is not None else 0.0
+
+
 def _levels_seen(values: list[float], tol: float = RUNG_TOL) -> list[float]:
     """Every level a seat's stack was read at, as a fall from its opening.
 
@@ -761,7 +840,9 @@ def _cap(out: Commitments, target: float, base: float,
         out.seats.append(SeatCommitment(
             seat=s.seat, amount=level, rung=s.rung,
             settled_frame=(kept[-1].frame if kept else s.settled_frame),
-            frames_read=s.frames_read, repaired=True, steps=kept))
+            frames_read=s.frames_read, repaired=True, steps=kept,
+            chips=s.chips, chips_reads=s.chips_reads,
+            amount_live=s.amount_live, live_reads=s.live_reads))
     out.seats.sort(key=lambda x: x.seat)
     out.capped_seat = impossible[0].seat
     out.capped_seats = [s.seat for s in impossible]
