@@ -3949,3 +3949,41 @@ One incidental find in the same log: a seam listed under `NLHA|Pusple|17`.
 neighbours and did not here, which splits one table into two TableIds and
 manufactures sessions and edge flags of its own. Unquantified; it appears
 twice in 170 lines.
+
+### 40.2 Applied to the corpus, and the prediction held (2026-12-15)
+
+`railbird rebuild ~/railbird-data/out --db out/railbird.db` at 6ed9b53, then
+`railbird load` on the same directory. Stored validity over the 70 artifacts:
+
+                      before    after   delta
+        hands         12,360   11,737    -623
+        clean (ok)     3,761    3,850     +89
+        partial        8,303    7,606    -697
+        invalid          296      281     -15
+        table sessions 2,966    2,332    -634
+
+**+89 clean is exactly what section 40.1 predicted**, and -634 sessions is
+exactly the 634 joins the 60s row promised. Sessions land 24 below the
+prediction because the cross-file stitch ran in the same rebuild, which the
+rejoin-only census did not model. `scripts/clean_census.py` over the same
+artifacts puts the two edge faults at 2,683 -> 2,075 and 1,988 -> 1,492, a
+drop of 1,104 against 1,119 predicted.
+
+The rebuild log did NOT show any of this: only the 24 cross-file joins print,
+and the 634 within-file ones were invisible. `StitchReport.within` and a line
+in `cmd_rebuild` fix that.
+
+**The edge fault is no longer the top of the list, and the next move is not
+more seam work.** Per `clean_census.py` on the rebuilt corpus, by hands
+carrying the fault / hands where it is the SOLE reason:
+
+        only one of two hole cards read        3,030 / 1,102
+        button not one seat on from before     2,432 /   994
+        hand begins before the observed span   2,075 /   408
+        board shows N cards, no street deals   1,452 /   346
+        hand ends after the observed span      1,492 /   332
+
+The hole-card read alone would clear 1,102 hands on its own -- more than this
+whole exercise bought. The 1,279 roster-refused seams of 40.1 are still real
+and still worth having, but they sit behind a fault whose sole-reason count is
+nearly three times the edge faults' combined.

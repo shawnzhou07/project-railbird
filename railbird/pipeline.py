@@ -365,6 +365,7 @@ def rebuild_capture(recordings: list[stitch.Recording], *,
     stitch report and each recording's drift report.
     """
     per_recording: list[tuple[stitch.Recording, list[TableSession]]] = []
+    within: list[stitch.Seam] = []
     drift: list[replay.Report] = []
     frames: dict[str, tuple[int, int]] = {}
     empty: list[str] = []
@@ -386,8 +387,9 @@ def rebuild_capture(recordings: list[stitch.Recording], *,
             # seams are different questions -- a detector dropout and a stop
             # and restart -- and closing the within-file one first means the
             # cross-file join sees whole spans to compare.
-            spans, _ = stitch.rejoin_within(spans, fps=fps,
-                                            max_gap_s=rejoin_gap_s)
+            spans, rejoined = stitch.rejoin_within(spans, fps=fps,
+                                                   max_gap_s=rejoin_gap_s)
+            within.extend(rejoined.seams)
         per_recording.append((rec, spans))
         # The FrameState wrappers are finished with; the TableStates inside the
         # observations are what the tracker reads from here, and they are
@@ -400,6 +402,7 @@ def rebuild_capture(recordings: list[stitch.Recording], *,
         raise ValueError("no frame states in this capture; nothing to rebuild "
                          "from: " + ", ".join(r.video_id for r in recordings))
     sessions, stitched = stitch.stitch(per_recording, fps=fps)
+    stitched.within = within
     for video_id in empty:
         stitched.refused.append(f"{video_id}: no frame states in its notes, "
                                 f"so it was left out of this capture")

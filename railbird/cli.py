@@ -206,6 +206,10 @@ def cmd_rebuild(args) -> int:
             print(f"  joined {seam.describe()}")
         for refusal in stitched.refused:
             print(f"  not joined -- {refusal}")
+        if stitched.within:
+            gaps = sorted(w.gap_s for w in stitched.within)
+            print(f"  rejoined {len(gaps)} seams within a recording, "
+                  f"{gaps[0]:.1f}-{gaps[-1]:.1f}s")
         for rec in capture:
             result = results[rec.video_id]
             print(f"  {len(result.hands)} hands from {result.frames_read} "

@@ -158,9 +158,18 @@ class StitchReport:
     # Why a candidate was refused, for the census. A refusal is the normal
     # case and is not an error.
     refused: list[str] = field(default_factory=list)
+    # Seams closed WITHIN one recording (rejoin_within), kept apart from the
+    # cross-file ones above because they are a different question and two
+    # orders of magnitude more numerous (docs/stats.md 40.1). They were
+    # invisible in the rebuild log on the run that measured them, which is
+    # how this field came to exist.
+    within: list[Seam] = field(default_factory=list)
 
     def summary(self) -> str:
-        return (f"{len(self.seams)} seams joined, {len(self.refused)} refused")
+        out = f"{len(self.seams)} seams joined, {len(self.refused)} refused"
+        if self.within:
+            out += f", {len(self.within)} rejoined within a recording"
+        return out
 
 
 def capture_groups(recordings: list[Recording], *,
