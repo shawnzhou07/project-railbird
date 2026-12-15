@@ -3987,3 +3987,88 @@ The hole-card read alone would clear 1,102 hands on its own -- more than this
 whole exercise bought. The 1,279 roster-refused seams of 40.1 are still real
 and still worth having, but they sit behind a fault whose sole-reason count is
 nearly three times the edge faults' combined.
+
+## 40. The pot caption jumps mid-street, and we were averaging across it (2026-12-15)
+
+The biggest single fault in the money check, and it was on the CAPTION's side
+of it rather than the seats'. One change, measured read-only over the stored
+notes of 70 recordings:
+
+| | before | after |
+|---|---|---|
+| clean hands whose preflop money reconciles | 909 / 2702 (33.6%) | **1067 / 2695 (39.6%)** |
+| all parsed hands with a pot target | 2105 / 7254 (29.0%) | **2479 / 7127 (34.8%)** |
+| streets somebody BET that reconcile | 39.0% | **72.4% (1727/2384)** |
+| streets nobody bet that reconcile | 82.6% | 83.1% (3471/4177) |
+| clean hands SHORT of the pot | 579, median 4.90 BB | 484, median 3.25 BB |
+
+### 40.1 The mechanism
+
+`frame.py` has said this, measured, since the caption was first read: GG's
+Total Pot leaves out chips sitting in FRONT of players until the street ends
+and they are swept in. The consequence nobody drew from it is that a street's
+caption is not one number. It JUMPS, by the whole street's betting, partway
+through the street -- at the sweep, which happens before the next board card
+lands, so the frames after it still show the same number of cards.
+
+Both targets were taking `plateau`, the median over the street's frames. On a
+long street with action that median is the POST-sweep value, which is a whole
+street too high. `preflop_span` took the flop street's median as the preflop
+pot, so the preflop target was a street too high whenever the flop got action;
+`_opening_caption` did the same on every later street.
+
+30.3's own symptom was the fingerprint and went unread for three sections: a
+street somebody BET reconciled 39% against 83% for a street nobody bet.
+Nothing is swept mid-street when nobody bets, so the plateau was right exactly
+where there was no jump to average across. The split was never about the bet
+being one more fall to measure.
+
+`_opening_pot` takes the street's SMALLEST corroborated caption -- what the
+middle held when the street opened -- with the two guards that keep a caption
+misread low from becoming the target: a second frame must agree within
+POT_SLACK, and it cannot sit below what the pot already held (the previous
+street's opening, or the money in at the deal).
+
+### 40.2 How it was found, and the five things it is not
+
+`scripts/overshoot_variants.py` (new, replay-only, no video and nothing
+written). The hands landing SHORT of the pot were the lead, and the shape of
+them refused every explanation on the seats' side before pointing here:
+
+- short by a median **51% of the pot**, flat across both target regimes;
+- **504 of 579 had every dealt seat read** (`Commitments.unread`);
+- the deal locator's trimmed money IS the shortfall on **0.5%**;
+- a seat that saw the flop and was charged nothing sits on 18% of
+  RECONCILING hands against 24% of short ones -- repair won 33, cost 203;
+- a seat first read once its chips were out (`late_open`): 19% short, 20%
+  reconciling, 20% over -- repair won 25, cost 201;
+- short hands' series are CLEANER than reconciling ones (a rise on 25%
+  against 43%) and hold more flop (median 119 frames against 98).
+
+Half a pot, reliably, on hands that look clean, is a STREET and not a misread
+digit. 40.1 is the only thing that produces that.
+
+### 40.3 Measured and rejected on the way, do not rebuild
+
+Two independent readings of a seat's money were added to `SeatCommitment` and
+kept for provenance, but NOTHING may be built on them: `chips` (the white
+"N BB" label bets.py reads on the felt, present on 22% of seats, and the MAX
+over the span so a later unread raise makes it too low) and `amount_live`
+(the commitment measured only while the plate was seen holding cards; plates
+go dark a frame early). As blanket ceilings they cost 76 and 120 reconciling
+hands to win 3 and 22. As a wider trigger for `_cap`, with the pot still
+choosing what goes back, 886 against 888 -- it finds nothing, and it was
+built, measured and reverted. Bounding `_cap`'s candidate LEVELS by them as
+well is worse again, 842. The whole result is in `_cap`'s docstring.
+
+### 40.4 What is left
+
+- **1144 clean hands still OVERSHOOT**, median 224.60 BB. Untouched by any
+  of this, and now the whole of the problem.
+- 333 flop-checked hands still short, median 3.50 BB.
+- 151 that ended PREFLOP, short by a median 50% share. They have no flop
+  street, so 40.1 cannot reach them: `_final_target`'s award caption is the
+  thing to look at.
+- The residual shortfall is smaller and more structured than it was: 23.3%
+  of short hands are short by exactly one big blind, up from 14.3%, which
+  points at the stack-ladder blind offset of 15 rather than at this.
