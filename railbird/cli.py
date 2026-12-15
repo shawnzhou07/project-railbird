@@ -186,7 +186,8 @@ def cmd_rebuild(args) -> int:
             notes = capture[0].notes
             out = replay_artifact(notes) if args.out is None else Path(args.out)
             result, report = rebuild(notes, out=out,
-                                     link_players=not args.no_link)
+                                     link_players=not args.no_link,
+                                     rejoin_gap_s=args.rejoin_gap)
             print(report.summary())
             print(f"  {len(result.hands)} hands from {result.frames_read} "
                   f"frames -> {out}")
@@ -194,7 +195,7 @@ def cmd_rebuild(args) -> int:
             continue
         results, stitched, drift = rebuild_capture(
             capture, out_dir=root if root.is_dir() else capture[0].notes.parent,
-            link_players=not args.no_link)
+            link_players=not args.no_link, rejoin_gap_s=args.rejoin_gap)
         # The drift report is printed before the counts, never after: a notes
         # file predates today's dataclasses by definition, and what it was
         # missing is part of reading everything below it.
@@ -550,6 +551,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-stitch", action="store_true",
                    help="rebuild each recording on its own, never joining a "
                         "table across two of them")
+    p.add_argument("--rejoin-gap", type=float, metavar="SECONDS",
+                   help="also rejoin a table WITHIN one recording across a "
+                        "gap of up to SECONDS, where the roster and the "
+                        "stacks say it carried on -- a window the detector "
+                        "lost, not a table that was left. Off by default "
+                        "until scripts/edge_census.py says what it is worth")
     p.set_defaults(func=cmd_rebuild)
 
     p = sub.add_parser("render", help="print a hand as text")

@@ -44,11 +44,21 @@ than disagreement, and at least two seats agreeing.
 
 WHAT THIS DOES NOT DO
 
-It does not touch the within-recording rule. Leaving a table and rejoining it
-later in the same recording stays a NEW session (CLAUDE.md): there the gap is
-the user's own doing and hands certainly were played in between. This is only
-ever about the seam BETWEEN two files, and it is deliberately not a general
-"merge sessions that look alike".
+Leaving a table and rejoining it later in the same recording stays a NEW
+session (CLAUDE.md), and this file does not change that. What it does now
+also offer is `rejoin_within`, for the other within-recording case, which is
+not the user leaving a table at all: the window DETECTOR losing one for a few
+seconds. `tracker.SESSION_GAP_S` splits a table's span after three seconds of
+absence, and at the far end of that a dialog, a raised window or a retile
+blanks a table that was never left. CLAUDE.md's reason for the within-
+recording rule is "stacks, seating and opponents have all moved on" -- which
+is exactly what the stack rule above TESTS, so asking it at a short
+within-file seam is faithful to that reason rather than a relaxation of it.
+It is a separate entry point, with its own and much tighter bound
+(`REJOIN_GAP_S`), and it is OFF until measured: `scripts/edge_census.py`
+sizes it from the stored notes.
+
+This is deliberately not a general "merge sessions that look alike".
 """
 
 from __future__ import annotations
@@ -86,6 +96,19 @@ CAPTURE_GAP_S = 20 * 60.0
 # WATCHED -- a hand count over the gap, which only the other side of the seam
 # could supply.
 STITCH_GAP_S = 10 * 60.0
+
+# The outside limit on a WITHIN-recording seam that `rejoin_within` may close.
+# Far tighter than STITCH_GAP_S, and for a different reason: there is no file
+# boundary here to explain the gap, so the only gaps this is meant for are the
+# ones the detector made -- a table blanked by a dialog, a raised window or a
+# retile. A table genuinely left and rejoined is gone for minutes, not for a
+# handful of seconds.
+#
+# PROVISIONAL, and the rejoin is off until it is measured: nothing here has
+# seen the gap distribution yet. `scripts/edge_census.py` prints it, along
+# with what each candidate limit would unflag, and this number should be set
+# from that curve and the note rewritten to cite it.
+REJOIN_GAP_S = 60.0
 
 # A stack is "unmoved" when it reads the same to the cent. Stack values are
 # arbitrary decimals, so two seats reading identically across a seam is strong
@@ -229,6 +252,27 @@ def continues(a: TableSession, b: TableSession, rec_a: Recording,
     gap = _gap_s(a, b, rec_a, rec_b)
     if gap is None:
         return False, "no start time on one of the recordings"
+    return _verdict(a, b, gap, max_gap_s)
+
+
+def continues_within(a: TableSession, b: TableSession, *, fps: float,
+                     max_gap_s: float = REJOIN_GAP_S) -> tuple[bool, str]:
+    """Is `b` the same span as `a`, after the detector lost the table?
+
+    The within-recording seam. Same test as `continues` -- same roster vote,
+    same stack rule, same refusals -- with the gap read off the frame index,
+    which inside one file is exact, rather than off two container clocks.
+    """
+    if a.table.key() != b.table.key():
+        return False, "different table"
+    if fps <= 0:
+        return False, "no frame rate, so the seam cannot be timed"
+    return _verdict(a, b, (b.frame_start - a.frame_end) / fps, max_gap_s)
+
+
+def _verdict(a: TableSession, b: TableSession, gap: float,
+             max_gap_s: float) -> tuple[bool, str]:
+    """The seam test itself, once something has said how long the seam is."""
     if gap < 0:
         return False, f"the spans overlap in wall clock by {-gap:.0f}s"
     if gap > max_gap_s:
@@ -360,6 +404,75 @@ def stitch(per_recording: list[tuple[Recording, list[TableSession]]], *,
             flush(run)
             run = [span]
         flush(run)
+
+    out.sort(key=lambda s: (s.frame_start, s.table.key()))
+    return out, report
+
+
+def _merge_within(run: list[TableSession]) -> TableSession:
+    """Lay several spans of one table, from ONE file, onto one session.
+
+    Nothing is rewritten. The spans already share a frame index and a clock,
+    so the join is a concatenation: the gap stays in the frame numbers and
+    every wall-clock tolerance in the tracker reads it as the pause it was.
+    The session keeps the id it had when it began, so a rejoin never mints a
+    new `table_session_id` for a span that already existed.
+    """
+    obs = [o for s in run for o in s.observations]
+    lead = run[0]
+    return TableSession(
+        table_session_id=lead.table_session_id,
+        video_id=lead.video_id,
+        table=lead.table,
+        frame_start=lead.frame_start,
+        frame_end=run[-1].frame_end,
+        observations=obs,
+    )
+
+
+def rejoin_within(sessions: list[TableSession], *, fps: float,
+                  max_gap_s: float = REJOIN_GAP_S
+                  ) -> tuple[list[TableSession], StitchReport]:
+    """Close the seams `tracker.SESSION_GAP_S` opened inside one recording.
+
+    Takes the sessions of a SINGLE recording and returns them with any span
+    of one table that the detector merely lost, and that the roster and the
+    stacks say carried on, joined back together. Refusals are reported the
+    same way `stitch` reports its own, because the refusal is the half worth
+    reading: a table really left and rejoined must stay two sessions.
+    """
+    report = StitchReport()
+    by_table: dict[str, list[TableSession]] = collections.defaultdict(list)
+    for s in sessions:
+        by_table[s.table.key()].append(s)
+
+    out: list[TableSession] = []
+    for key, spans in by_table.items():
+        spans.sort(key=lambda s: s.frame_start)
+        run = [spans[0]]
+        for span in spans[1:]:
+            ok, why = continues_within(run[-1], span, fps=fps,
+                                       max_gap_s=max_gap_s)
+            if ok:
+                left = _edge(run[-1].observations, "end")
+                right = _edge(span.observations, "start")
+                agree = [s for s in sorted(set(left) & set(right))
+                         if left[s][0] and left[s][0] == right[s][0]]
+                unmoved = [s for s in agree
+                           if left[s][1] is not None and right[s][1] is not None
+                           and abs(left[s][1] - right[s][1]) <= UNMOVED]
+                report.seams.append(Seam(
+                    table=key, before=run[-1].table_session_id,
+                    after=span.table_session_id,
+                    video_before=run[-1].video_id, video_after=span.video_id,
+                    gap_s=(span.frame_start - run[-1].frame_end) / fps,
+                    seats_agreeing=len(agree), stacks_unmoved=len(unmoved)))
+                run.append(span)
+                continue
+            report.refused.append(f"{key}: {why}")
+            out.append(_merge_within(run) if len(run) > 1 else run[0])
+            run = [span]
+        out.append(_merge_within(run) if len(run) > 1 else run[0])
 
     out.sort(key=lambda s: (s.frame_start, s.table.key()))
     return out, report

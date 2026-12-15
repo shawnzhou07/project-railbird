@@ -205,6 +205,7 @@ def parse(path: str | Path, *, out: str | Path | None = None,
           on_progress: Progress | None = None,
           workers: int | None = None,
           link_players: bool = True,
+          rejoin_gap_s: float | None = None,
           evidence_dir: str | Path | None = None,
           resume: bool = False,
           on_phase=None) -> ParseResult:
@@ -265,7 +266,8 @@ def parse(path: str | Path, *, out: str | Path | None = None,
                 states.append(state)
                 notebook.write(state)
     phase("tracking hands")
-    sessions, hands = track(states, info.video_id, fps=fps)
+    sessions, hands = track(states, info.video_id, fps=fps,
+                            rejoin_gap_s=rejoin_gap_s)
     for h in hands:
         h.parser_version = PARSER_VERSION
     # Identity resolution runs BEFORE the artifact is written, so player_id is
@@ -292,7 +294,8 @@ def parse(path: str | Path, *, out: str | Path | None = None,
 
 
 def rebuild(notes: str | Path, *, out: str | Path | None = None,
-            fps: float = INGEST_FPS, link_players: bool = True
+            fps: float = INGEST_FPS, link_players: bool = True,
+            rejoin_gap_s: float | None = None
             ) -> tuple[ParseResult, replay.Report]:
     """Re-run the tracker over a parse's notes, with no video in sight.
 
@@ -321,7 +324,8 @@ def rebuild(notes: str | Path, *, out: str | Path | None = None,
     if not states:
         raise ValueError(f"{notes}: no frame states; nothing to rebuild from")
     video_id = notes.name.split(".")[0]
-    sessions, hands = track(states, video_id, fps=fps)
+    sessions, hands = track(states, video_id, fps=fps,
+                            rejoin_gap_s=rejoin_gap_s)
     for h in hands:
         h.parser_version = PARSER_VERSION
     players = link(hands) if link_players else []
@@ -336,7 +340,8 @@ def rebuild(notes: str | Path, *, out: str | Path | None = None,
 
 def rebuild_capture(recordings: list[stitch.Recording], *,
                     out_dir: str | Path | None = None,
-                    fps: float = INGEST_FPS, link_players: bool = True
+                    fps: float = INGEST_FPS, link_players: bool = True,
+                    rejoin_gap_s: float | None = None
                     ) -> tuple[dict[str, ParseResult], stitch.StitchReport,
                                list[replay.Report]]:
     """Rebuild several recordings TOGETHER, joining a table across their seams.
@@ -374,8 +379,15 @@ def rebuild_capture(recordings: list[stitch.Recording], *,
             continue
         frames[rec.video_id] = (len(states),
                                 sum(1 for s in states if s.tables))
-        per_recording.append((rec, table_sessions(states, rec.video_id,
-                                                  fps=fps)))
+        spans = table_sessions(states, rec.video_id, fps=fps)
+        if rejoin_gap_s is not None:
+            # Within each file first, then across the files below. The two
+            # seams are different questions -- a detector dropout and a stop
+            # and restart -- and closing the within-file one first means the
+            # cross-file join sees whole spans to compare.
+            spans, _ = stitch.rejoin_within(spans, fps=fps,
+                                            max_gap_s=rejoin_gap_s)
+        per_recording.append((rec, spans))
         # The FrameState wrappers are finished with; the TableStates inside the
         # observations are what the tracker reads from here, and they are
         # shared rather than copied. A capture is several recordings held at

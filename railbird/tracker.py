@@ -2041,15 +2041,29 @@ def _validity(hand: Hand, truncated_start: bool, truncated_end: bool,
 
 
 def track(states: list[FrameState], video_id: str, *,
-          fps: float = 1.0) -> tuple[list[TableSession], list[Hand]]:
+          fps: float = 1.0,
+          rejoin_gap_s: float | None = None
+          ) -> tuple[list[TableSession], list[Hand]]:
     """Frame states -> table sessions and hands.
 
     `fps` is the rate the states were SAMPLED at, not the video's own rate. It
     converts the wall-clock tolerances at the top of this module into frame
     counts; getting it wrong does not crash anything, it quietly fragments
     hands (see the note on SESSION_GAP_S).
+
+    `rejoin_gap_s` closes the seams SESSION_GAP_S opened where the window
+    detector merely lost a table for a few seconds and the roster and the
+    stacks say it carried on -- `stitch.rejoin_within`, which is the same
+    test the file-boundary join uses. None, the default, leaves every split
+    exactly where `table_sessions` put it; the option exists so the thing can
+    be measured before it is believed (`scripts/edge_census.py`).
     """
     sessions = table_sessions(states, video_id, fps=fps)
+    if rejoin_gap_s is not None:
+        # Imported here: stitch reads TableSession from this module, so at
+        # module scope this would be a cycle.
+        from .stitch import rejoin_within
+        sessions, _ = rejoin_within(sessions, fps=fps, max_gap_s=rejoin_gap_s)
     hands: list[Hand] = []
     for s in sessions:
         hands.extend(build_hands(s, fps=fps))

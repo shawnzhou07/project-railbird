@@ -3843,3 +3843,61 @@ here. The card never reached `split_cards` at all -- it was dropped inside
 `read_cards`, before any assignment -- so illegal boards remain unaccounted
 for, and `scripts/second_card_census.py` is still the tool for the remaining
 280 seats that DID show two cards in some frame.
+
+## 40. The session-edge flags are a census of SESSIONS (2026-12-15)
+
+"Hand begins before the observed span" and "hand ends after the observed
+span" are carried by about 1,800 of the 12,360 hands now in the database,
+~450 of them with no other fault. They look like two detector faults. They
+are not: both are decided in `build_hands` by POSITION in a table session --
+the first group gets one, the last group gets the other -- and `_hand` then
+clears each where the record holds its own evidence (a deal observed for the
+start, section 32's `showed_ending` for the end). What survives is one flag
+per session edge that saw nothing. **So the count of the fault is, to within
+the clearing rate, a count of table-session edges, and the way to cut it is
+to have fewer sessions, not a better detector.**
+
+That reframing is the whole of this section, and it says where to look:
+
+- **Across files.** `railbird/stitch.py` (section 35) already joins a table
+  across a stop and restart. It fires only in `rebuild`, never in `parse`,
+  so the 2026-12-15 ingest of 71 recordings produced per-file sessions with
+  every seam open. The corpus now holds 70 recordings in 34 captures, where
+  the 23-recording corpus the join was measured on held none -- a `rebuild`
+  is the first thing to run, and it costs a gunzip.
+- **Inside one file.** `tracker.SESSION_GAP_S` is three seconds: a table
+  absent for longer starts a new session when it comes back. At the near end
+  of that, what blanked the table was a dialog, a raised window, the mouse or
+  a retile -- the detector lost it, the user did not leave it. Both halves of
+  such a split are then flagged at a seam that is an artifact of the
+  detector.
+
+CLAUDE.md's rule that rejoining within one recording is a NEW session is kept
+and is right for a table that was LEFT; its stated reason is that "stacks,
+seating and opponents have all moved on", and that is precisely what the
+stitch stack rule tests. `stitch.continues_within` therefore asks the
+file-boundary question at a within-file seam -- same roster vote, same "a
+completed hand pays somebody, so no stack can have risen" refusal -- with the
+gap read off the frame index, which inside one file is exact rather than two
+container clocks. `stitch.rejoin_within` applies it; `track(rejoin_gap_s=...)`
+and `railbird rebuild --rejoin-gap SECONDS` turn it on.
+
+**It is OFF by default and must stay off until measured.** Nothing here has
+seen the distribution of within-file seam gaps, and CLAUDE.md forbids adding
+a heuristic for a miss rate that has not been measured.
+`scripts/edge_census.py` is that measurement, over stored notes with no video
+and nothing written: it splits every session edge into "at the video's edge"
+(only the cross-file join can close it) and "interior" (this one can), prints
+the seam-gap quantiles, prints why each candidate was refused however long
+the gap, and then rebuilds the hands at each candidate limit and reports what
+it did to the edge flags and to the clean count. `REJOIN_GAP_S` is a
+provisional 60s and should be set from that curve, with this section rewritten
+to cite it.
+
+What the synthetic tests pin (`tests/test_stitch.py`, 5 new): a five-second
+dropout with the money holding becomes one session and takes the edge flags
+from 4 to 2; a stack that ROSE across the dropout keeps the spans apart; a
+gap past the limit keeps them apart; FALLING stacks -- the hand in progress
+being bet, which is the case the rejoin exists for -- must never read as a
+refusal; and the join keeps the `table_session_id` the span already had, so a
+rejoin never mints a session id for a span that already existed.
