@@ -365,6 +365,13 @@ class Commitments:
     # hand's first action with it, and the hand then comes up short by
     # exactly that. Recorded so the two cases can be told apart.
     pre_deal_fall: float = 0.0
+    # Seats read still holding cards on the first frame that shows a board.
+    # Not a reading of the money: it is a constraint ON it. A seat that sees
+    # the flop has matched the last preflop level by the rules of the game,
+    # whatever its stack was read to do, so a seat in here with no
+    # commitment is money the channel missed rather than money nobody put
+    # in. Empty on a hand that never reached a flop.
+    at_flop: list[int] = field(default_factory=list)
     gap: float | None = None      # pot_target - (pot_base or dead) - total
     trusted: bool = False
     raises: int = 0               # voluntary rungs above one big blind

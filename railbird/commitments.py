@@ -600,6 +600,7 @@ def reconstruct(tables, frames, *, dealt_in, sb: float, bb: float,
         return out
 
     out.pot_target, out.pot_source = target, source
+    out.at_flop = _at_flop(tables, dealt_in)
 
     spare: dict[int, SeatCommitment] = {}
     # Every level each seat was SEEN at, as a fall from its opening read.
@@ -672,6 +673,20 @@ def reconstruct(tables, frames, *, dealt_in, sb: float, bb: float,
     if fixed:
         out.note = f"{fixed}; {out.note}" if out.note else fixed
     return out
+
+
+def _at_flop(tables, dealt_in) -> list[int]:
+    """The dealt seats read holding cards on the first frame showing a board.
+
+    A constraint rather than a reading: by the rules, a seat that sees the
+    flop matched the last preflop level, so one of these with no commitment
+    is money this channel missed. See Commitments.at_flop.
+    """
+    for t in tables:
+        if t.board:
+            return sorted(s.seat for s in t.seats
+                          if s.has_cards and s.seat in set(dealt_in))
+    return []
 
 
 def _dropped(tables, frames, dealt_in) -> float:

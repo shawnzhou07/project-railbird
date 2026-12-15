@@ -55,7 +55,14 @@ def variants(seat):
 
 
 def main(paths, fps, clean_only):
-    names = ("as read", "chips", "live", "both")
+    # The first four are per seat. The last two are per hand: every seat
+    # that SAW THE FLOP matched the last preflop level by the rules, so one
+    # with no commitment at all is money the channel missed. "flop" charges
+    # it the top rung; "flop-bb" charges it one big blind less, which is what
+    # a blind posted before the span opened does to the fall (docs/stats.md
+    # 15, the stack-ladder blind offset).
+    per_seat = ("as read", "chips", "live", "both")
+    names = per_seat + ("flop", "flop-bb")
     ok = collections.Counter()          # variant -> hands reconciling
     broke = collections.Counter()       # variant -> hands it costs
     fixed = collections.Counter()       # variant -> hands it wins
@@ -97,6 +104,10 @@ def main(paths, fps, clean_only):
     # the shortfall really is one player's whole contribution going
     # uncounted, the short hands are a seat light.
     counted = collections.defaultdict(collections.Counter)
+    # Seats that saw the flop and were charged nothing, by how the hand
+    # landed. If the shortfall is one player's contribution going uncounted,
+    # this is where it shows.
+    mutes = collections.defaultdict(collections.Counter)
     for path in paths:
         report = Report(path=path)
         states = list(iter_states(path, report))
@@ -114,16 +125,23 @@ def main(paths, fps, clean_only):
             hands += 1
             base = c.dead if c.pot_base is None else c.pot_base
             room = c.pot_target - base
-            sums = {n: 0.0 for n in names}
+            sums = {n: 0.0 for n in per_seat}
             for s in c.seats:
                 seats += 1
                 with_chips += s.chips_reads > 0
                 with_live += s.amount_live is not None
                 v = variants(s)
-                for n in names:
+                for n in per_seat:
                     sums[n] += v[n]
                     if n != "as read" and abs(v[n] - v["as read"]) > 1e-9:
                         moved[n] += 1
+            spoke = {x.seat for x in c.seats}
+            mute = [x for x in c.at_flop if x not in spoke]
+            top = max((x.amount for x in c.seats), default=0.0)
+            sums["flop"] = sums["as read"] + top * len(mute)
+            sums["flop-bb"] = sums["as read"] + max(top - 1.0, 0.0) * len(mute)
+            moved["flop"] += len(mute)
+            moved["flop-bb"] += len(mute)
             good = {n: abs(room - sums[n]) <= POT_SLACK for n in names}
             for n in names:
                 ok[n] += good[n]
@@ -131,6 +149,9 @@ def main(paths, fps, clean_only):
                     continue
                 fixed[n] += good[n] and not good["as read"]
                 broke[n] += good["as read"] and not good[n]
+            landed = ("reconciling" if good["as read"] else
+                      ("short" if room > sums["as read"] else "over"))
+            mutes[landed][min(len(mute), 3)] += 1
             counted["reconciling" if good["as read"] else
                     ("short" if room > sums["as read"] else "over")
                     ][min(len(c.seats), 5)] += 1
@@ -203,6 +224,14 @@ def main(paths, fps, clean_only):
             r = sorted(residue)
             print("  shortfall minus what the deal locator trimmed, deciles: "
                   + " ".join(f"{r[len(r) * i // 10]:+.2f}" for i in range(1, 10)))
+        print("  seats that SAW THE FLOP and were charged nothing:")
+        for k in ("reconciling", "short", "over"):
+            row = mutes[k]
+            n = sum(row.values())
+            if n:
+                print(f"    {k:12} " + "  ".join(
+                    f"{i}{'+' if i == 3 else ''}:{100 * row[i] / n:4.0f}%"
+                    for i in sorted(row)))
         print("  seats that put money in, by how the hand landed:")
         for k in ("reconciling", "short", "over"):
             row = counted[k]

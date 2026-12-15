@@ -719,3 +719,18 @@ def test_what_the_deal_locator_cut_off_is_recorded():
     # Every seat's stack steps once between the record's start and the deal
     # -- 100->99, 50->48, 80->79 -- and all 4 BB of it is the hand before's.
     assert out.pre_deal_fall == pytest.approx(4.0)
+
+
+def test_the_seats_that_saw_the_flop_are_recorded():
+    """By the rules a seat that sees a flop matched the last preflop level,
+    so one of these with no commitment is money the channel missed, not a
+    seat that put nothing in."""
+    rows = [(2.1, (), {1: 100, 2: 100, 3: 100}),
+            (2.1, (), {1: 100, 2: 97, 3: 97}),
+            (8.1, FLOP, {1: 100, 2: 97, 3: 97})]
+    tables = [_table(st, board, pot) for pot, board, st in rows]
+    # Seat 1 folded preflop; its plate is dark by the time the flop lands.
+    next(s for s in tables[2].seats if s.seat == 1).has_cards = False
+    out = C.reconstruct(tables, [1, 2, 3], dealt_in=[1, 2, 3],
+                        sb=T.sb, bb=T.bb, ante=T.ante)
+    assert out.at_flop == [2, 3]
