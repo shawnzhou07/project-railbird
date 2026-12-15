@@ -771,11 +771,13 @@ def test_how_much_flop_the_record_holds_is_recorded():
     assert out.board_max == 4
 
 
-def test_the_flop_streets_opening_caption_is_recorded_beside_its_median():
-    """A street's caption only grows, so its smallest corroborated reading is
-    what the middle held when it opened. The flop's own bets are swept in
-    before the turn lands, so a long flop street ends on a caption a whole
-    street bigger -- and the median of it is not the preflop pot."""
+def test_the_preflop_pot_is_what_the_flop_street_opened_on():
+    """GG's Total Pot leaves out chips in front of players until the street
+    is swept, so a flop street's caption grows by a whole street partway
+    through itself while the board still reads three cards. Averaging across
+    that put the preflop target a street too high -- measured, the single
+    biggest fault in the money check: 909 of 2702 clean hands reconciled
+    against the median, 1011 against the opening caption."""
     rows = [(2.1, (), {1: 100, 2: 100}),
             (2.1, (), {1: 97, 2: 97}),
             (8.1, FLOP, {1: 97, 2: 97}),
@@ -786,5 +788,41 @@ def test_the_flop_streets_opening_caption_is_recorded_beside_its_median():
     out = C.reconstruct([_table(st, board, pot) for pot, board, st in rows],
                         list(range(1, 8)), dealt_in=[1, 2],
                         sb=T.sb, bb=T.bb, ante=T.ante)
-    assert out.pot_target == pytest.approx(22.1)     # the street's median
-    assert out.pot_target_low == pytest.approx(8.1)  # what it opened on
+    assert out.pot_target == pytest.approx(8.1)
+    assert out.trusted, out.note
+
+
+def test_a_caption_misread_low_is_not_the_streets_opening():
+    """The only way reading the opening rather than the median loses a hand.
+    A single low reading is not corroborated and does not become the
+    target, and one below what the pot held at the deal cannot either."""
+    rows = [(2.1, (), {1: 100, 2: 100}),
+            (2.1, (), {1: 97, 2: 97}),
+            (0.9, FLOP, {1: 97, 2: 97}),       # a caption misread low
+            (8.1, FLOP, {1: 97, 2: 97}),
+            (8.1, FLOP, {1: 97, 2: 97})]
+    out = C.reconstruct([_table(st, board, pot) for pot, board, st in rows],
+                        list(range(1, 6)), dealt_in=[1, 2],
+                        sb=T.sb, bb=T.bb, ante=T.ante)
+    assert out.pot_target == pytest.approx(8.1)
+
+
+def test_a_street_opens_on_its_smallest_caption_not_its_median():
+    """The same fault as the preflop target, on every later street. GG keeps
+    a seat's chips in front of it until the street ends, so the caption
+    jumps by the whole street's betting partway through the street while the
+    board reads the same cards. That is why a street somebody BET reconciles
+    39% of the time against 83% for one nobody bet."""
+    rows = [(8.1, FLOP, {1: 90, 2: 90}),
+            (8.1, FLOP, {1: 84, 2: 84}),
+            (20.1, FLOP, {1: 84, 2: 84}),      # the flop's bets are swept in
+            (20.1, FLOP, {1: 84, 2: 84}),
+            (20.1, FLOP, {1: 84, 2: 84}),
+            (20.1, FLOP + ["2d"], {1: 84, 2: 84}),
+            (20.1, FLOP + ["2d"], {1: 84, 2: 84})]
+    tables = [_table(st, board, pot) for pot, board, st in rows]
+    streets = C.reconstruct_streets(tables, list(range(1, 8)))
+    flop = next(c for c in streets if c.street == "flop")
+    assert flop.pot_base == pytest.approx(8.1)
+    assert flop.pot_target == pytest.approx(12.0)
+    assert flop.trusted, flop.note

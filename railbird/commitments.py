@@ -160,7 +160,7 @@ TARGET_OPENS = ("the caption on the next street's first frame, less this "
 TARGET_LAST = ("the largest caption on this street, less its opening caption "
                "(no later street inflates it)")
 
-TARGET_FLOP = "caption on the first frame showing a flop"
+TARGET_FLOP = "the caption the flop street opened on"
 TARGET_FINAL = "the hand's largest caption (it ended preflop)"
 
 AGGRESSOR_SOLE = "sole"          # one seat alone on the top rung
@@ -422,8 +422,8 @@ def preflop_span(tables, frames, start: int = 0, base: float = 0.0):
     for i, (frame, t) in enumerate(zip(frames[start:], tables[start:]),
                                    start=start):
         if t.board:
-            street = _flop_street(tables, i)
-            return pre_t, pre_f, plateau(street), TARGET_FLOP
+            return (pre_t, pre_f, _flop_target(tables, i, base),
+                    TARGET_FLOP)
         pre_t.append(t)
         pre_f.append(frame)
     return (pre_t, pre_f,
@@ -459,34 +459,42 @@ def _flop_street(tables, flop: int) -> list:
     return street
 
 
-def _flop_target(tables, flop: int) -> float | None:
-    """The preflop pot: the flop street's own plateau."""
-    return plateau(_flop_street(tables, flop))
+def _flop_target(tables, flop: int, base: float = 0.0) -> float | None:
+    """The preflop pot: the caption the flop street OPENED on.
 
+    MEASURED, 70 recordings: this was the street's median, and that is the
+    single biggest thing that was wrong with the money check. 909 of 2702
+    clean hands reconciled against it; against the opening caption, 1011 --
+    117 hands won for 15 lost, and 2105 -> 2285 over everything parsed.
 
-def _opening_pot(tables) -> float | None:
-    """The SMALLEST corroborated caption on a street, which is its opening.
+    Why the median is wrong, in `frame.py`'s own words: GG's Total Pot
+    leaves out chips sitting in front of players until the street ends and
+    they are SWEPT in. So a flop street's caption grows by a whole street
+    partway through itself, while the board still reads three cards --
+    average across that and the preflop target is too high by the flop's
+    betting. The corpus showed it plainly once it was asked: hands checked
+    against a flop caption hold a median 119 frames of flop when they come
+    up short against 98 when they reconcile, and the shortfall is a median
+    51% of the pot, which is a street rather than a misread digit.
 
-    A street's caption never falls -- chips only arrive -- so the smallest
-    reading on it is the money that was already in the middle when it
-    opened, which for the flop is the preflop total. The median of the whole
-    street is a different number, and on a LONG street it is the wrong one:
-    the street's own bets are swept into the middle before the next card
-    lands, so the frames after that sweep still show three cards and a
-    caption that has grown by a whole street.
-
-    Corroboration -- two frames reading the same value within POT_SLACK --
-    is what keeps a single caption misread low from becoming the opening,
-    the same standard `_final_target` holds the award caption to.
-
-    Recorded beside the plateau rather than replacing it, until the corpus
-    says which is right (scripts/overshoot_variants.py).
+    The street's caption never FALLS -- chips only arrive -- so its smallest
+    reading is what the middle held when the flop was dealt. Two guards
+    against a caption misread low, which is the only way this loses a hand:
+    the reading must be corroborated by a second frame within POT_SLACK, the
+    standard `_final_target` holds the award caption to, and it cannot sit
+    below what the pot already held at the deal.
     """
+    return _opening_pot(_flop_street(tables, flop), base)
+
+
+def _opening_pot(tables, base: float = 0.0) -> float | None:
+    """The smallest corroborated caption on a street, at or above `base`."""
     pots = sorted(t.pot for t in tables if t.pot is not None)
-    for v in pots:
-        if sum(1 for w in pots if abs(w - v) <= POT_SLACK) > 1:
+    live = [v for v in pots if v >= base - POT_SLACK] or pots
+    for v in live:
+        if sum(1 for w in live if abs(w - v) <= POT_SLACK) > 1:
             return v
-    return pots[0] if pots else None
+    return live[0] if live else None
 
 
 def _final_target(pots: list[float], base: float = 0.0,
@@ -638,9 +646,6 @@ def reconstruct(tables, frames, *, dealt_in, sb: float, bb: float,
 
     out.pot_target, out.pot_source = target, source
     out.at_flop = _at_flop(tables, dealt_in)
-    out.pot_target_low = next(
-        (_opening_pot(_flop_street(tables, i))
-         for i, t in enumerate(tables) if t.board), None)
     out.flop_frames = sum(1 for t in tables if len(t.board) == 3)
     out.board_max = max((len(t.board) for t in tables), default=0)
 
@@ -1114,17 +1119,27 @@ def street_spans(tables, frames) -> list[tuple[str, list, list]]:
     return out
 
 
-def _opening_caption(tables) -> float | None:
+def _opening_caption(tables, floor: float = 0.0) -> float | None:
     """What the pot held when this street opened.
 
-    Exact where it is taken: the caption is read after the previous street was
-    swept into the pot, which is the same moment `preflop_span` takes its flop
-    target at -- and it then stands still for the whole street, so this is the
-    street's plateau rather than its first readable frame. One frame was one
-    OCR reading, and it bounded TWO streets: this one's money from below and
-    the previous one's from above.
+    The caption is exact just after the previous street was swept in, which
+    is where this street begins -- and then it does NOT stand still, which
+    is what this used to assume. GG leaves a seat's chips in front of it
+    until the street ends (frame.py, `centre_pile`), so the caption jumps by
+    the whole street's betting partway through the street, while the board
+    still reads the same number of cards. The plateau averages across that
+    jump.
+
+    That is the same fault `_flop_target` was measured and fixed for, and
+    the street channel's own symptom is its signature: a street somebody BET
+    reconciles 39% of the time against 83% for a street nobody bet
+    (docs/stats.md 30.3). Nothing is swept mid-street when nobody bets, so
+    the plateau was right exactly where there was no jump to average across.
+
+    So: the smallest corroborated reading, which is what the middle held
+    when the street opened, never below what the previous street opened on.
     """
-    return plateau(tables)
+    return _opening_pot(tables, floor)
 
 
 def reconstruct_streets(tables, frames, *, fps: float = STACK_FPS
@@ -1154,10 +1169,15 @@ def reconstruct_streets(tables, frames, *, fps: float = STACK_FPS
     """
     spans = [x for x in street_spans(tables, frames) if x[0] != "preflop"]
     out: list[Commitments] = []
+    # A street cannot open on less than the one before it did: the pot only
+    # grows. Carried down the streets so one caption misread low cannot set
+    # a street's opening below the money already in the middle.
+    floor = 0.0
     for i, (street, st, sf) in enumerate(spans):
-        opening = _opening_caption(st)
+        opening = _opening_caption(st, floor)
+        floor = opening or floor
         if i + 1 < len(spans):
-            nxt = _opening_caption(spans[i + 1][1])
+            nxt = _opening_caption(spans[i + 1][1], floor)
             target, source = nxt, TARGET_OPENS
         else:
             # The last street observed: its own largest caption, which is the

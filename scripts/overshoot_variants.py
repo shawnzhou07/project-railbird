@@ -68,7 +68,7 @@ def main(paths, fps, clean_only):
     # such a seat sits on 19% of short hands against 20% of reconciling
     # ones and 20% of overshooting ones. It is not what separates them.
     names = per_seat
-    scored = names + ("opening pot",)
+    scored = names
     ok = collections.Counter()          # variant -> hands reconciling
     broke = collections.Counter()       # variant -> hands it costs
     fixed = collections.Counter()       # variant -> hands it wins
@@ -168,11 +168,6 @@ def main(paths, fps, clean_only):
             mute = [x for x in c.at_flop if x not in spoke]
             tardy = [x for x in c.late_open if x not in spoke]
             good = {n: abs(room - sums[n]) <= POT_SLACK for n in names}
-            # Not a change to any seat: the same money, checked against the
-            # flop street's OPENING caption instead of its median.
-            low = (c.pot_target_low - base) if c.pot_target_low is not None \
-                else room
-            good["opening pot"] = abs(low - sums["as read"]) <= POT_SLACK
             for n in scored:
                 ok[n] += good[n]
                 if n == "as read":
