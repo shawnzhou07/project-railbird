@@ -570,6 +570,8 @@ def reconstruct(tables, frames, *, dealt_in, sb: float, bb: float,
         out.pre_deal_frames = start
         out.deal_frame = pre_f[start]
         out.pot_base = base
+        out.pre_deal_fall = _dropped(pre_t[:start + 1], pre_f[:start + 1],
+                                     dealt_in)
         pre_t, pre_f, target, source = preflop_span(tables, frames, start,
                                                     base)
     # The check witness is taken BEFORE decimation, unlike everything else
@@ -606,6 +608,8 @@ def reconstruct(tables, frames, *, dealt_in, sb: float, bb: float,
     seen: dict[int, list[float]] = {}
     for seat in sorted(dealt_in):
         raw = _series(pre_t, pre_f, seat)
+        if len(raw) < 2:
+            out.unread.append(seat)
         got = _commitment(seat, raw)
         if got is None:
             continue
@@ -668,6 +672,23 @@ def reconstruct(tables, frames, *, dealt_in, sb: float, bb: float,
     if fixed:
         out.note = f"{fixed}; {out.note}" if out.note else fixed
     return out
+
+
+def _dropped(tables, frames, dealt_in) -> float:
+    """How much the dealt ring's stacks fell before the deal, summed.
+
+    Measured the same way a commitment is, so the two numbers are on one
+    scale: a seat's fall over these frames is what this hand would have
+    counted had the deal not been located here. It belongs to the hand
+    before -- unless the deal was located late, in which case it is this
+    hand's first action and the hand comes up short by it.
+    """
+    total = 0.0
+    for seat in sorted(dealt_in):
+        got = _commitment(seat, _series(tables, frames, seat))
+        if got is not None:
+            total += got.amount
+    return round(total, 4)
 
 
 def _corroborated(values: list[float]) -> int:
@@ -810,6 +831,19 @@ def _cap(out: Commitments, target: float, base: float,
     other combination would -- two explanations are no explanation -- which
     is the standard `_decimal_slip` and `_repair` are held to, and which gets
     stricter rather than looser as the candidate space grows.
+
+    MEASURED AND REVERTED 2026-12-15, so it is not tried a third time: the
+    pot is a weak ceiling -- whether a collapsed plate exceeds it is luck --
+    and the two witnesses on SeatCommitment (`chips`, `amount_live`) are
+    tighter. Flagging a seat that exceeds THEM, with the pot still choosing
+    what goes back, was built and scored over 70 recordings: 886 of 2624
+    clean hands reconcile against 888 without it. It finds nothing. Bounding
+    the candidate LEVELS by the witness as well is worse again, 842, because
+    a chip label is the maximum seen and a plate goes dark a frame early, so
+    either excludes the level the pot would have agreed with. Both witnesses
+    are also useless as blanket ceilings -- 3 hands won for 69 lost, and 17
+    for 113. See scripts/overshoot_variants.py, which measures all of it
+    off the stored notes in a few minutes.
     """
     room = target - base
     impossible = [s for s in out.seats if s.amount > room + POT_SLACK]

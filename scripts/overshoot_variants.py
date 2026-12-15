@@ -66,6 +66,37 @@ def main(paths, fps, clean_only):
     with_live = 0
     gaps = []
     left = []
+    # The undershoot, which the first run says is what the repairs land in:
+    # 1157 clean hands over by a median 221 BB became 791, while the ones
+    # under rose from 579 to 1060 at a median of 5.00 BB. A seat whose stack
+    # was never read, or whose fall the filters discarded, leaves exactly that
+    # shape -- the hand is short by one commitment -- so this counts the
+    # DEALT seats the money channel never spoke for, and asks whether the
+    # shortfall is the size of a level some other seat stands on.
+    silent = collections.Counter()      # unreadable dealt seats -> hands under
+    under_gaps = collections.defaultdict(list)
+    explained = collections.Counter()
+    # The dead money is the one part of the sum that is COMPUTED rather than
+    # read -- blinds and an ante per dealt seat -- so a shortfall that is a
+    # fixed fraction of it is an accounting error and not a missed read.
+    dead = []
+    # And the same against the POT itself. A shortfall that is a steady
+    # FRACTION of the money is a scale error -- something read or converted
+    # wrong -- while one that is a steady NUMBER of big blinds is a missed
+    # read. The deciles of the shortfall alone run 1.20 to 20.70 BB, which
+    # is neither on its own.
+    share = []
+    # The lead the shortfall's shape points at: the deal locator. It trims
+    # the frames before this hand's deal, and a deal located one frame late
+    # takes this hand's first action with it -- which is roughly half the
+    # money and leaves every seat looking read. `pre_deal_fall` is what was
+    # trimmed, so if that is the fault the shortfall equals it.
+    trimmed = collections.Counter()
+    residue = []
+    # How many seats put money in, short hands against reconciling ones. If
+    # the shortfall really is one player's whole contribution going
+    # uncounted, the short hands are a seat light.
+    counted = collections.defaultdict(collections.Counter)
     for path in paths:
         report = Report(path=path)
         states = list(iter_states(path, report))
@@ -100,7 +131,34 @@ def main(paths, fps, clean_only):
                     continue
                 fixed[n] += good[n] and not good["as read"]
                 broke[n] += good["as read"] and not good[n]
-            gaps.append(room - sums["as read"])
+            counted["reconciling" if good["as read"] else
+                    ("short" if room > sums["as read"] else "over")
+                    ][min(len(c.seats), 5)] += 1
+            short = room - sums["as read"]
+            gaps.append(short)
+            if short > POT_SLACK:
+                # Seats the channel could not measure, NOT seats that
+                # committed nothing: most of a 9-max ring folds preflop
+                # having put nothing in, and counting those says nothing.
+                quiet = min(len(c.unread), 4)
+                silent[quiet] += 1
+                under_gaps[quiet].append(short)
+                levels = {round(x.amount, 2) for x in c.seats}
+                explained["a level another seat stands on"] += any(
+                    abs(short - lv) <= POT_SLACK for lv in levels)
+                explained["one big blind"] += abs(short - 1.0) <= POT_SLACK
+                if c.dead:
+                    dead.append(short / c.dead)
+                if room > 0:
+                    share.append(short / room)
+                trimmed["the deal was located" if c.deal_frame is not None
+                        else "no deal caption; whole span kept"] += 1
+                if c.deal_frame is not None:
+                    trimmed["trimmed money would cover the shortfall"] += (
+                        c.pre_deal_fall >= short - POT_SLACK)
+                    trimmed["trimmed money IS the shortfall"] += (
+                        abs(c.pre_deal_fall - short) <= POT_SLACK)
+                    residue.append(short - c.pre_deal_fall)
             if not good["both"]:
                 left.append(room - sums["both"])
 
@@ -123,6 +181,44 @@ def main(paths, fps, clean_only):
     print(f"as read: {len(over)} over (median {-statistics.median(over):.2f} BB), "
           f"{len(under)} under (median {statistics.median(under):.2f} BB)"
           if over and under else f"as read: {len(over)} over, {len(under)} under")
+    if silent:
+        total_under = sum(silent.values())
+        print()
+        print(f"the {total_under} hands SHORT of the pot, by how many dealt "
+              f"seats the channel could not measure (under two stack reads):")
+        for n in sorted(silent):
+            g = under_gaps[n]
+            print(f"  {n}{'+' if n == 4 else ' '} unread  {silent[n]:5} hands"
+                  f"  median short {statistics.median(g):6.2f} BB")
+        for k, v in explained.items():
+            print(f"  short by {k}: {v} ({100 * v / total_under:.1f}%)")
+        every = sorted(g for gs in under_gaps.values() for g in gs)
+        if len(every) >= 10:
+            cut = [every[len(every) * i // 10] for i in range(1, 10)]
+            print("  shortfall deciles: "
+                  + " ".join(f"{x:.2f}" for x in cut))
+        for k, v in trimmed.items():
+            print(f"  {k}: {v} ({100 * v / total_under:.1f}%)")
+        if len(residue) >= 10:
+            r = sorted(residue)
+            print("  shortfall minus what the deal locator trimmed, deciles: "
+                  + " ".join(f"{r[len(r) * i // 10]:+.2f}" for i in range(1, 10)))
+        print("  seats that put money in, by how the hand landed:")
+        for k in ("reconciling", "short", "over"):
+            row = counted[k]
+            n = sum(row.values())
+            if n:
+                print(f"    {k:12} " + "  ".join(
+                    f"{i}{'+' if i == 5 else ''}:{100 * row[i] / n:4.0f}%"
+                    for i in sorted(row)))
+        if share:
+            r = sorted(share)
+            print("  shortfall / pot deciles: "
+                  + " ".join(f"{r[len(r) * i // 10]:.3f}" for i in range(1, 10)))
+        if dead:
+            r = sorted(dead)
+            print("  shortfall / dead money deciles: "
+                  + " ".join(f"{r[len(r) * i // 10]:.2f}" for i in range(1, 10)))
     if left:
         lo = [g for g in left if g < -POT_SLACK]
         lu = [g for g in left if g > POT_SLACK]

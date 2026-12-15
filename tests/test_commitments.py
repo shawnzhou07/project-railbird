@@ -708,3 +708,14 @@ def test_the_witnesses_survive_a_seat_being_capped():
     two = next(s for s in out.seats if s.seat == 2)
     assert two.chips == 3.0 and two.chips_reads == 6
     assert two.amount_live == pytest.approx(3.0)
+
+
+def test_what_the_deal_locator_cut_off_is_recorded():
+    """The money trimmed with the pre-deal frames is the hand before's -- or
+    this hand's first action, if the deal was located a frame late. The two
+    look identical once trimmed, so the amount is written down either way."""
+    out = _frames(OVERLAP)
+    assert out.pre_deal_frames == 2
+    # Every seat's stack steps once between the record's start and the deal
+    # -- 100->99, 50->48, 80->79 -- and all 4 BB of it is the hand before's.
+    assert out.pre_deal_fall == pytest.approx(4.0)
