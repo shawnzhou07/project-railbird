@@ -62,11 +62,12 @@ def main(paths, fps, clean_only):
     # on 18% of RECONCILING hands against 24% of short ones, so it is not
     # what separates them. Do not rebuild it.
     per_seat = ("as read", "chips", "live", "both")
-    # "late" is per hand: a seat first read once its chips were already out
-    # shows no fall, so it is charged nothing. Charge it the top rung
-    # instead, and "late-bb" one big blind less, for a blind posted before
-    # the span opened.
-    names = per_seat + ("late", "late-bb")
+    # MEASURED AND DROPPED too: charging a seat first read once its chips
+    # were out the top rung won 25 hands and cost 201 (12 and 179 one big
+    # blind less). The count says why, as it did for the flop survivors --
+    # such a seat sits on 19% of short hands against 20% of reconciling
+    # ones and 20% of overshooting ones. It is not what separates them.
+    names = per_seat
     ok = collections.Counter()          # variant -> hands reconciling
     broke = collections.Counter()       # variant -> hands it costs
     fixed = collections.Counter()       # variant -> hands it wins
@@ -130,6 +131,11 @@ def main(paths, fps, clean_only):
     # Seats first read once their chips were already out, and charged
     # nothing for it, by how the hand landed.
     tardies = collections.defaultdict(collections.Counter)
+    # How much flop this record actually holds, for the hands checked
+    # against a flop caption. A record that joined the street late shows
+    # only a frame or two of it, and its caption may already hold the
+    # flop's betting as well as preflop's.
+    flop_seen = collections.defaultdict(list)
     for path in paths:
         report = Report(path=path)
         states = list(iter_states(path, report))
@@ -160,11 +166,6 @@ def main(paths, fps, clean_only):
             spoke = {x.seat for x in c.seats}
             mute = [x for x in c.at_flop if x not in spoke]
             tardy = [x for x in c.late_open if x not in spoke]
-            top = max((x.amount for x in c.seats), default=0.0)
-            sums["late"] = sums["as read"] + top * len(tardy)
-            sums["late-bb"] = sums["as read"] + max(top - 1.0, 0.0) * len(tardy)
-            moved["late"] += len(tardy)
-            moved["late-bb"] += len(tardy)
             good = {n: abs(room - sums[n]) <= POT_SLACK for n in names}
             for n in names:
                 ok[n] += good[n]
@@ -177,6 +178,8 @@ def main(paths, fps, clean_only):
             mutes[landed][min(len(mute), 3)] += 1
             tardies[landed][min(len(tardy), 3)] += 1
             marks[landed]["hands"] += 1
+            if c.pot_source and "flop" in c.pot_source:
+                flop_seen[landed].append(c.flop_frames)
             marks[landed]["a seat's series had a rise"] += any(
                 x.repaired for x in c.seats)
             marks[landed]["a seat was capped"] += bool(c.capped_seats)
@@ -267,6 +270,14 @@ def main(paths, fps, clean_only):
             print(f"    {k:14} {source[k]:5} hands  median short "
                   f"{statistics.median(g):6.2f} BB  median share of the pot "
                   f"{statistics.median(sh):.3f}")
+        print("  frames of flop in the record, hands checked against a flop "
+              "caption:")
+        for k in ("reconciling", "short", "over"):
+            g = sorted(flop_seen[k])
+            if len(g) >= 10:
+                print(f"    {k:12} {len(g):5} hands  median {g[len(g) // 2]:4}"
+                      f"  deciles " + " ".join(
+                          str(g[len(g) * i // 10]) for i in range(1, 10)))
         print("  seats FIRST READ LATE and charged nothing:")
         for k in ("reconciling", "short", "over"):
             row = tardies[k]

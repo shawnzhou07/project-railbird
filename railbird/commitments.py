@@ -607,6 +607,8 @@ def reconstruct(tables, frames, *, dealt_in, sb: float, bb: float,
 
     out.pot_target, out.pot_source = target, source
     out.at_flop = _at_flop(tables, dealt_in)
+    out.flop_frames = sum(1 for t in tables if len(t.board) == 3)
+    out.board_max = max((len(t.board) for t in tables), default=0)
 
     spare: dict[int, SeatCommitment] = {}
     # Every level each seat was SEEN at, as a fall from its opening read.

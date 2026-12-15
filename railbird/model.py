@@ -379,6 +379,17 @@ class Commitments:
     # it because it was read plenty -- just late. The hand is then short by
     # that seat's whole commitment, and nothing else about it looks wrong.
     late_open: list[int] = field(default_factory=list)
+    # How many frames of this record show a three-card board, and the most
+    # board cards it ever showed. A hand checked against "the caption on the
+    # first frame showing a flop" is checked against a street this record
+    # may have joined LATE: if the flop's betting was already swept when the
+    # first flop frame was read, that caption holds flop money as well as
+    # preflop money, the target is too high by a whole street, and the hand
+    # comes up short by about the size of the pot it is being checked
+    # against. A record that holds only a frame or two of flop is the shape
+    # that says so.
+    flop_frames: int = 0
+    board_max: int = 0
     gap: float | None = None      # pot_target - (pot_base or dead) - total
     trusted: bool = False
     raises: int = 0               # voluntary rungs above one big blind

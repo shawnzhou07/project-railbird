@@ -753,3 +753,19 @@ def test_a_seat_first_read_once_its_chips_are_out_is_named():
     assert out.late_open == [3]
     assert out.unread == []
     assert out.amount(3) is None
+
+
+def test_how_much_flop_the_record_holds_is_recorded():
+    """A hand checked against the caption on its first flop frame is checked
+    against a street the record may have joined late, and a record holding
+    one frame of flop is the shape that says so."""
+    rows = [(2.1, (), {1: 100, 2: 100}),
+            (2.1, (), {1: 97, 2: 97}),
+            (8.1, FLOP, {1: 97, 2: 97}),
+            (8.1, FLOP, {1: 97, 2: 97}),
+            (8.1, FLOP + ["2d"], {1: 97, 2: 97})]
+    out = C.reconstruct([_table(st, board, pot) for pot, board, st in rows],
+                        list(range(1, 6)), dealt_in=[1, 2],
+                        sb=T.sb, bb=T.bb, ante=T.ante)
+    assert out.flop_frames == 2
+    assert out.board_max == 4
