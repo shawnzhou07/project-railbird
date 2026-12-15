@@ -826,10 +826,18 @@ def _cap(out: Commitments, target: float, base: float,
                        f"pot ever held, which is a hand this channel misread "
                        f"rather than a stack it did")
     rest = out.total - sum(s.amount for s in impossible)
+    # Bounded by the POT, not by the witness that flagged the seat. Bounding
+    # the candidates by the witness too was measured and REVERTED: it took
+    # the clean reconcile rate from 888 of 2624 hands to 842, because a chip
+    # label read too low or a plate gone dark a frame early excludes the very
+    # level the pot would have agreed with. With the pot as the only bound,
+    # widening the TRIGGER cannot lose a hand -- a hand that reconciles never
+    # reaches here, and a `_cap` that finds no unique fit mutates nothing and
+    # falls through to `_repair` exactly as before.
     choices = [sorted({round(lv, 4) for lv
                        in [0.0] + [st.amount for st in s.steps]
                        + (seen or {}).get(s.seat, [])
-                       if lv <= limits[s.seat] + POT_SLACK})
+                       if lv <= room + POT_SLACK})
                for s in impossible]
     fits = [combo for combo in itertools.product(*choices)
             if abs(target - (base + rest + sum(combo))) <= POT_SLACK]
