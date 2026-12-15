@@ -611,3 +611,100 @@ def test_the_witness_rides_on_the_preflop_record():
                 {1: 100.0, 2: 99.0}], dealt_in=[1, 2], flop_pot=4.3)
     assert 1 in {w.seat for w in out.checks}
     assert 2 not in {w.seat for w in out.checks}
+
+
+# ------------------------------------------------- the two witnesses recorded
+
+def _wtable(rows, board=(), pot=None):
+    """`rows` is {seat: (stack, committed, has_cards)}."""
+    seats = []
+    for i, (stack, chips, lit) in rows.items():
+        s = _seat(i, stack, lit=lit)
+        s.committed = chips
+        seats.append(s)
+    return TableState(slot=0, bbox=(0, 0, 100, 100), clipped=(),
+                      title_text="", table=T, max_seats=9, layout="",
+                      seats=seats, board=list(board), pot=pot)
+
+
+def _wrun(rows, *, dealt_in, final_pot=None):
+    tables = [_wtable(r) for r in rows]
+    if final_pot is not None:
+        tables[-1] = _wtable(rows[-1], (), final_pot)
+    return C.reconstruct(tables, list(range(1, len(tables) + 1)),
+                         dealt_in=dealt_in, sb=T.sb, bb=T.bb, ante=T.ante)
+
+
+def test_the_chips_on_the_felt_are_recorded_beside_the_stack_fall():
+    rows = [{1: (100.0, None, True), 2: (100.0, None, True)},
+            {1: (97.0, 3.0, True), 2: (100.0, None, True)},
+            {1: (97.0, 3.0, True), 2: (97.0, 3.0, True)}]
+    got = _wrun(rows, dealt_in=[1, 2])
+    one = next(s for s in got.seats if s.seat == 1)
+    assert one.chips == 3.0 and one.chips_reads == 2
+
+
+def test_a_seat_whose_label_was_never_read_records_no_chips():
+    rows = [{1: (100.0, None, True)}] * 3
+    rows = [{1: (100.0, None, True)}, {1: (97.0, None, True)},
+            {1: (97.0, None, True)}]
+    got = _wrun(rows, dealt_in=[1])
+    assert next(s for s in got.seats if s.seat == 1).chips is None
+
+
+def test_a_plate_collapsing_after_the_cards_go_is_measured_both_ways():
+    # Seat 2 calls 3 BB, folds, then stands up: its plate reads zero for the
+    # rest of the hand, which the stack channel alone calls a 97 BB shove.
+    rows = [{1: (100.0, None, True), 2: (100.0, None, True)},
+            {1: (97.0, None, True), 2: (97.0, None, True)},
+            {1: (97.0, None, True), 2: (97.0, None, False)},
+            {1: (97.0, None, True), 2: (0.0, None, False)},
+            {1: (97.0, None, True), 2: (0.0, None, False)}]
+    got = _wrun(rows, dealt_in=[1, 2])
+    two = next(s for s in got.seats if s.seat == 2)
+    assert two.amount == pytest.approx(100.0)
+    assert two.amount_live == pytest.approx(3.0)
+
+
+def test_one_dark_frame_in_the_middle_does_not_cut_a_seat_short():
+    rows = [{1: (100.0, None, True)}, {1: (100.0, None, False)},
+            {1: (97.0, None, True)}, {1: (97.0, None, True)}]
+    got = _wrun(rows, dealt_in=[1])
+    one = next(s for s in got.seats if s.seat == 1)
+    assert one.amount_live == pytest.approx(one.amount)
+
+
+def test_a_plate_never_judged_leaves_the_live_reading_unknown():
+    tables = []
+    for stack in (100.0, 97.0, 97.0):
+        t = _wtable({1: (stack, None, True)})
+        t.seats[0].has_cards = None
+        tables.append(t)
+    got = C.reconstruct(tables, [1, 2, 3], dealt_in=[1],
+                        sb=T.sb, bb=T.bb, ante=T.ante)
+    assert next(s for s in got.seats if s.seat == 1).amount_live is None
+
+
+def test_the_witnesses_survive_a_seat_being_capped():
+    """The cap builds a replacement SeatCommitment. The two independent
+    readings of that seat must travel with it, or the repaired hands -- the
+    ones the overshoot work is about -- are exactly the ones with no
+    provenance on them."""
+    rows = [(DEAD3, (), {1: 99, 2: 200, 3: 79}),
+            (DEAD3, (), {1: 99, 2: 200, 3: 79}),
+            (DEAD3, (), {1: 99, 2: 197, 3: 76}),
+            (DEAD3, (), {1: 99, 2: 197, 3: 76}),
+            (DEAD3, (), {1: 99, 2: 5, 3: 76}),     # the stack misreads
+            (DEAD3, (), {1: 99, 2: 5, 3: 76}),
+            (8.1, FLOP, {1: 99, 2: 5, 3: 76})]
+    tables = [_table(st, board, pot) for pot, board, st in rows]
+    for i, t in enumerate(tables):
+        two = next(s for s in t.seats if s.seat == 2)
+        two.committed = 3.0
+        two.has_cards = i < 4           # stands up once the plate goes dark
+    out = C.reconstruct(tables, list(range(1, len(tables) + 1)),
+                        dealt_in=[1, 2, 3], sb=T.sb, bb=T.bb, ante=T.ante)
+    assert out.capped_seat == 2
+    two = next(s for s in out.seats if s.seat == 2)
+    assert two.chips == 3.0 and two.chips_reads == 6
+    assert two.amount_live == pytest.approx(3.0)

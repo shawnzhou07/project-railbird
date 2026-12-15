@@ -1,0 +1,142 @@
+"""Score the two candidate repairs for the pot overshoot, on stored notes.
+
+The overshoot is the biggest single block on every preflop statistic: seats'
+commitments sum to far MORE than the pot caption, `commitments.trusted` is
+False, and the hand scores nobody. The cause is known and shawn named it --
+a seat standing up or sitting out mid-hand has its plate collapse to zero,
+and the stack channel reads that fall as a ~200 BB shove.
+
+`commitments._cap` already puts back a seat that is in for more than the
+whole pot. It cannot see a seat that leaves with a 30 BB stack in a hand
+whose pot reached 40, and it only ever fires when the pot then agrees
+uniquely. Two witnesses in the same frames can speak without the pot:
+
+  chips   the white "N BB" label bets.py reads on the felt in FRONT of the
+          seat (SeatCommitment.chips). An independent reading of the money
+          this seat pushed out, sharing no pixels with the stack text, and a
+          CEILING on the fall -- it includes any blind posted before the span.
+  live    the commitment measured only up to the last frame the plate was
+          seen holding cards (SeatCommitment.amount_live). A seat cannot put
+          chips in after its cards are gone, and the collapse comes after.
+
+Which of them is worth shipping is an empirical question: both are free when
+they fire and both cost real money when the underlying read is missing. This
+scores them, read-only, over the per-frame notes -- no video, no re-parse, no
+artifact or database written:
+
+    python scripts/overshoot_variants.py ~/railbird-data/out/*.notes.jsonl.gz
+
+"newly reconciles" is a LOWER bound: the variants are applied to the
+commitments as recorded, and `_cap`, `_repair` and the decimal-slip check are
+not re-run over the result, so a hand a variant brings within reach of one of
+those is not counted here.
+"""
+import argparse
+import collections
+import os
+import statistics
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from railbird.commitments import POT_SLACK
+from railbird.replay import Report, iter_states
+from railbird.tracker import track
+
+
+def variants(seat):
+    """This seat's amount under each repair: as read, chips, live, both."""
+    base = seat.amount
+    chips = base
+    if seat.chips is not None and base > seat.chips + POT_SLACK:
+        chips = seat.chips
+    live = base if seat.amount_live is None else seat.amount_live
+    both = min(chips, live)
+    return {"as read": base, "chips": chips, "live": live, "both": both}
+
+
+def main(paths, fps, clean_only):
+    names = ("as read", "chips", "live", "both")
+    ok = collections.Counter()          # variant -> hands reconciling
+    broke = collections.Counter()       # variant -> hands it costs
+    fixed = collections.Counter()       # variant -> hands it wins
+    moved = collections.Counter()       # variant -> seats it changed
+    hands = 0
+    seats = 0
+    with_chips = 0
+    with_live = 0
+    gaps = []
+    left = []
+    for path in paths:
+        report = Report(path=path)
+        states = list(iter_states(path, report))
+        if not states:
+            print(f"{path}: no frames", file=sys.stderr)
+            continue
+        video_id = os.path.basename(path).split(".")[0]
+        _, built = track(states, video_id, fps=fps)
+        for hand in built:
+            c = hand.commitments
+            if c is None or c.pot_target is None or not c.seats:
+                continue
+            if clean_only and hand.validity != "ok":
+                continue
+            hands += 1
+            base = c.dead if c.pot_base is None else c.pot_base
+            room = c.pot_target - base
+            sums = {n: 0.0 for n in names}
+            for s in c.seats:
+                seats += 1
+                with_chips += s.chips_reads > 0
+                with_live += s.amount_live is not None
+                v = variants(s)
+                for n in names:
+                    sums[n] += v[n]
+                    if n != "as read" and abs(v[n] - v["as read"]) > 1e-9:
+                        moved[n] += 1
+            good = {n: abs(room - sums[n]) <= POT_SLACK for n in names}
+            for n in names:
+                ok[n] += good[n]
+                if n == "as read":
+                    continue
+                fixed[n] += good[n] and not good["as read"]
+                broke[n] += good["as read"] and not good[n]
+            gaps.append(room - sums["as read"])
+            if not good["both"]:
+                left.append(room - sums["both"])
+
+    print(f"{len(paths)} recordings, {hands} hands with a pot target"
+          f"{' (clean only)' if clean_only else ''}, {seats} seat-commitments")
+    if not hands:
+        return
+    print(f"chips read on {with_chips}/{seats} seats "
+          f"({100 * with_chips / seats:.1f}%), "
+          f"plate judged on {with_live}/{seats} ({100 * with_live / seats:.1f}%)")
+    print()
+    print(f"{'repair':10} {'reconciles':>12} {'wins':>7} {'costs':>7} "
+          f"{'seats moved':>12}")
+    for n in names:
+        print(f"{n:10} {ok[n]:7} {100 * ok[n] / hands:5.1f}% "
+              f"{fixed[n]:7} {broke[n]:7} {moved[n]:12}")
+    over = [g for g in gaps if g < -POT_SLACK]
+    under = [g for g in gaps if g > POT_SLACK]
+    print()
+    print(f"as read: {len(over)} over (median {-statistics.median(over):.2f} BB), "
+          f"{len(under)} under (median {statistics.median(under):.2f} BB)"
+          if over and under else f"as read: {len(over)} over, {len(under)} under")
+    if left:
+        lo = [g for g in left if g < -POT_SLACK]
+        lu = [g for g in left if g > POT_SLACK]
+        print(f"after both: {len(lo)} over"
+              + (f" (median {-statistics.median(lo):.2f} BB)" if lo else "")
+              + f", {len(lu)} under"
+              + (f" (median {statistics.median(lu):.2f} BB)" if lu else ""))
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("paths", nargs="+")
+    ap.add_argument("--fps", type=float, default=8.0)
+    ap.add_argument("--all", action="store_true",
+                    help="every hand, not only the flag-free ones")
+    a = ap.parse_args()
+    main(a.paths, a.fps, not a.all)
