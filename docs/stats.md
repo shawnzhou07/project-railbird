@@ -3901,3 +3901,51 @@ gap past the limit keeps them apart; FALLING stacks -- the hand in progress
 being bet, which is the case the rejoin exists for -- must never read as a
 refusal; and the join keeps the `table_session_id` the span already had, so a
 rejoin never mints a session id for a span that already existed.
+
+### 40.1 MEASURED, and the rejoin is ON (2026-12-15)
+
+`scripts/edge_census.py` over all 70 recordings' stored notes, no video
+decoded and nothing written:
+
+        as parsed   2,990 sessions   5,003 edge flags   3,758 clean  12,382 hands
+          rejoin 10s  2,557            4,253            3,807       11,952
+          rejoin 60s  2,356            3,884            3,847       11,759
+         rejoin 300s  2,352            3,877            3,848       11,758
+
+Section 40's claim is confirmed by the first line of the census rather than
+by the repair: of the session edges, only **214 sit at the video's first
+frame and 173 at its last**, against **2,776 interior starts and 2,817
+interior ends**. The flag is ~93% a within-file fragmentation fault. The
+cross-file join, run the same day over 34 captures, closes 24 seams of 170 --
+real, and two orders of magnitude smaller than this.
+
+`REJOIN_GAP_S` is 60s and `track` now applies it by default (`--no-rejoin`,
+`--rejoin-gap`). The curve picked it: 60 -> 300 buys four joins and one clean
+hand, 10 leaves two hundred joins unclaimed. Seam gaps run p25 7.4s, p50
+20.5s, p75 49.9s, p90 90.1s, so 60s sits just past the third quartile.
+
+Worth reading the two columns together rather than one: **1,119 edge flags go
+and only 89 more hands come out clean**, because the families overlap exactly
+as section 31 measured. The 623 hands that vanish are the point, not a loss --
+a join turns the tail half and the head half of one hand back into one
+record.
+
+**The next tranche is the roster, and it is bigger than what was just taken.**
+Of 2,558 seams, 1,279 are refused by `the roster does not corroborate` at any
+gap, against ~400 refused by the money. The money refusals are the honest
+ones -- a stack that ROSE proves a pot was paid off camera. The roster
+refusals are OCR of 30px text being scored as disagreement, and two shapes
+stand out in the cross-file log, which is the only one with the counts
+printed per seam: **`0 seats agree, 0 disagree`** (22 of 138 there), where
+neither side had a readable roster and absence of evidence is being counted
+as absence of agreement, and the **near-ties** (`3 agree, 3 disagree`), which
+`len(agree) <= len(differ)` refuses. Rung 3 of CLAUDE.md's identity ladder --
+edit distance with the confusion pairs cheap -- is the fix for the second,
+and it is measurable before it is built. Do NOT relax the `0/0` rule without
+that measurement: section 35 kept it deliberately.
+
+One incidental find in the same log: a seam listed under `NLHA|Pusple|17`.
+`tracker.canonicalise` is supposed to fold a mis-OCR'd pool back onto its
+neighbours and did not here, which splits one table into two TableIds and
+manufactures sessions and edge flags of its own. Unquantified; it appears
+twice in 170 lines.

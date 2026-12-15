@@ -19,6 +19,7 @@ from .export import read_hands
 from .pipeline import PARSER_VERSION, ParseProgress, parse, relink
 from .registry import apply, observe, resolve
 from .render import render
+from .tracker import REJOIN_GAP_S
 from .video import INGEST_FPS, VideoError, probe
 
 
@@ -552,11 +553,15 @@ def build_parser() -> argparse.ArgumentParser:
                    help="rebuild each recording on its own, never joining a "
                         "table across two of them")
     p.add_argument("--rejoin-gap", type=float, metavar="SECONDS",
-                   help="also rejoin a table WITHIN one recording across a "
-                        "gap of up to SECONDS, where the roster and the "
-                        "stacks say it carried on -- a window the detector "
-                        "lost, not a table that was left. Off by default "
-                        "until scripts/edge_census.py says what it is worth")
+                   default=REJOIN_GAP_S,
+                   help="how far apart two spans of one table may be, within "
+                        "one recording, and still be rejoined where the "
+                        "roster and the stacks say it carried on -- a window "
+                        "the detector lost, not a table that was left "
+                        f"(default: {REJOIN_GAP_S:.0f}s)")
+    p.add_argument("--no-rejoin", action="store_const", const=None,
+                   dest="rejoin_gap",
+                   help="never rejoin a table within one recording")
     p.set_defaults(func=cmd_rebuild)
 
     p = sub.add_parser("render", help="print a hand as text")

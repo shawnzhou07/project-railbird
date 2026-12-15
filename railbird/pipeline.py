@@ -24,7 +24,8 @@ from .frame import FrameState, read_frames
 from .model import Hand
 from .registry import Player, apply, link, observe, resolve
 from . import stitch
-from .tracker import TableSession, build_hands, table_sessions, track
+from .tracker import (REJOIN_GAP_S, TableSession, build_hands,
+                      table_sessions, track)
 from .video import INGEST_FPS, VideoInfo, iter_frames, probe
 
 Progress = Callable[["ParseProgress"], None]
@@ -205,7 +206,7 @@ def parse(path: str | Path, *, out: str | Path | None = None,
           on_progress: Progress | None = None,
           workers: int | None = None,
           link_players: bool = True,
-          rejoin_gap_s: float | None = None,
+          rejoin_gap_s: float | None = REJOIN_GAP_S,
           evidence_dir: str | Path | None = None,
           resume: bool = False,
           on_phase=None) -> ParseResult:
@@ -295,7 +296,7 @@ def parse(path: str | Path, *, out: str | Path | None = None,
 
 def rebuild(notes: str | Path, *, out: str | Path | None = None,
             fps: float = INGEST_FPS, link_players: bool = True,
-            rejoin_gap_s: float | None = None
+            rejoin_gap_s: float | None = REJOIN_GAP_S
             ) -> tuple[ParseResult, replay.Report]:
     """Re-run the tracker over a parse's notes, with no video in sight.
 
@@ -341,7 +342,7 @@ def rebuild(notes: str | Path, *, out: str | Path | None = None,
 def rebuild_capture(recordings: list[stitch.Recording], *,
                     out_dir: str | Path | None = None,
                     fps: float = INGEST_FPS, link_players: bool = True,
-                    rejoin_gap_s: float | None = None
+                    rejoin_gap_s: float | None = REJOIN_GAP_S
                     ) -> tuple[dict[str, ParseResult], stitch.StitchReport,
                                list[replay.Report]]:
     """Rebuild several recordings TOGETHER, joining a table across their seams.

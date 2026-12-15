@@ -20,7 +20,7 @@ import pytest
 
 from railbird.stitch import (REJOIN_GAP_S, Recording, capture_groups,
                              continues, rejoin_within, stitch)
-from railbird.tracker import build_hands, table_sessions
+from railbird.tracker import build_hands, table_sessions, track
 
 T = TableId("NLHA", "Purple", "08", 0.25, 0.50, 0.10, bracket_n=9)
 NAMES = {1: "Fish_Slayer88", 2: "DuzyAleWariat", 3: "nitreg", 4: "callbot"}
@@ -264,7 +264,7 @@ if __name__ == "__main__":
 # was drawn over it. `tracker.SESSION_GAP_S` splits the span after three
 # seconds of absence, which flags both halves at the seam.
 
-def _dropout(rows_a, rows_b, *, blank_frames, fps=8.0, video_id="aaaa"):
+def _dropout_states(rows_a, rows_b, *, blank_frames, fps=8.0):
     """One recording in which the table vanishes between two runs of frames."""
     states = _states(rows_a, fps=fps)
     blank = [FrameState(frame_index=len(states) + i, width=100, height=100,
@@ -275,7 +275,14 @@ def _dropout(rows_a, rows_b, *, blank_frames, fps=8.0, video_id="aaaa"):
     tail = [dataclasses.replace(s, frame_index=s.frame_index + offset,
                                 t_ms=int((s.frame_index + offset) / fps * 1000))
             for s in tail]
-    return table_sessions(states + blank + tail, video_id, fps=fps)
+    return states + blank + tail
+
+
+def _dropout(rows_a, rows_b, *, blank_frames, fps=8.0, video_id="aaaa"):
+    """...split the way `table_sessions` splits it, with no rejoin."""
+    return table_sessions(_dropout_states(rows_a, rows_b,
+                                          blank_frames=blank_frames, fps=fps),
+                          video_id, fps=fps)
 
 
 def test_a_short_dropout_with_the_money_holding_is_one_session():
@@ -333,3 +340,12 @@ def test_the_rejoin_removes_the_edge_flags_the_split_created():
     after = edges(rejoin_within(spans, fps=8.0)[0])
     assert before == 4, before
     assert after == 2, after
+
+
+def test_the_rejoin_is_on_by_default_in_track():
+    """Measured at 60s on 70 recordings; it must not quietly default off."""
+    assert REJOIN_GAP_S == 60.0
+    states = _dropout_states(_hand_rows(FULL), _hand_rows(FULL),
+                             blank_frames=40)
+    assert len(track(states, "aaaa", fps=8.0)[0]) == 1
+    assert len(track(states, "aaaa", fps=8.0, rejoin_gap_s=None)[0]) == 2

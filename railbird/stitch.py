@@ -69,7 +69,7 @@ import datetime as dt
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .tracker import Observation, TableSession
+from .tracker import REJOIN_GAP_S, Observation, TableSession
 from .model import table_session_id
 
 # How far apart two files may start, end to start, and still be one capture.
@@ -97,18 +97,6 @@ CAPTURE_GAP_S = 20 * 60.0
 # could supply.
 STITCH_GAP_S = 10 * 60.0
 
-# The outside limit on a WITHIN-recording seam that `rejoin_within` may close.
-# Far tighter than STITCH_GAP_S, and for a different reason: there is no file
-# boundary here to explain the gap, so the only gaps this is meant for are the
-# ones the detector made -- a table blanked by a dialog, a raised window or a
-# retile. A table genuinely left and rejoined is gone for minutes, not for a
-# handful of seconds.
-#
-# PROVISIONAL, and the rejoin is off until it is measured: nothing here has
-# seen the gap distribution yet. `scripts/edge_census.py` prints it, along
-# with what each candidate limit would unflag, and this number should be set
-# from that curve and the note rewritten to cite it.
-REJOIN_GAP_S = 60.0
 
 # A stack is "unmoved" when it reads the same to the cent. Stack values are
 # arbitrary decimals, so two seats reading identically across a seam is strong

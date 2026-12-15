@@ -23,10 +23,18 @@ For every interior seam -- two spans of one table, in one file, with a gap
 between them -- it then asks `stitch.continues_within`, the same roster vote
 and stack rule the file-boundary join uses, and reports:
 
-  * the distribution of seam gaps, which is the thing nothing has measured,
+  * the distribution of seam gaps,
   * the verdict at each candidate REJOIN_GAP_S, and
   * what rejoining at that limit does to the edge flags and to the clean-hand
     count, by actually rebuilding the hands both ways.
+
+RUN 2026-12-15, 70 recordings, and it is what set REJOIN_GAP_S (see the note
+on that constant and docs/stats.md 40): 2,990 sessions, 5,003 edge flags,
+3,758 clean. Only 387 session edges sit at a VIDEO edge; 2,776 starts and
+2,817 ends are interior, so the fault is overwhelmingly within-file
+fragmentation. Rejoining at 60s closes 634 of 2,558 seams -> 2,356 sessions,
+3,884 edge flags, 3,847 clean. Half of all seams (1,279) are refused by the
+roster at any gap, and that is where the next tranche is.
 
 Nothing here decodes video and nothing is written. It reads the stored notes
 only, so it is the cheap layer (docs/stats.md 23).
@@ -156,8 +164,8 @@ def main(paths, fps, limits):
         print(f"  {lim:6.0f}s  {a['joined']:7}/{a['seams']:<6} "
               f"{a['sessions']:8} {a['edge flags']:7} {a['clean']:7}  "
               f"{a['hands']:7}")
-    print(f"\n  REJOIN_GAP_S is currently {REJOIN_GAP_S:.0f}s, and the rejoin "
-          f"is off in the pipeline until this table says what it should be.")
+    print(f"\n  REJOIN_GAP_S is {REJOIN_GAP_S:.0f}s and the rejoin is ON; "
+          f"`railbird rebuild --no-rejoin` is the as-parsed row.")
 
 
 if __name__ == "__main__":

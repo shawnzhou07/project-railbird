@@ -52,6 +52,29 @@ from .model import Hand, Occlusion, Seat, TableId, hand_id, table_session_id
 # not that brief.
 SESSION_GAP_S = 3.0
 
+# ...and how far apart two spans of one table may be, inside ONE recording,
+# and still be rejoined once the roster and the stacks corroborate
+# (stitch.continues_within). The counterpart to the line above: SESSION_GAP_S
+# says when to SPLIT on absence alone, this says how far the evidence may
+# reach to undo a split that absence alone cannot justify. A table blanked by
+# a dialog, a raised window or a retile comes back in seconds; a table
+# genuinely left and rejoined is gone for far longer, and the stack rule
+# refuses it anyway if a pot was paid while it was out of sight.
+#
+# MEASURED 2026-12-15 on all 70 recordings (`scripts/edge_census.py`, stored
+# notes only, docs/stats.md 40). 2,558 within-file seams. The curve is flat
+# past here and the choice is not delicate:
+#
+#       limit   joined/seams   sessions   edge flags   clean   hands
+#   as parsed        0/2558        2990         5003    3758   12382
+#         10s      433/2558        2557         4253    3807   11952
+#         60s      634/2558        2356         3884    3847   11759
+#        300s      638/2558        2352         3877    3848   11758
+#
+# 60 -> 300 buys four joins and one clean hand, so there is nothing above
+# this worth the exposure, and 10 leaves 200 joins on the table.
+REJOIN_GAP_S = 60.0
+
 # Two boundary signals this close together are one boundary, not two: the
 # button is occluded by the dealing animation at exactly the moment the board
 # clears, so the two signals routinely disagree by a frame.
@@ -2042,7 +2065,7 @@ def _validity(hand: Hand, truncated_start: bool, truncated_end: bool,
 
 def track(states: list[FrameState], video_id: str, *,
           fps: float = 1.0,
-          rejoin_gap_s: float | None = None
+          rejoin_gap_s: float | None = REJOIN_GAP_S
           ) -> tuple[list[TableSession], list[Hand]]:
     """Frame states -> table sessions and hands.
 
@@ -2054,9 +2077,11 @@ def track(states: list[FrameState], video_id: str, *,
     `rejoin_gap_s` closes the seams SESSION_GAP_S opened where the window
     detector merely lost a table for a few seconds and the roster and the
     stacks say it carried on -- `stitch.rejoin_within`, which is the same
-    test the file-boundary join uses. None, the default, leaves every split
-    exactly where `table_sessions` put it; the option exists so the thing can
-    be measured before it is believed (`scripts/edge_census.py`).
+    test the file-boundary join uses. `None` turns it off and leaves every
+    split exactly where `table_sessions` put it. It is ON, at REJOIN_GAP_S,
+    on the measurement in that constant's note: 634 of 2,558 within-file
+    seams close, 1,119 session-edge flags go with them and 89 more hands come
+    out clean.
     """
     sessions = table_sessions(states, video_id, fps=fps)
     if rejoin_gap_s is not None:
