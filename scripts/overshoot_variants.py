@@ -62,7 +62,11 @@ def main(paths, fps, clean_only):
     # on 18% of RECONCILING hands against 24% of short ones, so it is not
     # what separates them. Do not rebuild it.
     per_seat = ("as read", "chips", "live", "both")
-    names = per_seat
+    # "late" is per hand: a seat first read once its chips were already out
+    # shows no fall, so it is charged nothing. Charge it the top rung
+    # instead, and "late-bb" one big blind less, for a blind posted before
+    # the span opened.
+    names = per_seat + ("late", "late-bb")
     ok = collections.Counter()          # variant -> hands reconciling
     broke = collections.Counter()       # variant -> hands it costs
     fixed = collections.Counter()       # variant -> hands it wins
@@ -123,6 +127,9 @@ def main(paths, fps, clean_only):
     # landed. If the shortfall is one player's contribution going uncounted,
     # this is where it shows.
     mutes = collections.defaultdict(collections.Counter)
+    # Seats first read once their chips were already out, and charged
+    # nothing for it, by how the hand landed.
+    tardies = collections.defaultdict(collections.Counter)
     for path in paths:
         report = Report(path=path)
         states = list(iter_states(path, report))
@@ -152,6 +159,12 @@ def main(paths, fps, clean_only):
                         moved[n] += 1
             spoke = {x.seat for x in c.seats}
             mute = [x for x in c.at_flop if x not in spoke]
+            tardy = [x for x in c.late_open if x not in spoke]
+            top = max((x.amount for x in c.seats), default=0.0)
+            sums["late"] = sums["as read"] + top * len(tardy)
+            sums["late-bb"] = sums["as read"] + max(top - 1.0, 0.0) * len(tardy)
+            moved["late"] += len(tardy)
+            moved["late-bb"] += len(tardy)
             good = {n: abs(room - sums[n]) <= POT_SLACK for n in names}
             for n in names:
                 ok[n] += good[n]
@@ -162,6 +175,7 @@ def main(paths, fps, clean_only):
             landed = ("reconciling" if good["as read"] else
                       ("short" if room > sums["as read"] else "over"))
             mutes[landed][min(len(mute), 3)] += 1
+            tardies[landed][min(len(tardy), 3)] += 1
             marks[landed]["hands"] += 1
             marks[landed]["a seat's series had a rise"] += any(
                 x.repaired for x in c.seats)
@@ -253,6 +267,14 @@ def main(paths, fps, clean_only):
             print(f"    {k:14} {source[k]:5} hands  median short "
                   f"{statistics.median(g):6.2f} BB  median share of the pot "
                   f"{statistics.median(sh):.3f}")
+        print("  seats FIRST READ LATE and charged nothing:")
+        for k in ("reconciling", "short", "over"):
+            row = tardies[k]
+            n = sum(row.values())
+            if n:
+                print(f"    {k:12} " + "  ".join(
+                    f"{i}{'+' if i == 3 else ''}:{100 * row[i] / n:4.0f}%"
+                    for i in sorted(row)))
         print("  seats that SAW THE FLOP and were charged nothing:")
         for k in ("reconciling", "short", "over"):
             row = mutes[k]

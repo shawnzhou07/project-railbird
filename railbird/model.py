@@ -372,6 +372,13 @@ class Commitments:
     # commitment is money the channel missed rather than money nobody put
     # in. Empty on a hand that never reached a flop.
     at_flop: list[int] = field(default_factory=list)
+    # Dealt seats whose FIRST stack read lands well after the span opens.
+    # The fall is measured from a seat's first read, so a seat first read
+    # once its chips are already out shows no fall at all: it is counted as
+    # having put nothing in, its series is clean, and `unread` does not name
+    # it because it was read plenty -- just late. The hand is then short by
+    # that seat's whole commitment, and nothing else about it looks wrong.
+    late_open: list[int] = field(default_factory=list)
     gap: float | None = None      # pot_target - (pot_base or dead) - total
     trusted: bool = False
     raises: int = 0               # voluntary rungs above one big blind

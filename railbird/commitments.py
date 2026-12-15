@@ -106,6 +106,12 @@ POT_SLACK = 0.6
 # three bad reads, it is a record this channel has misunderstood.
 MAX_CAPPED = 2
 
+# How many frames into the span a seat's first stack read may land before
+# the fall measured from it is a fall from an unknown opening. Two is the
+# smallest number that tolerates the plate not being read on the very first
+# frame; past that the chips may already be out when the seat is first seen.
+LATE_OPEN = 2
+
 # Width of the spike filter. Measured against 5, which is worse: a 5-wide
 # window spans a genuine step and smooths away the fall being measured.
 SMOOTH_WIDTH = 3
@@ -607,10 +613,13 @@ def reconstruct(tables, frames, *, dealt_in, sb: float, bb: float,
     # `_cap` puts an impossible seat back to one of these, and the trajectory
     # alone is too narrow a list to do it from -- see `_cap`.
     seen: dict[int, list[float]] = {}
+    opens_by = pre_f[min(LATE_OPEN, len(pre_f) - 1)]
     for seat in sorted(dealt_in):
         raw = _series(pre_t, pre_f, seat)
         if len(raw) < 2:
             out.unread.append(seat)
+        elif raw[0][0] > opens_by:
+            out.late_open.append(seat)
         got = _commitment(seat, raw)
         if got is None:
             continue

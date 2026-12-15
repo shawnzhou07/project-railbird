@@ -734,3 +734,22 @@ def test_the_seats_that_saw_the_flop_are_recorded():
     out = C.reconstruct(tables, [1, 2, 3], dealt_in=[1, 2, 3],
                         sb=T.sb, bb=T.bb, ante=T.ante)
     assert out.at_flop == [2, 3]
+
+
+def test_a_seat_first_read_once_its_chips_are_out_is_named():
+    """A fall is measured from a seat's FIRST read, so a seat first seen
+    after it acted shows no fall and is counted as having put nothing in.
+    Nothing else about such a hand looks wrong -- the seat was read plenty,
+    and its series is clean -- so the fact is recorded explicitly."""
+    rows = [{1: 100, 2: 100}, {1: 97, 2: 100}, {1: 97, 2: 100},
+            {1: 97, 2: 100}, {1: 97, 2: 100}]
+    tables = [_table(r) for r in rows]
+    # Seat 3 opened before anyone read its plate, and is first seen at 97.
+    for i, t in enumerate(tables):
+        if i >= 3:
+            t.seats.append(_seat(3, 97))
+    out = C.reconstruct(tables, list(range(1, 6)), dealt_in=[1, 2, 3],
+                        sb=T.sb, bb=T.bb, ante=T.ante)
+    assert out.late_open == [3]
+    assert out.unread == []
+    assert out.amount(3) is None
