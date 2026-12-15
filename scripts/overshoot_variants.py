@@ -66,6 +66,16 @@ def main(paths, fps, clean_only):
     with_live = 0
     gaps = []
     left = []
+    # The undershoot, which the first run says is what the repairs land in:
+    # 1157 clean hands over by a median 221 BB became 791, while the ones
+    # under rose from 579 to 1060 at a median of 5.00 BB. A seat whose stack
+    # was never read, or whose fall the filters discarded, leaves exactly that
+    # shape -- the hand is short by one commitment -- so this counts the
+    # DEALT seats the money channel never spoke for, and asks whether the
+    # shortfall is the size of a level some other seat stands on.
+    silent = collections.Counter()      # silent dealt seats -> hands under
+    under_gaps = collections.defaultdict(list)
+    explained = collections.Counter()
     for path in paths:
         report = Report(path=path)
         states = list(iter_states(path, report))
@@ -100,7 +110,18 @@ def main(paths, fps, clean_only):
                     continue
                 fixed[n] += good[n] and not good["as read"]
                 broke[n] += good["as read"] and not good[n]
-            gaps.append(room - sums["as read"])
+            short = room - sums["as read"]
+            gaps.append(short)
+            if short > POT_SLACK:
+                spoke = {x.seat for x in c.seats}
+                quiet = sum(1 for st in hand.seats
+                            if st.dealt_in and st.seat not in spoke)
+                silent[min(quiet, 4)] += 1
+                under_gaps[min(quiet, 4)].append(short)
+                levels = {round(x.amount, 2) for x in c.seats}
+                explained["a level another seat stands on"] += any(
+                    abs(short - lv) <= POT_SLACK for lv in levels)
+                explained["one big blind"] += abs(short - 1.0) <= POT_SLACK
             if not good["both"]:
                 left.append(room - sums["both"])
 
@@ -123,6 +144,17 @@ def main(paths, fps, clean_only):
     print(f"as read: {len(over)} over (median {-statistics.median(over):.2f} BB), "
           f"{len(under)} under (median {statistics.median(under):.2f} BB)"
           if over and under else f"as read: {len(over)} over, {len(under)} under")
+    if silent:
+        total_under = sum(silent.values())
+        print()
+        print(f"the {total_under} hands SHORT of the pot, by how many dealt "
+              f"seats the money channel never spoke for:")
+        for n in sorted(silent):
+            g = under_gaps[n]
+            print(f"  {n}{'+' if n == 4 else ' '} silent  {silent[n]:5} hands"
+                  f"  median short {statistics.median(g):6.2f} BB")
+        for k, v in explained.items():
+            print(f"  short by {k}: {v} ({100 * v / total_under:.1f}%)")
     if left:
         lo = [g for g in left if g < -POT_SLACK]
         lu = [g for g in left if g > POT_SLACK]
