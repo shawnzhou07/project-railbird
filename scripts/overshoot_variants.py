@@ -73,6 +73,29 @@ REASONS = (
 )
 
 
+def _whose(shape, floor, seat, seats) -> None:
+    """What ELSE in this hand reads like the floor this seat fell to.
+
+    The stack text is cyan and validated by its "N BB" suffix, so the floor
+    is a real stack line somebody's plate was painted with -- the question
+    is whose. A seat read as its NEIGHBOUR's stack would hold a wrong value
+    steadily for as long as the mix-up lasted and jump back when it ended,
+    which is the shape the series actually have: the floor is backed by
+    four or more reads on 55% of them and something above it comes later on
+    44%.
+    """
+    near = lambda a, b: a and b and abs(a - b) <= max(0.25, 0.01 * b)
+    others = [o for o in seats if o.seat != seat.seat]
+    shape["the floor is another seat's opening stack"] += any(
+        near(floor, o.opening_read) for o in others)
+    shape["the floor is another seat's last read"] += any(
+        near(floor, o.last_read) for o in others)
+    shape["the floor is what this seat's chips were read at"] += bool(
+        near(floor, seat.chips))
+    shape["the floor is a level another seat stands on"] += any(
+        near(floor, o.amount) for o in others)
+
+
 def _why(note: str) -> str:
     for needle, label in REASONS:
         if needle in note:
@@ -238,6 +261,7 @@ def main(paths, fps, clean_only):
                     if x.seat not in c.over_seats or not x.opening_read:
                         continue
                     floor = x.opening_read - x.amount
+                    _whose(shape, floor, x, c.seats)
                     shape["impossible seats"] += 1
                     ratio.append(floor / x.opening_read)
                     support[min(x.floor_support, 4)] += 1
