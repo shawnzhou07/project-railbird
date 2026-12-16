@@ -576,6 +576,22 @@ def _risen(series: list[float | None], hold: int) -> list[int]:
     it came from. Reads are compared to the running MINIMUM rather than to
     the previous reading, so a rise is measured against the lowest the stack
     had got to and not against a neighbouring misread.
+
+    `RISE_TOL` keeps `STACK_TOL` from being the whole test on a big stack: a
+    100 BB stack read as 101 is a damaged glyph, and a pot worth winning is
+    a larger share of a stack than that.
+
+    The index returned is the CORROBORATING read, not the rise itself, and
+    that placement was measured. A record runs sweep to sweep, so the hand
+    that just ended owns the frames showing its pot being AWARDED: that
+    caption is the only reading of the pot a hand which never saw a flop
+    ever gets (`commitments._final_target`), and a record cut before its own
+    showdown reads as a hand that never ended. Cutting at the rise did
+    exactly that -- over 73 artifacts, "players still holding cards with no
+    showdown" went from 1.1% of hands to 10.0%, and the clean count rose
+    anyway (3257 -> 3835), so the signal was right and the placement was one
+    event early. One read later the award has been seen and the next deal
+    has not happened.
     """
     out: list[int] = []
     floor: float | None = None
@@ -586,10 +602,13 @@ def _risen(series: list[float | None], hold: int) -> list[int]:
             floor = v
             continue
         if v > floor * (1 + RISE_TOL) and v > floor + STACK_TOL:
-            after = [w for w in series[i + 1:i + 1 + hold] if w is not None]
-            if (any(abs(w - v) <= max(STACK_TOL, v * RISE_TOL) for w in after)
-                    and not any(w <= floor + STACK_TOL for w in after)):
-                out.append(i)
+            window = [(j, w) for j, w
+                      in enumerate(series[i + 1:i + 1 + hold], start=i + 1)
+                      if w is not None]
+            agrees = [j for j, w in window
+                      if abs(w - v) <= max(STACK_TOL, v * RISE_TOL)]
+            if agrees and not any(w <= floor + STACK_TOL for _, w in window):
+                out.append(agrees[0])
                 floor = v
                 continue
         floor = min(floor, v)
