@@ -856,3 +856,20 @@ def test_the_seats_the_pot_says_are_impossible_are_recorded_either_way():
     assert not out.trusted
     assert out.capped_seats == []
     assert out.over_seats == [2]
+
+
+def test_the_shape_of_the_series_behind_an_amount_is_recorded():
+    """`monotone` keeps a running minimum and discards everything above it,
+    so one read low enough to survive the spike filter sets the floor and
+    throws away every genuine value after it. A floor two reads support,
+    with later reads far above it, is that -- and it is indistinguishable
+    from a real fall once only the amount is kept."""
+    rows = [{1: 200.0}, {1: 200.0}, {1: 3.0}, {1: 3.0},
+            {1: 197.0}, {1: 197.0}, {1: 197.0}]
+    out = C.reconstruct([_table(r) for r in rows], list(range(1, 8)),
+                        dealt_in=[1], sb=T.sb, bb=T.bb, ante=T.ante)
+    one = next(s for s in out.seats if s.seat == 1)
+    assert one.amount == pytest.approx(197.0)      # the floor won
+    assert one.opening_read == pytest.approx(200.0)
+    assert one.last_read == pytest.approx(197.0)
+    assert one.floor_support == 2                  # and only two reads back it

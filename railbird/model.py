@@ -267,6 +267,17 @@ class SeatCommitment:
     # the seat is still playing.
     blank_reads: int = 0
     amount_before_blank: float | None = None
+    # The shape of the raw series `amount` came out of: the first read, the
+    # last one, and how many reads agree with the FLOOR -- the lowest value
+    # the monotone walk settled on, which is `opening_read - amount`.
+    # `monotone` keeps a running minimum and discards everything above it,
+    # so one read low enough to survive the spike filter sets the floor and
+    # throws away every genuine value after it. A floor one or two reads
+    # support, with later reads far above it, is that; a floor dozens of
+    # reads support is a stack that really fell.
+    opening_read: float | None = None
+    last_read: float | None = None
+    floor_support: int = 0
     # `amount` recomputed over the reads up to the last frame this seat was
     # SEEN holding cards. A seat that stands up or sits out mid-hand has its
     # plate collapse to zero, which the stack channel reads as a shove, and

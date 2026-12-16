@@ -38,7 +38,8 @@ import statistics
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from railbird.commitments import POT_SLACK, TARGET_FLOP as FLOP_CAPTION
+from railbird.commitments import (POT_SLACK, RUNG_TOL,
+                                  TARGET_FLOP as FLOP_CAPTION)
 from railbird.replay import Report, iter_states
 from railbird.tracker import track
 
@@ -53,9 +54,14 @@ def variants(seat, over=()):
     both = min(chips, live)
     blank = base if seat.amount_before_blank is None else \
         seat.amount_before_blank
+    net = base
+    if seat.opening_read is not None and seat.last_read is not None:
+        net = max(0.0, seat.opening_read - seat.last_read)
+    settled = base if seat.floor_support >= 2 else net
     return {"as read": base, "chips": chips, "live": live, "both": both,
             "blank": blank,
-            "blank-over": blank if seat.seat in over else base}
+            "blank-over": blank if seat.seat in over else base,
+            "net": net, "settled": settled}
 
 
 REASONS = (
@@ -86,7 +92,16 @@ def main(paths, fps, clean_only):
     # EMPTY -- the documented phantom stack, a seat standing up mid-hand.
     # "blank-over" does the same but only to a seat the POT already says is
     # impossible, which cannot touch a hand that reconciles.
-    per_seat = per_seat + ("blank", "blank-over")
+    # MEASURED AND USELESS: "blank" moved 16 seats in the whole corpus and
+    # won nothing, so the phantom stack is NOT read as zero -- a plate that
+    # empties stops being READ at all, and the series simply skips those
+    # frames. Kept as a row because its being zero is the finding.
+    #
+    # "net" drops the monotone walk and takes first minus last, so a floor
+    # set by one low read cannot throw away every value after it. "settled"
+    # keeps the floor only where two or more reads AGREE with it and falls
+    # back to the last read where they do not.
+    per_seat = per_seat + ("blank", "blank-over", "net", "settled")
     # MEASURED AND DROPPED too: charging a seat first read once its chips
     # were out the top rung won 25 hands and cost 201 (12 and 179 one big
     # blind less). The count says why, as it did for the flop survivors --
@@ -151,6 +166,13 @@ def main(paths, fps, clean_only):
     # not put them back.
     overs = collections.Counter()
     why = collections.Counter()
+    # What an impossible seat's raw series looks like. The fall is measured
+    # to a FLOOR the monotone walk settles on, so how many reads support
+    # that floor, and what came after it, says whether the stack really
+    # fell or one low read threw the rest away.
+    shape = collections.Counter()
+    support = collections.Counter()
+    ratio = []
     # How many seats put money in, short hands against reconciling ones. If
     # the shortfall really is one player's whole contribution going
     # uncounted, the short hands are a seat light.
@@ -212,6 +234,20 @@ def main(paths, fps, clean_only):
             if landed == "over":
                 overs[min(len(c.over_seats), 3)] += 1
                 why[_why(c.note)] += 1
+                for x in c.seats:
+                    if x.seat not in c.over_seats or not x.opening_read:
+                        continue
+                    floor = x.opening_read - x.amount
+                    shape["impossible seats"] += 1
+                    ratio.append(floor / x.opening_read)
+                    support[min(x.floor_support, 4)] += 1
+                    shape["a read above the floor came later"] += (
+                        x.last_read is not None
+                        and x.last_read > floor + RUNG_TOL)
+                    for k in (10, 100):
+                        shape[f"the floor is the opening over {k}"] += (
+                            abs(floor * k - x.opening_read)
+                            <= 0.02 * x.opening_read)
             if c.pot_source == FLOP_CAPTION:
                 flop_seen[landed].append(c.flop_frames)
             marks[landed]["a seat's series had a rise"] += any(
@@ -336,6 +372,18 @@ def main(paths, fps, clean_only):
         print("  why the cap did not put them back:")
         for k, v in why.most_common():
             print(f"    {k}: {v} ({100 * v / n:.1f}%)")
+        if ratio:
+            n = shape["impossible seats"]
+            print(f"  the {n} impossible seats, by the shape of the series:")
+            r = sorted(ratio)
+            print("    floor / opening read, deciles: " + " ".join(
+                f"{r[len(r) * i // 10]:.3f}" for i in range(1, 10)))
+            print("    reads agreeing with the floor: " + "  ".join(
+                f"{k}{'+' if k == 4 else ''}:{100 * support[k] / n:4.1f}%"
+                for k in sorted(support)))
+            for k, v in shape.items():
+                if k != "impossible seats":
+                    print(f"    {k}: {v} ({100 * v / n:.1f}%)")
         print("  what the channel did to the hand, by how it landed:")
         for k in ("reconciling", "short", "over"):
             row = marks[k]

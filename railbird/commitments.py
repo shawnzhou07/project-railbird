@@ -827,6 +827,10 @@ def _record_witnesses(got: SeatCommitment, raw: list[tuple[int, float]],
     """
     if chips is not None:
         got.chips, got.chips_reads = chips
+    values = [v for _, v in raw]
+    got.opening_read, got.last_read = values[0], values[-1]
+    floor = values[0] - got.amount
+    got.floor_support = sum(1 for v in values if abs(v - floor) <= RUNG_TOL)
     blank = [i for i, (_, v) in enumerate(raw) if v <= BLANK]
     got.blank_reads = len(blank)
     if blank:
