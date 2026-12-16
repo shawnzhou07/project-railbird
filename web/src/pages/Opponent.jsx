@@ -7,7 +7,7 @@ import { Battery, Failed, Loading, Pill, Stat } from '../components.jsx'
 
 export default function Opponent() {
   const { id } = useParams()
-  const [tab, setTab] = useState('preflop')
+  const [tab, setTab] = useState('tools')
   const { data, loading, error, reload } = useAsync(() => api.opponent(id), [id])
   if (loading && !data) return <Loading what="Loading opponent" />
   if (error) return <Failed error={error} onRetry={reload} />
@@ -80,11 +80,12 @@ export default function Opponent() {
           player dealt in{stats.excluded.other_table_size
             ? `, though ${stats.excluded.other_table_size} were dealt at other table sizes`
             : ''}.</p>
-        ) : <Battery stats={stats} tab={tab} onTab={setTab} />}
+        ) : <Battery stats={stats} tab={tab} onTab={setTab}
+            subject={p.display_name || '(unnamed)'} />}
 
         {(!!stats.excluded.flagged || !!stats.excluded.not_dealt
           || !!stats.excluded.other_table_size) && (
-          <p className="note"><strong>Excluded:</strong>{' '}
+          <p className="note excl"><strong>Excluded:</strong>{' '}
             {stats.excluded.flagged} flagged hand(s),{' '}
             {stats.excluded.not_dealt} where this seat was not dealt in or the
             deal was never observed, and{' '}
