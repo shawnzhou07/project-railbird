@@ -92,9 +92,9 @@ export const POSTFLOP = [
     rows: [
       { label: 'CBet Turn', key: 'cbet_turn' },
       { label: 'Donk', key: 'donk_flop' },
-      { label: 'Fold to Donk', key: null, why: VS_DONK() },
-      { label: 'Call Donk', key: null, why: VS_DONK() },
-      { label: 'Raise Donk', key: null, why: VS_DONK() },
+      { label: 'Fold to Donk', key: 'fold_donk_flop' },
+      { label: 'Call Donk', key: 'call_donk_flop' },
+      { label: 'Raise Donk', key: 'raise_donk_flop' },
       // PT4 names a float for the street whose bet was CALLED; we name it
       // for the street the float was BET on. Same stat, shifted one street,
       // so the mapping is deliberate and said again in the tooltip.
@@ -106,8 +106,10 @@ export const POSTFLOP = [
     title: ' ',
     rows: [
       { label: 'Check Raise', key: 'checkraise_flop' },
-      { label: '3Bet Check Raise', key: null, why: VS_CR() },
-      { label: 'Call Check Raise', key: null, why: VS_CR() },
+      // PT4 calls the re-raise of a check-raise a 3bet; we call it a
+      // reraise. Same flag.
+      { label: '3Bet Check Raise', key: 'raise_cr_flop' },
+      { label: 'Call Check Raise', key: 'call_cr_flop' },
       { label: 'Fold to Check Raise', key: 'fold_cr_flop' },
       { label: 'Fold to Flop Float Bet', key: null, why: VS_FLOAT() },
       { label: 'Fold to Turn Float Bet', key: null, why: VS_FLOAT() },
@@ -142,27 +144,39 @@ function VS_FLOAT() {
     + 'faced it is not stored as its own opportunity.'
 }
 
-// Which of our street stats are NOT already in the PT4 grid above, per
-// street, so a street tab can show its whole battery.
-export const STREET_EXTRA = {
-  flop: ['saw_flop', 'bet_flop', 'fold_flop', 'fold_bet_flop', 'call_bet_flop',
-    'raise_bet_flop', 'af_flop', 'afq_flop', 'bet_size_flop'],
-  turn: ['saw_turn', 'bet_turn', 'fold_turn', 'fold_cbet_turn', 'call_cbet_turn',
-    'raise_cbet_turn', 'fold_bet_turn', 'call_bet_turn', 'raise_bet_turn',
-    'fold_raise_turn', 'donk_turn', 'checkraise_turn', 'fold_cr_turn',
-    'probe_turn', 'dcbet_turn', 'af_turn', 'afq_turn', 'bet_size_turn'],
-  river: ['saw_river', 'cbet_river', 'bet_river', 'fold_river', 'fold_cbet_river',
-    'call_cbet_river', 'raise_cbet_river', 'fold_bet_river', 'call_bet_river',
-    'raise_bet_river', 'fold_raise_river', 'donk_river', 'float_river',
-    'checkraise_river', 'fold_cr_river', 'probe_river', 'dcbet_river',
-    'af_river', 'afq_river', 'bet_size_river'],
+// A street tab shows the PT4 grid where there is one, and then every other
+// stat this build reports for that street. Derived rather than listed: a
+// stat added to `db/battery.py` appears by itself, which a hand-written list
+// of keys does not do.
+export function streetKeys(by, street) {
+  const placedKeys = placed()
+  return Object.keys(by).filter((k) => isStreet(k, street) && !placedKeys.has(k)
+    && !k.startsWith('cnt_') && !k.startsWith('path_'))
 }
+
+export function isStreet(key, street) {
+  return key === `saw_${street}` || key.endsWith(`_${street}`)
+}
+
+export const STREETS = ['flop', 'turn', 'river']
 
 // The showdown and money family. PT4 keeps most of it in the header band; the
 // rest sits under it on the Tools tab rather than getting a tab of its own,
 // because the popup has no sixth tab.
 export const SHOWDOWN = ['won_hand', 'saw_showdown', 'wtsd', 'won_sd',
-  'won_wsf', 'bb_100']
+  'won_wsf', 'bb_100', 'af_all', 'afq_all', 'af_post', 'afq_post']
+
+// Every key the layout above places somewhere. Anything the server reports
+// and this list does not hold is shown on the Tools tab under "everything
+// else", so a stat added to `db/battery.py` can never silently disappear
+// from the page for want of an entry here.
+export function placed() {
+  const keys = new Set([...SHOWDOWN, ...PREFLOP_EXTRA])
+  for (const r of PREFLOP_ROWS) if (r.key) keys.add(r.key)
+  for (const c of POSTFLOP) for (const r of c.rows) if (r.key) keys.add(r.key)
+  for (const h of HEADER) if (h.key) keys.add(h.key)
+  return keys
+}
 
 // PT4's position columns, built out of ours.
 //

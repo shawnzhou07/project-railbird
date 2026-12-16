@@ -367,6 +367,7 @@ function columns(rows, n) {
 // Closed by default: it is provenance, read once, and it was drowning the
 // numbers it was there to qualify.
 function Notes({ stats, tabSpec }) {
+  const counts = tabSpec ? tabSpec.stats.filter((s) => s.kind === 'count') : []
   return (
     <details className="prov">
       <summary>How these numbers are made, and what they exclude</summary>
@@ -397,6 +398,19 @@ function Notes({ stats, tabSpec }) {
               <tr key={reason}>
                 <td className="dim">{labels.join(', ')}</td>
                 <td className="dim">{reason}</td>
+              </tr>
+            ))}
+          </tbody></table>
+        </>
+      )}
+      {!!counts.length && (
+        <>
+          <h4 className="blocked-h">Provenance counts</h4>
+          <table className="pt4"><tbody>
+            {counts.map((s) => (
+              <tr key={s.key}>
+                <th title={s.note}>{s.label}</th>
+                <td className="num"><Val stat={s} /></td>
               </tr>
             ))}
           </tbody></table>
@@ -535,8 +549,34 @@ function Tools({ stats, by, spec }) {
         ))}
       </div>
 
+      <Leftovers stats={stats} by={by} />
       <RawPositions positions={stats.positions} />
       <Notes stats={stats} tabSpec={spec.showdown} />
+    </>
+  )
+}
+
+// Whatever the server reports that PT4's layout has no cell for. A stat
+// added to `db/battery.py` turns up here rather than vanishing, which is the
+// failure mode of pinning a layout to a hand-written list of keys.
+function Leftovers({ stats, by }) {
+  const placed = PT4.placed()
+  // Counts are left out on purpose: they are provenance -- how many of a
+  // rate's numerators came from which channel -- and they are gathered in
+  // the disclosure at the foot of the tab, where the rest of the
+  // provenance lives.
+  const rest = Object.keys(by).filter((k) => !placed.has(k)
+    && by[k].kind !== 'count'
+    && !PT4.STREETS.some((st) => PT4.isStreet(k, st)))
+  if (!rest.length) return null
+  return (
+    <>
+      <h3 className="pt4-band">Everything else this build reports</h3>
+      <div className="pt4-grid three">
+        {columns(pick(by, rest), 3).map((rows, i) => (
+          <PairGrid key={i} rows={rows} by={by} />
+        ))}
+      </div>
     </>
   )
 }
@@ -573,7 +613,7 @@ function Street({ street, stats, by, spec }) {
 
       <h3 className="pt4-band">{label}</h3>
       <div className="pt4-grid three">
-        {columns(pick(by, PT4.STREET_EXTRA[street] || []), 3).map((rows, i) => (
+        {columns(pick(by, PT4.streetKeys(by, street)), 3).map((rows, i) => (
           <PairGrid key={i} rows={rows} by={by} />
         ))}
       </div>
