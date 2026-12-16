@@ -196,6 +196,7 @@ def main(paths, fps, clean_only):
     shape = collections.Counter()
     support = collections.Counter()
     ratio = []
+    rooms = collections.defaultdict(list)
     # How many seats put money in, short hands against reconciling ones. If
     # the shortfall really is one player's whole contribution going
     # uncounted, the short hands are a seat light.
@@ -254,9 +255,24 @@ def main(paths, fps, clean_only):
             mutes[landed][min(len(mute), 3)] += 1
             tardies[landed][min(len(tardy), 3)] += 1
             marks[landed]["hands"] += 1
+            # How much room the target leaves for voluntary money at all. A
+            # hand whose award caption was never read is checked against the
+            # dead money alone, and then every paying seat is "impossible"
+            # and the hand overshoots by whatever was really bet. That is a
+            # TARGET fault wearing the overshoot's clothes, and it would
+            # explain the 31% of them carrying three or more impossible
+            # seats. Reported by outcome so the two can be told apart.
+            rooms[landed].append(room)
             if landed == "over":
                 overs[min(len(c.over_seats), 3)] += 1
                 why[_why(c.note)] += 1
+                gap = sums["as read"] - room
+                stacks = [x.opening_read for x in c.seats if x.opening_read]
+                shape["the overshoot IS one seat's whole opening stack"] += \
+                    any(abs(gap - v) <= 0.02 * v for v in stacks)
+                shape["the overshoot is one impossible seat's amount"] += any(
+                    abs(gap - x.amount) <= 0.25 for x in c.seats
+                    if x.seat in c.over_seats)
                 for x in c.seats:
                     if x.seat not in c.over_seats or not x.opening_read:
                         continue
@@ -396,9 +412,17 @@ def main(paths, fps, clean_only):
         print("  why the cap did not put them back:")
         for k, v in why.most_common():
             print(f"    {k}: {v} ({100 * v / n:.1f}%)")
+        print("  room the target leaves for voluntary money, by outcome:")
+        for k in ("reconciling", "short", "over"):
+            g = sorted(rooms[k])
+            if len(g) >= 10:
+                print(f"    {k:12} {len(g):5} hands  median "
+                      f"{g[len(g) // 2]:7.2f} BB  deciles " + " ".join(
+                          f"{g[len(g) * i // 10]:.1f}" for i in range(1, 10)))
         if ratio:
             n = shape["impossible seats"]
-            print(f"  the {n} impossible seats, by the shape of the series:")
+            print(f"  the {n} impossible seats, by the shape of the series "
+                  f"(the two overshoot lines are per HAND):")
             r = sorted(ratio)
             print("    floor / opening read, deciles: " + " ".join(
                 f"{r[len(r) * i // 10]:.3f}" for i in range(1, 10)))
