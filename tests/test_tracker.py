@@ -1397,12 +1397,15 @@ def test_the_disc_before_the_deal_is_the_last_hand_s_button():
     assert flickery.button_seat == 2, flickery.button_seat
 
     # A span too short to vote on and a span the disc was rarely legible in
-    # are different things, and the frame floor was asked of both. Here the
-    # hand runs 60 frames past the deal -- no late-deal tail -- and the disc
-    # is legible in three of them, every one seat 2. MEASURED: 69 of the 303
-    # records whose post-deal span was refused read ONE seat and were turned
-    # down on frame count alone, at a median of 4 readable frames in records
-    # of 139.
+    # ARE different things, and the frame floor is asked of both -- which is
+    # wrong in principle and right in practice. Splitting them (the span must
+    # cover BUTTON_HOLD_S, two agreeing reads inside it are enough) was built
+    # and REVERTED on its own A/B over a frozen 70-artifact subset: clean 2773
+    # against 2774, button audit 2427 hands against 2415. A disc read three
+    # times in 139 frames is often read WRONG, so believing it makes new
+    # contradictions as fast as it clears old ones. docs/stats.md 41.6.
+    #
+    # This pins the refusal, so that rebuilding it fails here first.
     rare = [_table(T1, pot=14.0, dealer=1, board=FLOP + ["2d", "9s"],
                    seats=_lit_seats(9, 2))] * 40
     rare += [_table(T1, pot=3.3, dealer=1, board=[],
@@ -1415,18 +1418,7 @@ def test_the_disc_before_the_deal_is_the_last_hand_s_button():
                     seats=_lit_seats(9, 3))] * 37
     seldom = build_hands(table_sessions(_states(rare), "vid", fps=fps)[0],
                          fps=fps)[1]
-    assert seldom.button_seat == 2, seldom.button_seat
-
-    # One read is still a misread: two agreeing is the table, the same floor
-    # presence uses.
-    once = list(rare)
-    once[120] = _table(T1, pot=3.3, dealer=None, board=[],
-                       seats=_lit_seats(9, 9))
-    once[121] = _table(T1, pot=3.3, dealer=None, board=[],
-                       seats=_lit_seats(9, 9))
-    lone = build_hands(table_sessions(_states(once), "vid", fps=fps)[0],
-                       fps=fps)[1]
-    assert lone.button_seat == 1, lone.button_seat
+    assert seldom.button_seat == 1, seldom.button_seat
 
     # It is unanimity, not a modal: a post-deal span holding TWO candidates is
     # a choice between reads, which was measured and refuted (8e17081), so it

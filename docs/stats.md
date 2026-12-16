@@ -4224,3 +4224,60 @@ rule it measures reports the rule.
 Nothing about the decision changed here, so the A/B in flight (ce661a4
 against its parent 80faefb, over a frozen 70-artifact subset) still measures
 41.4 and is the number that says whether to keep it.
+
+### 41.6 The split frame floor is REVERTED: A/B says it buys nothing
+
+Measured properly this time -- both commits over the SAME frozen 70-artifact
+subset (the two artifacts written mid-ingest excluded), same interpreter, one
+commit apart, `clean_census.py`, which replays the tracker rather than reading
+the stored records:
+
+    rule                                   clean    button hands   button sole
+    41.4, the split floor (ce661a4)         2773            2427           982
+    its parent (80faefb)                    2774            2415           983
+
+So it costs one clean hand and puts TWELVE more onto the button fault. Every
+other row moved by 1 to 5 hands, which is tie-break noise in which read wins a
+vote, and nothing spread.
+
+Reverted. What is worth keeping is the reason, because it generalises: those
+twelve hands are newly BELIEVED thin reads that then contradicted a
+neighbour. A disc read three times in a 139-frame record is often read wrong,
+so believing it creates fresh contradictions about as fast as it clears old
+ones. "The disc was read and we refused it" is not, on its own, an argument
+that the read was right.
+
+That is now the third refuted attempt on this surface (8e17081 the post-deal
+modal, 6fa5006 the two-frame settle, this), and they fail the same way:
+**nothing that rests on the record's own reads alone can improve this button,
+because the reads are what is thin.** The remaining 215 of 303 records -- two
+or three different seats read after the deal -- are worse on that measure, not
+better, so a vote among them is not the next thing to try.
+
+What has not been tried is evidence from outside the record. The rules give
+one: the disc advances exactly one occupied seat, so given the previous hand's
+button exactly ONE seat is legal, and asking whether THAT seat appears among
+this record's post-deal reads is a prediction the pixels can refute, not a
+preference between candidates. It is also the audit's own rule, so a hand
+repaired that way is corroborated by construction and the audit's later
+agreement with it means nothing -- which is a real cost and has to be written
+on the hand, not forgotten. Worth one measured attempt; not worth shipping
+unmeasured.
+
+An earlier reading of this change -- "the sole rate got worse, 7.9% -> 14.5%"
+-- came from the growing corpus, and is WITHDRAWN. It was entirely the two
+mid-ingest artifacts: on the frozen subset the same commit gives 2427/982
+against 2415/983. Do not measure a continuity change against an artifact that
+is still being written.
+
+### 41.7 Where the button work stands
+
+Shipped and kept: blame localisation on a step-0 pair (38), the gap-tolerant
+settle (41, +2 clean, principled and free), one rule in one place (41.5).
+Shipped and reverted: the split frame floor (41.6).
+Refuted earlier, on `BUTTON_HOLD_S` itself: the two-frame settle, the
+post-deal modal.
+Open, in order of what the census says is left: the 215 multi-candidate
+records (hostile to any vote), the 57 two-deal records (a boundary problem,
+not a button one), 22 records where the disc was never read after the deal at
+all (a detector problem).

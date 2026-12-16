@@ -1383,6 +1383,18 @@ def post_deal_button(tables: list[TableState], fps: float
     documented failure mode out: where the deal is detected late the tail is
     a handful of frames and can hold the NEXT hand's disc, and a handful does
     not reach two seconds of reads.
+
+    That floor asks one question of two different things -- a SPAN too short
+    to vote on, and a span the disc was rarely legible in -- and separating
+    them was built, shipped and REVERTED. MEASURED, A/B over a frozen
+    70-artifact subset one commit apart: clean 2773 against 2774, and the
+    button audit carrying TWELVE more hands, 2427 against 2415. It buys
+    nothing and it is not free, and the twelve say why: a disc read a handful
+    of times is often read WRONG, so believing those reads makes fresh
+    contradictions with the neighbours about as fast as it clears old ones.
+    Do not rebuild it. Treat "believe the thin read" as refuted for any
+    variant with nothing but the read behind it; a test pins the refusal
+    (docs/stats.md 41.6).
     """
     deals = sorted(_deal_indices(_lit_series(tables)))
     from_deal = tables[deals[0]:] if deals else tables
@@ -1393,16 +1405,14 @@ def post_deal_button(tables: list[TableState], fps: float
     readable = len(reads) - reads.count(None)
     if len(settled) == 1 and readable >= hold:
         return next(iter(settled)), "settled after the deal", readable, settled
-    if len(distinct) == 1 and (readable >= hold or
-                               (len(from_deal) >= hold
-                                and readable >= PRESENCE_MIN_FRAMES)):
+    if len(distinct) == 1 and readable >= hold:
         return (next(iter(distinct)), "one seat, never contradicted",
                 readable, settled)
     if not distinct:
         why = "the disc was never read after the deal at all"
     elif len(distinct) == 1:
-        why = (f"one seat, but only {readable} reads in a span of "
-               f"{len(from_deal)} (needs {hold} of either)")
+        why = (f"one seat, but only {readable} readable frames in a span "
+               f"of {len(from_deal)} (needs {hold})")
     elif readable < hold:
         why = f"{len(distinct)} seats and only {readable} readable frames"
     else:
