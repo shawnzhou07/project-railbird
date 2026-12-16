@@ -58,15 +58,36 @@ def sole_position(hand):
     return breaks == {"position"}
 
 
-def settles(tables, fps):
-    """Did the disc settle after the deal, the way `_hand` asks it to?"""
+def post_deal(tables, fps):
+    """What `_hand` sees of the disc after this record's own deal.
+
+    Returns (settled, why, readable, distinct) where `settled` is whether the
+    record keeps the post-deal read at all -- BOTH the tests `_hand` applies,
+    the consecutive settle and the gap-tolerant unanimity -- and `why` names
+    the reason it does not, since that is what says which repair is left.
+    """
     deals = sorted(_deal_indices(_lit_series(tables)))
     from_deal = tables[deals[0]:] if deals else tables
     hold = _frames(BUTTON_HOLD_S, fps)
-    seen = {b for b in _stable_buttons([t.dealer_seat for t in from_deal], hold)
-            if b is not None}
-    readable = sum(1 for t in from_deal if t.dealer_seat is not None)
-    return len(seen) == 1 and readable >= hold
+    reads = [t.dealer_seat for t in from_deal]
+    seen = {b for b in _stable_buttons(reads, hold) if b is not None}
+    distinct = {r for r in reads if r is not None}
+    readable = len(reads) - reads.count(None)
+    if (len(seen) == 1 or len(distinct) == 1) and readable >= hold:
+        return True, "settled", readable, len(distinct)
+    if not distinct:
+        why = "the disc was never read after the deal at all"
+    elif len(distinct) == 1 and readable < hold:
+        why = f"one seat, but only {readable} readable frames (needs {hold})"
+    elif readable < hold:
+        why = f"several seats and only {readable} readable frames"
+    else:
+        why = f"{len(distinct)} seats read after the deal, no run of {hold}"
+    return False, why, readable, len(distinct)
+
+
+def settles(tables, fps):
+    return post_deal(tables, fps)[0]
 
 
 def main(paths, fps=8.0):
@@ -74,6 +95,8 @@ def main(paths, fps=8.0):
     sole = collections.Counter()
     lengths = collections.defaultdict(list)
     localised = collections.Counter()
+    unsettled = collections.Counter()
+    unsettled_frames = collections.defaultdict(list)
     pairs = 0
 
     for path in paths:
@@ -115,6 +138,14 @@ def main(paths, fps=8.0):
                     kind = "two deals in one record (it covers two hands)"
                 elif not settles(tables_a, fps) or not settles(tables_b, fps):
                     kind = "the disc never settled after the deal"
+                    # And WHY it did not, per record, because the four
+                    # reasons want four different repairs and only one of
+                    # them is about the vote.
+                    for t in (tables_a, tables_b):
+                        ok, why, readable, _ = post_deal(t, fps)
+                        if not ok:
+                            unsettled[why] += 1
+                            unsettled_frames[why].append(readable)
                 elif nxt in {t.dealer_seat for t in tables_b}:
                     kind = "the right seat WAS read as the disc, and outvoted"
                 else:
@@ -149,6 +180,13 @@ def main(paths, fps=8.0):
           "POSITION.\n`local` counts pairs where exactly one of the two is "
           "corroborated from outside,\nso the audit now costs one hand rather "
           "than two.")
+    if unsettled:
+        print(f"\nWhy the post-deal span was not kept, per RECORD "
+              f"({sum(unsettled.values())} records):")
+        print(f"{'reason':<52} {'records':>8} {'median readable':>16}")
+        for why, n in unsettled.most_common():
+            print(f"  {why:<50} {n:8d} "
+                  f"{statistics.median(unsettled_frames[why]):16.0f}")
 
 
 if __name__ == "__main__":
