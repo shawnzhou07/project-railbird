@@ -99,6 +99,46 @@ def _whose(shape, floor, seat, seats) -> None:
         near(floor, seat.chips))
     shape["the floor is a level another seat stands on"] += any(
         near(floor, o.amount) for o in others)
+    # And the sharper version of the same question. "Some other seat" is
+    # weak evidence with eight others to choose from, so ask whether it is
+    # the seat NEXT to this one, which is what a misregistered window would
+    # produce: every plate read one chair along.
+    order = sorted(o.seat for o in seats)
+    i = order.index(seat.seat)
+    by_seat = {o.seat: o for o in seats}
+    for shift, name in ((1, "the next seat"), (-1, "the previous seat")):
+        o = by_seat[order[(i + shift) % len(order)]]
+        shape[f"the floor is {name}'s opening stack"] += bool(
+            near(floor, o.opening_read))
+
+
+def _rotated(c, near) -> int:
+    """Whether EVERY impossible seat in this hand fell to its neighbour's
+    stack, in the same direction.
+
+    A seat plate is found by geometry relative to the window, so a window
+    whose extents are misread for part of the span maps every plate one
+    chair along: every seat is then read as its neighbour, every seat shows
+    a large fall, and the pot calls all of them impossible at once. That is
+    the shape of the 34.7% of overshooting hands carrying three or more
+    impossible seats, which `MAX_CAPPED` refuses outright -- and it is a
+    claim about the FRAME rather than about any one stack, so it predicts
+    the whole ring moves together. One seat matching its neighbour is a
+    coincidence; all of them matching the same way is a mechanism.
+    """
+    impossible = [x for x in c.seats
+                  if x.seat in c.over_seats and x.opening_read]
+    if len(impossible) < 2:
+        return 0
+    order = sorted(x.seat for x in c.seats)
+    by_seat = {x.seat: x for x in c.seats}
+    for shift in (1, -1):
+        if all(near(x.opening_read - x.amount,
+                    by_seat[order[(order.index(x.seat) + shift)
+                                  % len(order)]].opening_read)
+               for x in impossible):
+            return shift
+    return 0
 
 
 def _why(note: str) -> str:
@@ -209,6 +249,13 @@ class Census:
         self.mutes = collections.defaultdict(collections.Counter)
         self.tardies = collections.defaultdict(collections.Counter)
         self.flop_seen = collections.defaultdict(list)
+        # How the hands of each recording landed. The overshoot was measured
+        # once at very different rates in two of four recordings, and
+        # `docs/capture.md` says recording quality is driven by table
+        # windows being CLIPPED at the capture edge -- so if what is left
+        # concentrates in a few recordings it is a capture fault and no
+        # amount of code will reach it.
+        self.by_recording = collections.defaultdict(collections.Counter)
 
     # ---- saving and merging ----------------------------------------
     #
@@ -257,7 +304,7 @@ class Census:
                             target[self._key(key)] += n
         return self
 
-    def add(self, c, nxt=None):
+    def add(self, c, nxt=None, recording="?"):
         """Tally one hand's commitments. `nxt` is the next record's, if any."""
         self.hands += 1
         base = c.dead if c.pot_base is None else c.pot_base
@@ -290,6 +337,7 @@ class Census:
         self.tardies[landed][min(len(tardy), 3)] += 1
         self.marks[landed]["hands"] += 1
         self.rooms[landed].append(room)
+        self.by_recording[recording][landed] += 1
         self._airless(landed, c, room, base, sums["as read"], nxt)
         if landed == "over":
             self._over(c, room, sums["as read"])
@@ -348,6 +396,10 @@ class Census:
         self.why[_why(c.note)] += 1
         self.room_by_over[min(len(c.over_seats), 3)].append(room)
         gap = money - room
+        near = lambda a, b: a and b and abs(a - b) <= max(0.25, 0.01 * b)
+        rot = _rotated(c, near)
+        self.shape["every impossible seat fell to its neighbour's stack"] += \
+            bool(rot)
         stacks = [x.opening_read for x in c.seats if x.opening_read]
         self.shape["the overshoot IS one seat's whole opening stack"] += \
             any(abs(gap - v) <= 0.02 * v for v in stacks)
@@ -457,9 +509,25 @@ class Census:
                 print(f"    {k:12} " + "  ".join(
                     f"{name} {v} ({100 * v / n:.1f}%)"
                     for name, v in row.items() if name != "hands"))
+        self._report_recordings()
         if self.award:
             print("  airless preflop hands against the next record's "
                   f"captions: {dict(self.award)}")
+
+    def _report_recordings(self):
+        rows = []
+        for name, row in self.by_recording.items():
+            n = sum(row.values())
+            if n >= 20:
+                rows.append((row["over"] / n, n, name, row))
+        if not rows:
+            return
+        rows.sort(reverse=True)
+        print(f"  how each of the {len(rows)} recordings with 20+ hands "
+              "landed, worst overshoot first:")
+        for frac, n, name, row in rows:
+            print(f"    {str(name)[:16]:16} {n:5} hands  over {100 * frac:5.1f}%"
+                  f"  reconciling {100 * row['reconciling'] / n:5.1f}%")
 
     def _report_short(self):
         total = sum(self.silent.values())
@@ -575,9 +643,9 @@ def walk(paths, fps):
             if c is None or c.pot_target is None or not c.seats:
                 continue
             nxt = built[i + 1].commitments if i + 1 < len(built) else None
-            every.add(c, nxt)
+            every.add(c, nxt, video_id)
             if hand.validity == "ok":
-                clean.add(c, nxt)
+                clean.add(c, nxt, video_id)
         clean.recordings += 1
         every.recordings += 1
         # To stderr and flushed, so a run stopped at a time limit still says
