@@ -62,11 +62,8 @@ export default function Opponent() {
                 before the first frame"</span></td></tr>
           )}
         </tbody></table>
-        <p className="note">Rates are over <strong>clean hands only</strong>,
-        and the denominator is printed beside each one. {p.flagged} flagged
-        hand(s) are excluded and counted rather than dropped: occlusion clusters
-        by table and seat, so a rate quoted without its exclusions is biased
-        exactly where it matters.</p>
+        <p className="note">Clean hands only, with the denominator beside
+        each rate. {p.flagged} flagged hand(s) excluded.</p>
       </section>
 
       <section className="card">
@@ -122,11 +119,9 @@ export default function Opponent() {
             </tbody>
           </table>
         )}
-        <p className="note">Most recent first, by when the recording was made
-        and then by position within it. The times are offsets into the video, so
-        a session can be found again by scrubbing there. More than one seat in a
-        single session shows in red: a player's seat is fixed for a session, so
-        two means either a geometry misread or a bad merge.</p>
+        <p className="note">Most recent first; times are offsets into the
+        recording. Two seats in one session show in red, which means a misread
+        or a bad merge.</p>
       </section>
 
       <section className="card">
@@ -146,9 +141,8 @@ export default function Opponent() {
           </tbody>
         </table>
         <p className="note">These raw reads were clustered into one person.
-        This is the audit trail for the identity itself — if two names here are
-        not the same player, every number above is wrong, and this is where that
-        shows.</p>
+        If two names here are not the same player, every number above is
+        wrong.</p>
       </section>
 
       <section className="card">

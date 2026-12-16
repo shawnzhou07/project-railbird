@@ -50,8 +50,8 @@ export default function Sessions() {
       {!sessions.length ? (
         <section className="card empty-state">
           <p>No sessions yet.</p>
-          <p className="note">Ingest a screen recording and it appears here,
-          named by when you played it rather than by its filename.</p>
+          <p className="note">Ingest a screen recording and it appears
+          here.</p>
           <Link className="btn" to="/ingest">Ingest a recording</Link>
         </section>
       ) : (
@@ -153,12 +153,9 @@ export default function Sessions() {
               </tbody>
             </table>
           </section>
-          <p className="note">Newest first by when the session was
-          <em> played</em> — read from the recording's own metadata, not from
-          when it was ingested. <strong>tables</strong> is how many were open
-          at once, which is what multi-tabling means; where a second line says
-          “N played”, a table was changed, so more tables were seen over the
-          session than were ever on screen together.</p>
+          <p className="note">Newest first, by when the session was played.
+          <em> tables</em> is how many were open at once; “N played” beneath it
+          means tables were changed during the session.</p>
         </>
       )}
     </>

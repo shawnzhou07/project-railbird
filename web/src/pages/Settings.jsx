@@ -82,22 +82,18 @@ export default function Settings() {
           <tr><th>Evidence crops</th>
             <td>{data.crops} <span className="dim">PNG</span></td></tr>
         </tbody></table>
-        <p className="note">Recordings are kept so a session can be re-parsed
-        as the CV improves — a hand that came back flagged today may read
-        cleanly later, and that is only possible while the footage is still
-        here.</p>
+        <p className="note">Recordings are kept so a session can be
+        re-parsed as the CV improves.</p>
       </section>
 
       <section className="card">
         <h2>Rebuild from notes</h2>
         <p>Replays every recording's stored frames and reloads the database.
-        <strong> No video is read</strong>, so this is seconds per recording
-        rather than hours: everything after the frame — hand boundaries,
-        actions, the money channel, opponent identity — is worked out again
-        from what the parse already wrote down.</p>
+        No video is read, so this is seconds per recording rather than
+        hours.</p>
         <p className="note">Use it after a change to how hands or statistics
-        are worked out. A change to how the <em>pixels</em> are read needs a
-        re-parse instead, from the session itself.</p>
+        are worked out. A change to how the pixels are read needs a re-parse
+        instead, from the session itself.</p>
         <button className="btn" type="button" onClick={startRebuild}
           disabled={rebuilding}>
           {rebuilding ? 'Rebuilding…' : 'Rebuild from notes'}</button>
@@ -124,11 +120,10 @@ export default function Settings() {
         <p>Deletes <strong>everything</strong>: the database, every parse
         artifact, every evidence crop, and all {data.uploads} stored
         recording(s) ({gb(data.upload_bytes)}).</p>
-        <p className="note">This cannot be undone. The recordings go too — if
-        you want to keep them, copy them out of{' '}
-        <span className="mono">{data.data_dir}/uploads</span> first. Manual
-        identity decisions and opponent notes are user data and normally
-        survive a rebuild; a reset removes those as well.</p>
+        <p className="note">This cannot be undone, and it takes manual
+        identity decisions and opponent notes with it. To keep the recordings,
+        copy them out of{' '}
+        <span className="mono">{data.data_dir}/uploads</span> first.</p>
         <form className="reset-form" onSubmit={reset}>
           <input type="text" value={confirm} autoComplete="off"
             placeholder="type RESET" onChange={(e) => setConfirm(e.target.value)} />

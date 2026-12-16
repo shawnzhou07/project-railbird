@@ -12,7 +12,7 @@ export default function Ingest() {
 
   const { data, reload } = useAsync(() => api.sessions(), [])
   // The rate is served, not written in below, because it has moved once
-  // already and left stale numbers behind in this very paragraph.
+  // already and left stale numbers behind in the copy.
   const { data: settings } = useAsync(() => api.settings(), [])
   const fps = settings?.ingest_fps
   const running = (data?.sessions || []).filter(
@@ -97,14 +97,10 @@ export default function Ingest() {
         {queued?.rejected?.map((r) => (
           <p className="err" key={r.filename}>{r.filename}: {r.error}</p>))}
         <p className="note">A file, or a folder of them. Nothing is copied:
-        each recording is registered at the path it already occupies and
-        parsed there, so a sitting of multi-gigabyte files costs nothing to
-        ingest beyond the parse itself. In Finder, right-click the folder,
-        hold Option and choose “Copy as Pathname”. The same thing from a
-        terminal is <code>railbird ingest /path/to/folder</code>.</p>
-        <p className="note">A parse that dies picks up from the frames it
-        already read, so an interrupted recording costs the remainder rather
-        than the whole thing.</p>
+        each recording is parsed where it already sits. In Finder, right-click
+        the folder, hold Option and choose “Copy as Pathname”. From a terminal
+        this is <code>railbird ingest /path/to/folder</code>. An interrupted
+        parse resumes from the frames it already read.</p>
       </section>
 
       <section className="card">
@@ -119,35 +115,13 @@ export default function Ingest() {
         {rejected.map((r) => (
           <p className="err" key={r.filename}>{r.filename}: {r.error}</p>
         ))}
-        <p className="note">Pick as many recordings as you like — a sitting is
-        usually several files. They upload together and parse one after
-        another; a file that cannot be read reports itself and the rest still
-        go.</p>
         <p className="note">Uploading copies every file into the data
-        directory before the first frame is read, so a whole sitting is often
-        too large for one request. If the recordings are already on this
-        machine, ingest them where they are instead — the box above.</p>
-        <p className="note">Sampling is fixed at {fps ? `${fps} fps` : 'one rate'} and
-        there is nothing to choose. It runs at about 0.34x realtime —
-        roughly three hours per hour of footage, deliberately slow. The rate was 2 fps, which costs 12, and it
-        was raised after measuring two recordings at 2, 4 and 8: finding more
-        actions was never the reason, and 8 fps finds only 7% more of them. It
-        is that at 8 fps each action lands in a frame of its own, so the order
-        of play within a street stops being ambiguous — 32 ambiguous actions at
-        2 fps, none at 8 — and hands stop being cut in the wrong places, which
-        is what let positions be assigned at all.</p>
-        <p className="note">No rate sees everything, and preflop does not
-        improve with the rate: roughly half the players dealt into a hand are
-        still never witnessed acting at 8 fps, and most blind posts are never
-        read. Those are limits of the detectors, not of the sampling. Treat the
-        action list as a lower bound — where money can be read off the stacks
-        instead, hands say so.</p>
-        <p className="note">Opponents are always linked across tables and
-        across recordings, so the same player is one identity wherever they
-        turn up.</p>
-        <p className="note">The recording is kept on disk so a session can be
-        re-parsed as the CV improves. Delete them under{' '}
-        <Link to="/settings">settings</Link>.</p>
+        directory first, so a whole sitting is usually too large for one
+        request. Prefer the box above. Sampling is fixed at{' '}
+        {fps ? `${fps} fps` : 'one rate'} and runs at about 0.34x realtime.</p>
+        <p className="note">Opponents are linked across tables and recordings.
+        Recordings are kept on disk so a session can be re-parsed later; delete
+        them under <Link to="/settings">settings</Link>.</p>
       </section>
 
       <section className="card">
@@ -162,8 +136,7 @@ export default function Ingest() {
               <Bar value={s.progress} />
             </div>
           ))}
-        <p className="note">Parsing continues if you navigate away; it is a
-        background job writing progress to the session row.</p>
+        <p className="note">Parsing continues if you navigate away.</p>
       </section>
     </>
   )

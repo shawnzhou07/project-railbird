@@ -482,3 +482,7 @@ Report real hit rates. Do not add heuristics to cover detection misses
 before the miss rate has been measured and understood.
 The database is derived. If you find yourself writing a migration to
 preserve parsed data, stop — rebuild from JSONL instead.
+UI copy is kept short. Before writing or editing any user-visible string in
+`web/` or any `note`/`caveat` served by the API, read `docs/writing.md` and
+hold to its budgets: one sentence under a control, three in a disclosure.
+Explanation of why the system works this way goes in `docs/`, not on screen.

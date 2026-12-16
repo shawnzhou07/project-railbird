@@ -32,11 +32,8 @@ export default function Opponents() {
             onChange={(e) => setDraft(e.target.value)} />
           {draft && <button className="btn ghost" onClick={() => setDraft('')}>clear</button>}
         </div>
-        <p className="note">Matches the resolved name <em>and</em> every raw
-        read behind it, so an opponent is findable by the name they use even
-        when a plate OCR'd as <code>Fish_S1ayer88</code>. Identities resolve
-        across every recording, so one row is one person however many sessions
-        they appear in.</p>
+        <p className="note">Matches the resolved name and every raw read
+        behind it. One row is one person across every recording.</p>
       </section>
 
       {error ? <Failed error={error} onRetry={reload} />
@@ -75,10 +72,7 @@ export default function Opponents() {
                   ))}
                 </tbody>
               </table>
-              <p className="note">Sorted by hands faced, which is the order
-              worth working through: resolving the few opponents who make up
-              most of the volume is the whole job, and the long tail can stay
-              unresolved without hurting anything.</p>
+              <p className="note">Sorted by hands faced.</p>
             </section>
           )}
     </>

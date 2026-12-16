@@ -63,21 +63,18 @@ export default function Hero() {
             : ''}.</p>
         ) : <Battery stats={stats} tab={tab} onTab={setTab} subject="me" />}
 
-        {/* Moved into a disclosure for the same reason the per-stat notes
-            were: it is read once and it was standing between the reader and
-            the numbers. Not dropped -- a rate quoted without its exclusions
-            is biased exactly where occlusion clusters. */}
+        {/* In a disclosure: read once, and it was standing between the
+            reader and the numbers. Not dropped -- a rate quoted without its
+            exclusions is biased exactly where occlusion clusters. */}
         <details className="prov">
-          <summary>What is excluded, and where my seat was not found</summary>
+          <summary>What is excluded</summary>
           <p className="note"><strong>Where my seat was not found.</strong>{' '}
             {stats.missing_note}</p>
           <p className="note"><strong>Excluded:</strong>{' '}
             {stats.excluded.flagged} flagged hand(s),{' '}
             {stats.excluded.no_hero} clean hand(s) whose hero seat was never
             established, and {stats.excluded.other_table_size} at a table size
-            other than {stats.table_size_label}. Counted, never dropped —
-            occlusion clusters by table and seat, so unstated exclusions bias
-            exactly the figures these are for.</p>
+            other than {stats.table_size_label}.</p>
           <p className="note">{stats.subject_note}</p>
         </details>
       </section>

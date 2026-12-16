@@ -30,11 +30,9 @@ export default function Shape() {
     <>
       <section className="card">
         <h1>Pot shape</h1>
-        <p className="note">What kind of pots these were, how big they got and
-        how often a flop came down. None of it names a player or attributes a
-        raise to anybody, which is why it covers more hands than the opponent
-        statistics do — and why it is the one page here that does not go dark
-        with identity resolution off.</p>
+        <p className="note">What kind of pots these were, how big they got
+        and how often a flop came down. Nothing here names a player, so it
+        covers more hands than the opponent statistics do.</p>
 
         {sessions.length > 1 && (
           <div className="filters">

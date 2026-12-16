@@ -35,13 +35,10 @@ export class ErrorBoundary extends Component {
       <section className="card danger">
         <h2>This page stopped rendering</h2>
         <p className="err-box mono">{String(this.state.error.message || this.state.error)}</p>
-        <p className="note">The usual cause is the server and the built page
-        being out of step — one of them restarted or was rebuilt and the other
-        was not, so a field the page expects is missing from the API. Restart
-        the server, or rebuild <span className="mono">web/</span>, and
-        reload.</p>
-        <p className="note">Nothing is wrong with your data: this is the page,
-        not the parse. The other pages still work.</p>
+        <p className="note">Usually the server and the built page are out of
+        step. Restart the server, or rebuild{' '}
+        <span className="mono">web/</span>, and reload. Your data is
+        fine.</p>
       </section>
     )
   }
@@ -370,25 +367,20 @@ function Notes({ stats, tabSpec }) {
   const counts = tabSpec ? tabSpec.stats.filter((s) => s.kind === 'count') : []
   return (
     <details className="prov">
-      <summary>How these numbers are made, and what they exclude</summary>
+      <summary>How these numbers are made</summary>
       {!!tabSpec && !!tabSpec.note && <p className="note">{tabSpec.note}</p>}
-      <p className="note"><strong>Never a bare percentage.</strong> The counts
-      beside each value are the sample it came from — left is the rate, right
-      is <code>made / opportunities</code>. A value greys out below the hands
-      it would need for even a ±{Math.round(100 * stats.half_width)} point 95%
-      interval at that stat&apos;s typical rate.</p>
+      <p className="note">Beside each rate is <code>made /
+      opportunities</code>. A value greys out below the sample it would need
+      for a ±{Math.round(100 * stats.half_width)} point 95% interval.</p>
       <p className="note"><strong>Lower bounds.</strong> {stats.caveat}</p>
       <p className="note"><strong>Position.</strong> {stats.position_note}
         {!!stats.positions.unpositioned && (
           <> {stats.positions.unpositioned} seat-hand(s) carry no position and
           are absent from the split.</>
         )}</p>
-      <p className="note"><strong>PT4&apos;s position columns.</strong> Ours is
-      seats off the button over the ring that was actually dealt, which is
-      right at any ring size but unnamed. The button, the cutoff and the two
-      blinds are the same chair at any size; the two seats inside the cutoff
-      are read as middle position and anything further out as early. Columns
-      are summed as counts, never as an average of percentages.</p>
+      <p className="note"><strong>Position columns.</strong> Seats off the
+      button over the ring actually dealt. The two seats inside the cutoff are
+      middle position, anything further out early.</p>
       <p className="note">{stats.size_note}</p>
       {!!tabSpec && !!tabSpec.blocked.length && (
         <>
