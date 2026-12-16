@@ -4206,3 +4206,21 @@ occupied seat, so exactly one seat is legal, and asking whether THAT seat was
 read is a prediction rather than a preference), but it borrows the audit's own
 rule to set a value the audit then confirms, so it is a separate change and a
 separate measurement, not this one.
+
+### 41.5 One rule, one place
+
+41.3 caught the census carrying a copy of the settle test and reporting the
+old rule after the tracker's changed. The copy was fixed; the duplication was
+not, so 41.4 landed and the census again reported the rule as it had been --
+"one seat, but only 4 readable frames (needs 16)" on records the tracker had
+by then started keeping. Twice is a pattern, and the pattern is the copy.
+
+`tracker.post_deal_button` is now the only place the question is asked. It
+returns the seat, the reason it could not be read, how many frames read a
+disc, and the settled set `_validity` counts; `_hand` and
+`scripts/unexplained_census.py` both call it. A census that duplicates the
+rule it measures reports the rule.
+
+Nothing about the decision changed here, so the A/B in flight (ce661a4
+against its parent 80faefb, over a frozen 70-artifact subset) still measures
+41.4 and is the number that says whether to keep it.

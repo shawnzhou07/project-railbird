@@ -1307,6 +1307,109 @@ def _presence(reads, boards, final_board: int, truncated: bool
     return flop, turn, river, show
 
 
+def post_deal_button(tables: list[TableState], fps: float
+                     ) -> tuple[int | None, str, int, set[int]]:
+    """The disc this record's OWN frames show, after its own deal.
+
+    Returns (seat, why, readable, settled): `seat` is None where the
+    post-deal span cannot be believed and the caller must fall back, `why`
+    names the reason it cannot, `readable` is how many frames of the span
+    read a disc at all, and `settled` is the set of values that held for
+    BUTTON_HOLD_S -- two of those mean two hands in one record, which is the
+    RECORD fault `_validity` reports and not a choice to be made here.
+
+    The reason is returned rather than logged because it is the ranking for
+    the work left: the four shapes it distinguishes want four different
+    repairs, and `scripts/unexplained_census.py` counts them. That script
+    calls THIS function -- it used to carry its own copy of the rule, and
+    twice reported the old rule after this one changed (docs/stats.md 41.3).
+
+    The button is read from the frames at and after this hand's DEAL, not
+    from the whole record. A record begins at the sweep -- that is where
+    hand_boundaries places it, because a hand begins when the previous
+    hand's board is cleared -- and the disc does not move until the cards go
+    out, so every frame before the deal legitimately shows the PREVIOUS
+    hand's button. Taking the modal over all of them lets a long pre-deal
+    span outvote the hand's own disc, and the record then reads the button
+    one seat behind: exactly the "same button in two consecutive hands"
+    signature the audit refuses in pairs, 532 pairs of which only 23 are
+    one hand counted twice.
+
+    `_validity`'s settled-button COUNT was taught this already; the button
+    the record keeps was not, which is the half that reaches positions and
+    every positional stat.
+
+    Where no deal was observed the whole record is used, as before: there is
+    then nothing to say which reads are stale.
+    Taken from the post-deal span ONLY WHERE THAT SPAN CAN BE VOTED ON, and
+    the guard is not a precaution -- it is a measured repair. Without it this
+    cost 221 clean hands: bisected over 23 recordings, the button audit went
+    from 1309 hands / 523 sole to 1697 / 751 and the clean count from 1089 to
+    868, while hole cards held at 1192 and merely lost 109 SOLE hands to the
+    button co-occurring with them. A fault spreading into hands it never
+    touched is the signature of a thinner, noisier read, not of a changed
+    one: where the deal is detected late the tail is a handful of frames and
+    can hold the NEXT hand's disc, which reads as no movement against the
+    following record and refuses both hands of the pair.
+
+    So the hand's own disc is believed when it SETTLES after the deal -- one
+    value, held for BUTTON_HOLD_S, over a span with that many readable
+    frames in it -- and otherwise the modal over the whole record stands, as
+    it did before any of this. Two settled values mean two hands in one
+    record, which the RECORD fault below reports; there is nothing to choose
+    between them here.
+    A gap is not a change. `_stable_buttons` asks for `hold` CONSECUTIVE
+    frames reading one seat, and an unread frame breaks that run exactly as
+    a different seat would -- so a disc read thirty times, all of them the
+    same seat, with a blank frame every few, never settles, and the record
+    falls back to the modal over its stale pre-deal frames. `_runs` steps
+    over gaps for this very reason ("the button is occluded by the dealing
+    animation at precisely the frame it moves, so treating a gap as a change
+    invents the transitions being looked for") and the settle test was not
+    taught it.
+
+    MEASURED (`scripts/unexplained_census.py`, 70 artifacts): of the 304
+    step-0 pairs that nothing else explains, 201 -- two thirds, 139 hands
+    whose only demoting fault is this one -- are a post-deal span that never
+    settled. So the unanimous case is added BESIDE the settle, not in place
+    of it: where every readable frame after the deal names one seat and
+    there are BUTTON_HOLD_S worth of them, that seat is the hand's disc.
+
+    It is deliberately unanimity rather than a modal over the span. A plain
+    post-deal modal was measured and refuted (8e17081: 2 clean hands lost, 14
+    refusals added), and it fails differently -- it picks a winner between
+    two candidates, where this cannot be wrong unless the span holds no
+    disagreement at all. The `readable >= hold` floor is what keeps the
+    documented failure mode out: where the deal is detected late the tail is
+    a handful of frames and can hold the NEXT hand's disc, and a handful does
+    not reach two seconds of reads.
+    """
+    deals = sorted(_deal_indices(_lit_series(tables)))
+    from_deal = tables[deals[0]:] if deals else tables
+    hold = _frames(BUTTON_HOLD_S, fps)
+    reads = [t.dealer_seat for t in from_deal]
+    settled = {b for b in _stable_buttons(reads, hold) if b is not None}
+    distinct = {r for r in reads if r is not None}
+    readable = len(reads) - reads.count(None)
+    if len(settled) == 1 and readable >= hold:
+        return next(iter(settled)), "settled after the deal", readable, settled
+    if len(distinct) == 1 and (readable >= hold or
+                               (len(from_deal) >= hold
+                                and readable >= PRESENCE_MIN_FRAMES)):
+        return (next(iter(distinct)), "one seat, never contradicted",
+                readable, settled)
+    if not distinct:
+        why = "the disc was never read after the deal at all"
+    elif len(distinct) == 1:
+        why = (f"one seat, but only {readable} reads in a span of "
+               f"{len(from_deal)} (needs {hold} of either)")
+    elif readable < hold:
+        why = f"{len(distinct)} seats and only {readable} readable frames"
+    else:
+        why = f"{len(distinct)} seats read after the deal, no run of {hold}"
+    return None, why, readable, settled
+
+
 def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
           truncated_end: bool, fps: float = 1.0, hero_seated: bool = True) -> Hand:
     start, end = g[0].frame, g[-1].frame
@@ -1354,97 +1457,12 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
     elif truncated_start and deals:
         truncated_start = False
 
-    # The button is read from the frames at and after this hand's DEAL, not
-    # from the whole record. A record begins at the sweep -- that is where
-    # hand_boundaries places it, because a hand begins when the previous
-    # hand's board is cleared -- and the disc does not move until the cards go
-    # out, so every frame before the deal legitimately shows the PREVIOUS
-    # hand's button. Taking the modal over all of them lets a long pre-deal
-    # span outvote the hand's own disc, and the record then reads the button
-    # one seat behind: exactly the "same button in two consecutive hands"
-    # signature the audit refuses in pairs, 532 pairs of which only 23 are
-    # one hand counted twice.
-    #
-    # `_validity`'s settled-button COUNT was taught this already; the button
-    # the record keeps was not, which is the half that reaches positions and
-    # every positional stat.
-    #
-    # Where no deal was observed the whole record is used, as before: there is
-    # then nothing to say which reads are stale.
-    # Taken from the post-deal span ONLY WHERE THAT SPAN CAN BE VOTED ON, and
-    # the guard is not a precaution -- it is a measured repair. Without it this
-    # cost 221 clean hands: bisected over 23 recordings, the button audit went
-    # from 1309 hands / 523 sole to 1697 / 751 and the clean count from 1089 to
-    # 868, while hole cards held at 1192 and merely lost 109 SOLE hands to the
-    # button co-occurring with them. A fault spreading into hands it never
-    # touched is the signature of a thinner, noisier read, not of a changed
-    # one: where the deal is detected late the tail is a handful of frames and
-    # can hold the NEXT hand's disc, which reads as no movement against the
-    # following record and refuses both hands of the pair.
-    #
-    # So the hand's own disc is believed when it SETTLES after the deal -- one
-    # value, held for BUTTON_HOLD_S, over a span with that many readable
-    # frames in it -- and otherwise the modal over the whole record stands, as
-    # it did before any of this. Two settled values mean two hands in one
-    # record, which the RECORD fault below reports; there is nothing to choose
-    # between them here.
-    # A gap is not a change. `_stable_buttons` asks for `hold` CONSECUTIVE
-    # frames reading one seat, and an unread frame breaks that run exactly as
-    # a different seat would -- so a disc read thirty times, all of them the
-    # same seat, with a blank frame every few, never settles, and the record
-    # falls back to the modal over its stale pre-deal frames. `_runs` steps
-    # over gaps for this very reason ("the button is occluded by the dealing
-    # animation at precisely the frame it moves, so treating a gap as a change
-    # invents the transitions being looked for") and the settle test was not
-    # taught it.
-    #
-    # MEASURED (`scripts/unexplained_census.py`, 70 artifacts): of the 304
-    # step-0 pairs that nothing else explains, 201 -- two thirds, 139 hands
-    # whose only demoting fault is this one -- are a post-deal span that never
-    # settled. So the unanimous case is added BESIDE the settle, not in place
-    # of it: where every readable frame after the deal names one seat and
-    # there are BUTTON_HOLD_S worth of them, that seat is the hand's disc.
-    #
-    # It is deliberately unanimity rather than a modal over the span. A plain
-    # post-deal modal was measured and refuted (8e17081: 2 clean hands lost, 14
-    # refusals added), and it fails differently -- it picks a winner between
-    # two candidates, where this cannot be wrong unless the span holds no
-    # disagreement at all. The `readable >= hold` floor is what keeps the
-    # documented failure mode out: where the deal is detected late the tail is
-    # a handful of frames and can hold the NEXT hand's disc, and a handful does
-    # not reach two seconds of reads.
-    from_deal = tables[deals[0]:] if deals else tables
-    hold = _frames(BUTTON_HOLD_S, fps)
-    reads = [t.dealer_seat for t in from_deal]
-    settled_buttons = {b for b in _stable_buttons(reads, hold) if b is not None}
-    unanimous = {r for r in reads if r is not None}
-    readable = sum(1 for r in reads if r is not None)
-    # A SPAN too short to vote on and a span the disc was rarely legible in
-    # are two different things, and `readable >= hold` was being asked of
-    # both. The guard it implements protects against exactly one of them:
-    # "where the deal is detected late the TAIL is a handful of frames and can
-    # hold the NEXT hand's disc". That is a statement about how much record
-    # follows the deal, not about how often the disc could be read in it.
-    #
-    # MEASURED (`scripts/unexplained_census.py`, 72 artifacts, 303 records
-    # whose post-deal span was not kept): 69 read ONE seat after the deal and
-    # were refused for frame count alone, at a median of 4 readable frames in
-    # a record whose median length is 139. The disc was not contradicted
-    # there; it was just rarely legible, and the fallback -- the modal over
-    # the whole record, pre-deal sweep included -- answers with the PREVIOUS
-    # hand's seat, which is the step-0 signature the audit then refuses.
-    #
-    # So the floor is asked of the span and the reads separately: the span
-    # must still cover BUTTON_HOLD_S, which keeps the late-deal tail out, and
-    # within it two reads agreeing and none disagreeing is the table (the same
-    # two-reads discipline as PRESENCE_MIN_FRAMES). A single read is still a
-    # misread.
-    span_covers_hold = len(from_deal) >= hold
-    if len(settled_buttons) == 1 and readable >= hold:
-        button_seat = next(iter(settled_buttons))
-    elif len(unanimous) == 1 and (readable >= hold or (
-            span_covers_hold and readable >= PRESENCE_MIN_FRAMES)):
-        button_seat = next(iter(unanimous))
+    # One question, asked in one place: `post_deal_button` below, which the
+    # census calls too. A copy of this rule living in the measuring script is
+    # how two changes to it came back unmeasured (docs/stats.md 41.3, 41.5).
+    kept, _, _, settled_buttons = post_deal_button(tables, fps)
+    if kept is not None:
+        button_seat = kept
     else:
         button_seat, _ = _modal([t.dealer_seat for t in tables])
     max_seats, _ = _modal([t.max_seats for t in tables if t.max_seats])
