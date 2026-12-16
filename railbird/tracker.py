@@ -154,6 +154,17 @@ BUTTON_HOLD_S = 2.0
 # median it also rejects a TWO-frame misread. Kept well under the shortest
 # plausible preflop so a genuine new hand is never missed.
 BOARD_CLEAR_HOLD_S = 3.0
+# How long a grown stack must hold to count as a pot awarded rather than a
+# misread, and by how much it must have grown. The fraction is there because
+# the stack read is OCR of small text and a 100 BB stack read as 101 is a
+# damaged glyph, not a win; a pot worth winning is a double-digit fraction of
+# a stack. RUNG_TOL beside it keeps a SHORT stack from being grown by
+# rounding.
+STACK_HOLD_S = 3.0
+RISE_TOL = 0.02
+# In big blinds, the same floor `commitments.RUNG_TOL` uses on the same
+# reads: below it a difference is rounding on the plate, not money.
+STACK_TOL = 0.25
 # How far past a record's own last frame to look for the felt clearing, and
 # how many of its last frames must agree about the board before that sweep is
 # accepted as this hand's ending. See the note beside `swept` in `_hand`.
@@ -539,6 +550,52 @@ def _lit_series(tables: list[TableState]) -> list[int]:
     return _median3(counted)
 
 
+def _stack_series(tables: list[TableState]) -> dict[int, list[float | None]]:
+    """Each seat's stack per frame, with unread frames left as None.
+
+    An unread frame is NOT carried over, unlike the lit count and the board:
+    those are carried because a missing reading there reads as a positive
+    statement (nobody holding cards, empty felt) and a stack has no such
+    default. A gap is simply a gap, and `_risen` steps over it.
+    """
+    out: dict[int, list[float | None]] = {}
+    for i, t in enumerate(tables):
+        for st in t.seats:
+            row = out.setdefault(st.seat, [None] * len(tables))
+            row[i] = st.stack
+    return out
+
+
+def _risen(series: list[float | None], hold: int) -> list[int]:
+    """Indices where this stack grew and HELD the higher value.
+
+    The rise has to stick, for the same reason the board clearing does: a
+    misread pops straight back, and this corpus has stack reads an order of
+    magnitude out. So a rise counts when a later read agrees with it within
+    `RISE_TOL` and nothing inside the holding window falls back to the level
+    it came from. Reads are compared to the running MINIMUM rather than to
+    the previous reading, so a rise is measured against the lowest the stack
+    had got to and not against a neighbouring misread.
+    """
+    out: list[int] = []
+    floor: float | None = None
+    for i, v in enumerate(series):
+        if v is None:
+            continue
+        if floor is None:
+            floor = v
+            continue
+        if v > floor * (1 + RISE_TOL) and v > floor + STACK_TOL:
+            after = [w for w in series[i + 1:i + 1 + hold] if w is not None]
+            if (any(abs(w - v) <= max(STACK_TOL, v * RISE_TOL) for w in after)
+                    and not any(w <= floor + STACK_TOL for w in after)):
+                out.append(i)
+                floor = v
+                continue
+        floor = min(floor, v)
+    return out
+
+
 def _deal_indices(lit: list[int]) -> set[int]:
     """Frames at which cards were dealt: the lit count can only FALL within a
     hand, because folding is irreversible, so a rise of DEAL_RISE is a deal.
@@ -643,6 +700,34 @@ def hand_boundaries(obs: list[Observation], *,
     for i in range(1, len(lit)):
         if lit[i] - lit[i - 1] >= DEAL_RISE:
             reasons[obs[i].frame].append(f"seats dealt in {lit[i - 1]}->{lit[i]}")
+
+    # Also primary, and the one channel none of the signals above reads: the
+    # STACKS. A seat's stack can only fall while a hand is being played --
+    # chips leave it to the middle and nothing comes back until a pot is
+    # awarded -- so a stack seen to GROW, and hold the higher value, is a
+    # hand that has just ended. The same shape of rule as "folding is
+    # irreversible" above, on an independent reading.
+    #
+    # Every way a stack can grow is a between-hands event, which is what
+    # makes this safe to believe: a pot awarded, a top-up (GG will not let
+    # one happen mid-hand), or a different player taking the chair. None of
+    # them can occur while cards are out, so a boundary at a rise cannot
+    # land inside a hand.
+    #
+    # Why it was added (docs/stats.md 41): the money channel refuses a third
+    # of flag-free hands for summing to MORE than the pot caption, and the
+    # strongest discriminator over nine measurement rounds is that those
+    # hands contain a stack that grew -- 77% of them against 40% of the
+    # hands that reconcile and 23% of those that come up short, and 46% of
+    # them contain TWO such seats against 3%. Two seats growing means two
+    # pots awarded, which cannot happen inside one hand. Charging each seat
+    # only what it had committed before its own stack grew was measured
+    # first and REFUSED (it wins 3 hands and costs 54): trimming the seats
+    # while the pot target still spans both hands leaves the hand short. The
+    # record has to be cut, not the money.
+    for seat, series in _stack_series([o.table for o in obs]).items():
+        for i in _risen(series, _frames(STACK_HOLD_S, fps)):
+            reasons[obs[i].frame].append(f"seat {seat}'s stack grew")
 
     # Corroborating only, never on its own. On a table where every hand folds
     # preflop, the pot after an uncalled bet is returned and the pot at the next

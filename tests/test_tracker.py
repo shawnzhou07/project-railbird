@@ -1752,3 +1752,36 @@ def test_a_record_that_never_saw_a_deal_contradicts_nothing():
     middle = [o for o in three[1].occlusions if o.region == "button"]
     assert not middle, [o.cost for o in middle]
     print("button audit             ok (no deal, no contradiction)")
+
+
+def test_a_stack_that_grows_and_holds_starts_a_hand():
+    """A stack only falls while a hand is played -- chips leave it for the
+    middle and nothing comes back until a pot is awarded -- so a stack seen
+    to grow and HOLD the higher value is a hand that has just ended. Every
+    way a stack can grow (a pot won, a top-up, a new player in the chair) is
+    a between-hands event, so the boundary cannot land inside a hand."""
+    from railbird.tracker import _risen
+
+    # 100 -> 97 as it bets, then the pot comes back and stays.
+    assert _risen([100.0, 97.0, 97.0, 130.0, 130.0, 130.0], 3) == [3]
+    # A single misread frame, which this corpus has in quantity.
+    assert _risen([100.0, 97.0, 8300.0, 97.0, 97.0], 3) == []
+    # A gap in the reading is a gap, not a fall: the rise is still seen.
+    assert _risen([100.0, 97.0, None, 130.0, None, 130.0], 3) == [3]
+    # A damaged glyph on a big stack: 100 read as 101 is not a pot.
+    assert _risen([100.0, 100.0, 101.0, 101.0, 101.0], 3) == []
+
+
+def test_a_grown_stack_is_a_boundary_the_other_signals_missed():
+    """The stacks are a channel no other boundary signal reads, which is why
+    this was added: the hands whose money overshoots the pot are the hands
+    containing a grown stack, 77% against 40%."""
+    stacks = (100.0, 97.0, 97.0, 130.0, 130.0, 130.0)
+    rows = [_table(T1, seats=[_seat(1, "a", v, lit=True),
+                              _seat(2, "b", 100.0, lit=True)], dealer=None)
+            for v in stacks]
+    s = table_sessions(_states(rows), "vid")[0]
+    bounds = hand_boundaries(s.observations)
+    assert [b.frame for b in bounds] == [4], \
+        [(b.frame, b.reasons) for b in bounds]
+    assert any("stack grew" in r for r in bounds[0].reasons)
