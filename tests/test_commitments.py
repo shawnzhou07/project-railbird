@@ -826,3 +826,33 @@ def test_a_street_opens_on_its_smallest_caption_not_its_median():
     assert flop.pot_base == pytest.approx(8.1)
     assert flop.pot_target == pytest.approx(12.0)
     assert flop.trusted, flop.note
+
+
+def test_an_empty_plate_is_not_a_short_stack():
+    """A seat that stands up has its plate collapse to nothing, and the fall
+    is read as a shove. What it actually put in is what it put in while it
+    still had chips in front of it, which is recorded separately -- a stack
+    read EMPTY is a thing a live seat's stack cannot be."""
+    rows = [{1: 100.0, 2: 200.0}, {1: 97.0, 2: 197.0}, {1: 97.0, 2: 197.0},
+            {1: 97.0, 2: 0.0}, {1: 97.0, 2: 0.0}, {1: 97.0, 2: 0.0}]
+    out = C.reconstruct([_table(r) for r in rows], list(range(1, 7)),
+                        dealt_in=[1, 2], sb=T.sb, bb=T.bb, ante=T.ante)
+    two = next(s for s in out.seats if s.seat == 2)
+    assert two.amount == pytest.approx(200.0)
+    assert two.blank_reads == 3
+    assert two.amount_before_blank == pytest.approx(3.0)
+    one = next(s for s in out.seats if s.seat == 1)
+    assert one.blank_reads == 0 and one.amount_before_blank is None
+
+
+def test_the_seats_the_pot_says_are_impossible_are_recorded_either_way():
+    """`capped_seats` names only the ones a repair succeeded on, so without
+    this there is no way to ask why an overshooting hand was refused."""
+    out = _frames([(DEAD3, (), {1: 99, 2: 200, 3: 79}),
+                   (DEAD3, (), {1: 99, 2: 200, 3: 79}),
+                   (DEAD3, (), {1: 99, 2: 5, 3: 76}),
+                   (DEAD3, (), {1: 99, 2: 5, 3: 76}),
+                   (8.1, FLOP, {1: 99, 2: 5, 3: 76})])
+    assert not out.trusted
+    assert out.capped_seats == []
+    assert out.over_seats == [2]

@@ -256,6 +256,17 @@ class SeatCommitment:
     # nothing".
     chips: float | None = None
     chips_reads: int = 0
+    # Reads at or below BLANK -- an empty plate, not a short stack -- and
+    # the commitment measured over the reads BEFORE the first of them. A
+    # seat that stands up has its plate collapse to nothing and the fall is
+    # read as a shove; what it actually put in is what it put in while it
+    # still had chips in front of it. Distinct from `amount_live`, which
+    # cuts at the plate going dark and was measured to cost more hands than
+    # it wins when applied to every seat: this one applies only to a seat
+    # whose stack was read EMPTY, which is a thing a stack cannot be while
+    # the seat is still playing.
+    blank_reads: int = 0
+    amount_before_blank: float | None = None
     # `amount` recomputed over the reads up to the last frame this seat was
     # SEEN holding cards. A seat that stands up or sits out mid-hand has its
     # plate collapse to zero, which the stack channel reads as a shove, and
@@ -379,6 +390,11 @@ class Commitments:
     # it because it was read plenty -- just late. The hand is then short by
     # that seat's whole commitment, and nothing else about it looks wrong.
     late_open: list[int] = field(default_factory=list)
+    # Seats in for more than the pot ever held, recorded whether or not
+    # `_cap` managed to put them back. `capped_seats` names only the ones a
+    # repair succeeded on, so without this there is no way to ask why the
+    # overshooting hands were refused.
+    over_seats: list[int] = field(default_factory=list)
     # How many frames of this record show a three-card board, and the most
     # board cards it ever showed. A hand checked against "the caption on the
     # first frame showing a flop" is checked against a street this record

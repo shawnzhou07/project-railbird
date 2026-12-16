@@ -43,15 +43,35 @@ from railbird.replay import Report, iter_states
 from railbird.tracker import track
 
 
-def variants(seat):
-    """This seat's amount under each repair: as read, chips, live, both."""
+def variants(seat, over=()):
+    """This seat's amount under each repair."""
     base = seat.amount
     chips = base
     if seat.chips is not None and base > seat.chips + POT_SLACK:
         chips = seat.chips
     live = base if seat.amount_live is None else seat.amount_live
     both = min(chips, live)
-    return {"as read": base, "chips": chips, "live": live, "both": both}
+    blank = base if seat.amount_before_blank is None else \
+        seat.amount_before_blank
+    return {"as read": base, "chips": chips, "live": live, "both": both,
+            "blank": blank,
+            "blank-over": blank if seat.seat in over else base}
+
+
+REASONS = (
+    ("no level it was seen at reconciles", "one impossible seat, no level fits"),
+    ("which is a hand this channel misread", "three or more impossible seats"),
+    ("commitments miss the pot", "no seat is impossible; the sum is just high"),
+    ("fewer than two preflop frames", "too few frames"),
+    ("no pot caption", "no caption"),
+)
+
+
+def _why(note: str) -> str:
+    for needle, label in REASONS:
+        if needle in note:
+            return label
+    return note.split(";")[0][:60] or "(no note)"
 
 
 def main(paths, fps, clean_only):
@@ -62,6 +82,11 @@ def main(paths, fps, clean_only):
     # on 18% of RECONCILING hands against 24% of short ones, so it is not
     # what separates them. Do not rebuild it.
     per_seat = ("as read", "chips", "live", "both")
+    # "blank" charges a seat only what it put in before its plate was read
+    # EMPTY -- the documented phantom stack, a seat standing up mid-hand.
+    # "blank-over" does the same but only to a seat the POT already says is
+    # impossible, which cannot touch a hand that reconciles.
+    per_seat = per_seat + ("blank", "blank-over")
     # MEASURED AND DROPPED too: charging a seat first read once its chips
     # were out the top rung won 25 hands and cost 201 (12 and 179 one big
     # blind less). The count says why, as it did for the flop survivors --
@@ -121,6 +146,11 @@ def main(paths, fps, clean_only):
     # (`repaired`) rests on the filter having picked the right value, so if
     # the short hands are full of them the fall was simply mis-measured.
     marks = collections.defaultdict(collections.Counter)
+    # The overshooting hands are now the whole of the problem. How many
+    # seats the pot calls impossible, and what `_cap` said when it could
+    # not put them back.
+    overs = collections.Counter()
+    why = collections.Counter()
     # How many seats put money in, short hands against reconciling ones. If
     # the shortfall really is one player's whole contribution going
     # uncounted, the short hands are a seat light.
@@ -159,7 +189,7 @@ def main(paths, fps, clean_only):
                 seats += 1
                 with_chips += s.chips_reads > 0
                 with_live += s.amount_live is not None
-                v = variants(s)
+                v = variants(s, c.over_seats)
                 for n in per_seat:
                     sums[n] += v[n]
                     if n != "as read" and abs(v[n] - v["as read"]) > 1e-9:
@@ -179,6 +209,9 @@ def main(paths, fps, clean_only):
             mutes[landed][min(len(mute), 3)] += 1
             tardies[landed][min(len(tardy), 3)] += 1
             marks[landed]["hands"] += 1
+            if landed == "over":
+                overs[min(len(c.over_seats), 3)] += 1
+                why[_why(c.note)] += 1
             if c.pot_source == FLOP_CAPTION:
                 flop_seen[landed].append(c.flop_frames)
             marks[landed]["a seat's series had a rise"] += any(
@@ -295,6 +328,14 @@ def main(paths, fps, clean_only):
                 print(f"    {k:12} " + "  ".join(
                     f"{i}{'+' if i == 3 else ''}:{100 * row[i] / n:4.0f}%"
                     for i in sorted(row)))
+        print("  OVERSHOOTING hands, seats in for more than the whole pot:")
+        n = sum(overs.values())
+        for k in sorted(overs):
+            print(f"    {k}{'+' if k == 3 else ' '} impossible  {overs[k]:5}"
+                  f"  ({100 * overs[k] / n:4.1f}%)")
+        print("  why the cap did not put them back:")
+        for k, v in why.most_common():
+            print(f"    {k}: {v} ({100 * v / n:.1f}%)")
         print("  what the channel did to the hand, by how it landed:")
         for k in ("reconciling", "short", "over"):
             row = marks[k]

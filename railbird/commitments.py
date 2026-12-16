@@ -106,6 +106,13 @@ POT_SLACK = 0.6
 # three bad reads, it is a record this channel has misunderstood.
 MAX_CAPPED = 2
 
+# BB. A stack read at or below this is an EMPTY plate rather than a short
+# stack: GG paints no chips for a seat that has stood up or been sat out,
+# and the smallest live stack at these stakes is orders of magnitude above
+# it. A real all-in leaves the seat with nothing too -- which is why what is
+# recorded off this is a candidate and not a verdict.
+BLANK = 0.05
+
 # How many frames into the span a seat's first stack read may land before
 # the fall measured from it is a fall from an unknown opening. Two is the
 # smallest number that tolerates the plate not being read on the very first
@@ -820,6 +827,11 @@ def _record_witnesses(got: SeatCommitment, raw: list[tuple[int, float]],
     """
     if chips is not None:
         got.chips, got.chips_reads = chips
+    blank = [i for i, (_, v) in enumerate(raw) if v <= BLANK]
+    got.blank_reads = len(blank)
+    if blank:
+        other = _commitment(got.seat, raw[:blank[0]])
+        got.amount_before_blank = other.amount if other is not None else 0.0
     if live is None:
         return
     trimmed = [(f, v) for f, v in raw if f <= live]
@@ -912,6 +924,7 @@ def _cap(out: Commitments, target: float, base: float,
     """
     room = target - base
     impossible = [s for s in out.seats if s.amount > room + POT_SLACK]
+    out.over_seats = [s.seat for s in impossible]
     if not impossible:
         return False, ""
     say = (f"seat {impossible[0].seat} is in for {impossible[0].amount:.2f} BB "
