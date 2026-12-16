@@ -1396,6 +1396,38 @@ def test_the_disc_before_the_deal_is_the_last_hand_s_button():
                            fps=fps)[1]
     assert flickery.button_seat == 2, flickery.button_seat
 
+    # A span too short to vote on and a span the disc was rarely legible in
+    # are different things, and the frame floor was asked of both. Here the
+    # hand runs 60 frames past the deal -- no late-deal tail -- and the disc
+    # is legible in three of them, every one seat 2. MEASURED: 69 of the 303
+    # records whose post-deal span was refused read ONE seat and were turned
+    # down on frame count alone, at a median of 4 readable frames in records
+    # of 139.
+    rare = [_table(T1, pot=14.0, dealer=1, board=FLOP + ["2d", "9s"],
+                   seats=_lit_seats(9, 2))] * 40
+    rare += [_table(T1, pot=3.3, dealer=1, board=[],
+                    seats=_lit_seats(9, 2))] * 60
+    rare += [_table(T1, pot=3.3, dealer=None, board=[],
+                    seats=_lit_seats(9, 9))] * 20
+    rare += [_table(T1, pot=3.3, dealer=2, board=[],
+                    seats=_lit_seats(9, 9))] * 3
+    rare += [_table(T1, pot=9.0, dealer=None, board=FLOP,
+                    seats=_lit_seats(9, 3))] * 37
+    seldom = build_hands(table_sessions(_states(rare), "vid", fps=fps)[0],
+                         fps=fps)[1]
+    assert seldom.button_seat == 2, seldom.button_seat
+
+    # One read is still a misread: two agreeing is the table, the same floor
+    # presence uses.
+    once = list(rare)
+    once[120] = _table(T1, pot=3.3, dealer=None, board=[],
+                       seats=_lit_seats(9, 9))
+    once[121] = _table(T1, pot=3.3, dealer=None, board=[],
+                       seats=_lit_seats(9, 9))
+    lone = build_hands(table_sessions(_states(once), "vid", fps=fps)[0],
+                       fps=fps)[1]
+    assert lone.button_seat == 1, lone.button_seat
+
     # It is unanimity, not a modal: a post-deal span holding TWO candidates is
     # a choice between reads, which was measured and refuted (8e17081), so it
     # still falls back. Here the tail reads seat 3 twice, and the record keeps

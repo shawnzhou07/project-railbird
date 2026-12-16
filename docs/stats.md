@@ -4168,3 +4168,41 @@ properly, per record, with four answers that want four different repairs:
 
 Run `scripts/unexplained_census.py` for that table before building anything
 else here. Guessing which of the four it is has now cost two attempts.
+
+### 41.4 What the 303 records are made of, and the floor that conflated two things
+
+The breakdown 41.3 asked for, per record whose post-deal span was not kept
+(72 artifacts, 309 unexplained pairs, 303 records):
+
+    one seat read, refused on frame count alone        69   median 4 readable
+    several seats AND fewer than 16 readable frames   144   median 10
+    several seats, 16+ readable, no run of 16          71   median 28
+    the disc never read after the deal at all          19
+
+Three quarters of it is the same shape: the disc was read a handful of times
+in a record of 139 frames. It was not contradicted and it did not flicker
+between seats -- it was simply rarely legible, and `readable >= hold` turned
+that into a refusal.
+
+That floor is a measured guard worth 221 clean hands and it is NOT being
+removed. But read what it protects against: "where the deal is detected late
+the TAIL is a handful of frames and can hold the NEXT hand's disc." That is a
+statement about how much record follows the deal. The code asked it of how
+often the disc was legible in that record, which is a different question, and
+a long hand whose disc is readable four times fails a test aimed at a
+three-frame tail.
+
+So the two are now asked separately: the post-deal SPAN must cover
+BUTTON_HOLD_S, which is the late-deal guard restated as what it means, and
+within it the reads must be unanimous with at least PRESENCE_MIN_FRAMES of
+them -- two agreeing and none disagreeing, the same floor presence uses. A
+single read is still a misread. The late-deal tail still falls back, and
+`test_the_disc_before_the_deal_is_the_last_hand_s_button` pins both.
+
+Targeted: the 69. Not touched: the 144 and the 71, where the span holds more
+than one candidate and choosing between them is a vote -- the thing 8e17081
+refuted. The rules can choose there without a vote (the disc advances one
+occupied seat, so exactly one seat is legal, and asking whether THAT seat was
+read is a prediction rather than a preference), but it borrows the audit's own
+rule to set a value the audit then confirms, so it is a separate change and a
+separate measurement, not this one.

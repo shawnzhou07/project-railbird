@@ -1419,9 +1419,31 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
     settled_buttons = {b for b in _stable_buttons(reads, hold) if b is not None}
     unanimous = {r for r in reads if r is not None}
     readable = sum(1 for r in reads if r is not None)
+    # A SPAN too short to vote on and a span the disc was rarely legible in
+    # are two different things, and `readable >= hold` was being asked of
+    # both. The guard it implements protects against exactly one of them:
+    # "where the deal is detected late the TAIL is a handful of frames and can
+    # hold the NEXT hand's disc". That is a statement about how much record
+    # follows the deal, not about how often the disc could be read in it.
+    #
+    # MEASURED (`scripts/unexplained_census.py`, 72 artifacts, 303 records
+    # whose post-deal span was not kept): 69 read ONE seat after the deal and
+    # were refused for frame count alone, at a median of 4 readable frames in
+    # a record whose median length is 139. The disc was not contradicted
+    # there; it was just rarely legible, and the fallback -- the modal over
+    # the whole record, pre-deal sweep included -- answers with the PREVIOUS
+    # hand's seat, which is the step-0 signature the audit then refuses.
+    #
+    # So the floor is asked of the span and the reads separately: the span
+    # must still cover BUTTON_HOLD_S, which keeps the late-deal tail out, and
+    # within it two reads agreeing and none disagreeing is the table (the same
+    # two-reads discipline as PRESENCE_MIN_FRAMES). A single read is still a
+    # misread.
+    span_covers_hold = len(from_deal) >= hold
     if len(settled_buttons) == 1 and readable >= hold:
         button_seat = next(iter(settled_buttons))
-    elif len(unanimous) == 1 and readable >= hold:
+    elif len(unanimous) == 1 and (readable >= hold or (
+            span_covers_hold and readable >= PRESENCE_MIN_FRAMES)):
         button_seat = next(iter(unanimous))
     else:
         button_seat, _ = _modal([t.dealer_seat for t in tables])

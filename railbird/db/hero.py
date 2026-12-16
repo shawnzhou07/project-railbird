@@ -33,22 +33,15 @@ from . import battery
 OK = "h.validity = 'ok'"
 
 SUBJECT_NOTE = (
-    "The subject of this page is the seat, not a name. GG draws the hero's "
-    "own name plate in orange, so the hero's seat is detected by colour and "
-    "voted on across the frames of each hand -- no username is read and "
-    "nothing is clustered, so these numbers are the only ones in the project "
-    "that do not inherit an OCR error rate on WHO the player was. They are "
-    "also the only per-player numbers that survive `--no-link`, and they do "
-    "not move when a new recording is ingested and identity resolution "
-    "re-mints its ids.")
+    "The subject here is the seat, not a name: the hero's plate is drawn in "
+    "orange, so the seat is found by colour and voted on across each hand. No "
+    "username is read, so these are the only numbers that carry no OCR error "
+    "on who the player was.")
 
 MISSING_NOTE = (
     "A hand whose hero seat was never established is excluded and counted "
-    "here rather than attributed to a guess. Exactly one seat can be the "
-    "hero and the detector fires sporadically on others, so the seat is taken "
-    "by majority of its own reads within the hand and refused when no seat "
-    "wins one -- which is also what flags the hand, so most of these are "
-    "already outside the clean set.")
+    "rather than guessed. The seat is taken by majority of its reads within "
+    "the hand and refused when no seat wins one.")
 
 
 def report(conn: sqlite3.Connection, max_seats: int = 9,
@@ -112,18 +105,14 @@ def report(conn: sqlite3.Connection, max_seats: int = 9,
                      "other_table_size": excluded["other_size"] or 0},
         "table_sizes": sizes,
         "size_note": (
-            f"Rates cover {max_seats}-max tables only, for the same reason "
-            "they do on an opponent: position is relative to the blinds and "
-            "the number of players still to act behind you is what VPIP and "
-            "PFR are a judgement about, so both change with table size and a "
-            "pooled number describes neither. 9-max is the only ring this "
-            "parser has calibrated."),
+            f"Rates cover {max_seats}-max tables only. Position and the "
+            "players still to act behind you both change with table size, so "
+            "a pooled number describes neither."),
         "caveat": (
-            "Everything that gates an opponent's numbers gates these too -- "
-            "the bet label is unreadable on roughly 60% of lit seat-frames, "
-            "so PFR is a lower bound, and every money stat needs the "
-            "commitments to reconcile with the pot caption. What is NOT in "
-            "the way any more is who the player was."),
+            "PFR is a lower bound: the bet label is unreadable on roughly 60% "
+            "of lit seat-frames. Every money stat also needs the commitments "
+            "to reconcile with the pot caption. Who the player was is not in "
+            "the way here."),
     })
     return out
 

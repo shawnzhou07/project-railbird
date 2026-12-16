@@ -15,7 +15,7 @@ import { Battery, Failed, Loading, Stat } from '../components.jsx'
 // and minted new ids. The hero's seat is detected by the colour GG draws its
 // own name in, so none of that applies here.
 export default function Hero() {
-  const [tab, setTab] = useState('preflop')
+  const [tab, setTab] = useState('tools')
   const [video, setVideo] = useState('')
   const { data, loading, error, reload } = useAsync(() => api.hero(video), [video])
   if (loading && !data) return <Loading what="Loading your statistics" />
@@ -28,7 +28,6 @@ export default function Hero() {
         <h1>My statistics
           <span className="pill">{stats.table_size_label}</span>
         </h1>
-        <p className="note">{stats.subject_note}</p>
 
         {sessions.length > 1 && (
           <div className="filters">
@@ -62,21 +61,22 @@ export default function Hero() {
           seat found{stats.excluded.other_table_size
             ? `, though ${stats.excluded.other_table_size} were at other table sizes`
             : ''}.</p>
-        ) : <Battery stats={stats} tab={tab} onTab={setTab} />}
+        ) : <Battery stats={stats} tab={tab} onTab={setTab} subject="me" />}
 
-        <p className="note"><strong>Where my seat was not found.</strong>{' '}
-          {stats.missing_note}</p>
-
-        {(!!stats.excluded.flagged || !!stats.excluded.no_hero
-          || !!stats.excluded.other_table_size) && (
+        {/* In a disclosure: read once, and it was standing between the
+            reader and the numbers. Not dropped -- a rate quoted without its
+            exclusions is biased exactly where occlusion clusters. */}
+        <details className="prov">
+          <summary>What is excluded</summary>
+          <p className="note"><strong>Where my seat was not found.</strong>{' '}
+            {stats.missing_note}</p>
           <p className="note"><strong>Excluded:</strong>{' '}
             {stats.excluded.flagged} flagged hand(s),{' '}
             {stats.excluded.no_hero} clean hand(s) whose hero seat was never
             established, and {stats.excluded.other_table_size} at a table size
-            other than {stats.table_size_label}. Counted, never dropped —
-            occlusion clusters by table and seat, so unstated exclusions bias
-            exactly the figures these are for.</p>
-        )}
+            other than {stats.table_size_label}.</p>
+          <p className="note">{stats.subject_note}</p>
+        </details>
       </section>
     </>
   )
