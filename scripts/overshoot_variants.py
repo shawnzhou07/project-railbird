@@ -36,6 +36,7 @@ those is not counted here.
 """
 import argparse
 import collections
+import json
 import os
 import statistics
 import sys
@@ -154,6 +155,7 @@ class Census:
 
     def __init__(self, label):
         self.label = label
+        self.recordings = 0
         self.hands = 0
         self.seats = 0
         self.with_chips = 0
@@ -207,6 +209,53 @@ class Census:
         self.mutes = collections.defaultdict(collections.Counter)
         self.tardies = collections.defaultdict(collections.Counter)
         self.flop_seen = collections.defaultdict(list)
+
+    # ---- saving and merging ----------------------------------------
+    #
+    # Replaying 70-odd recordings costs more than a background command is
+    # allowed to run, and a run that is stopped at the limit prints nothing
+    # at all -- an hour of CPU for no measurement. So a run over PART of the
+    # corpus can be saved and the parts merged afterwards, which also means
+    # a stopped batch costs only itself:
+    #
+    #     for f in out/*.notes.jsonl.gz; do
+    #         overshoot_variants.py "$f" --save "tallies/$(basename $f).json"
+    #     done
+    #     overshoot_variants.py --merge tallies/*.json
+    #
+    # Every tally is a counter, a list of numbers or a dict of those, so the
+    # state is plain JSON. JSON keys are strings, and several counters are
+    # keyed by a count, so a key of digits is read back as the int it was.
+
+    def state(self):
+        return {k: (dict(v) if isinstance(v, (dict, collections.Counter))
+                    else v)
+                for k, v in vars(self).items() if k != "label"}
+
+    @staticmethod
+    def _key(k):
+        return int(k) if isinstance(k, str) and k.lstrip("-").isdigit() else k
+
+    def merge(self, state):
+        """Add a saved run's tallies to this one."""
+        for k, v in state.items():
+            mine = getattr(self, k)
+            if isinstance(mine, (int, float)) and not isinstance(v, dict):
+                setattr(self, k, mine + v)
+            elif isinstance(mine, list):
+                mine.extend(v)
+            elif isinstance(mine, collections.Counter):
+                for name, n in v.items():
+                    mine[self._key(name)] += n
+            else:                       # defaultdict of counters or lists
+                for name, inner in v.items():
+                    target = mine[self._key(name)]
+                    if isinstance(target, list):
+                        target.extend(inner)
+                    else:
+                        for key, n in inner.items():
+                            target[self._key(key)] += n
+        return self
 
     def add(self, c, nxt=None):
         """Tally one hand's commitments. `nxt` is the next record's, if any."""
@@ -347,10 +396,10 @@ class Census:
 
     # ---- reporting -------------------------------------------------
 
-    def report(self, recordings):
+    def report(self):
         print()
         print(f"=== {self.label}: {self.hands} hands with a pot target, "
-              f"{self.seats} seat-commitments, {recordings} recordings")
+              f"{self.seats} seat-commitments, {self.recordings} recordings")
         if not self.hands:
             return
         seats = self.seats or 1
@@ -509,10 +558,11 @@ class Census:
                       f"{g[len(g) // 2]:4}  deciles {d}")
 
 
-def main(paths, fps):
+def walk(paths, fps):
+    """Replay the notes and tally both populations in one pass."""
     clean = Census("flag-free hands")
     every = Census("every hand")
-    for path in paths:
+    for n, path in enumerate(paths, start=1):
         report = Report(path=path)
         states = list(iter_states(path, report))
         if not states:
@@ -528,13 +578,46 @@ def main(paths, fps):
             every.add(c, nxt)
             if hand.validity == "ok":
                 clean.add(c, nxt)
-    clean.report(len(paths))
-    every.report(len(paths))
+        clean.recordings += 1
+        every.recordings += 1
+        # To stderr and flushed, so a run stopped at a time limit still says
+        # how far it got and which recording is the slow one.
+        print(f"[{n}/{len(paths)}] {os.path.basename(path)}: "
+              f"{clean.hands} clean hands, {every.hands} in all",
+              file=sys.stderr, flush=True)
+    return clean, every
+
+
+def main(paths, fps, save, merge):
+    if merge:
+        clean = Census("flag-free hands")
+        every = Census("every hand")
+        for path in paths:
+            with open(path) as fh:
+                saved = json.load(fh)
+            clean.merge(saved["clean"])
+            every.merge(saved["every"])
+    else:
+        clean, every = walk(paths, fps)
+    if save:
+        with open(save, "w") as fh:
+            json.dump({"clean": clean.state(), "every": every.state()}, fh)
+        print(f"saved {clean.hands} clean hands and {every.hands} in all "
+              f"to {save}")
+        return
+    clean.report()
+    every.report()
 
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("paths", nargs="+")
     ap.add_argument("--fps", type=float, default=8.0)
+    ap.add_argument("--save", metavar="FILE",
+                    help="write this run's tallies as JSON instead of "
+                         "reporting, so partial runs can be merged")
+    ap.add_argument("--merge", action="store_true",
+                    help="treat the paths as --save files, merge them and "
+                         "report")
     a = ap.parse_args()
-    main(a.paths, a.fps)
+    main(a.paths, a.fps, a.save, a.merge)
