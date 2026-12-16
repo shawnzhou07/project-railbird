@@ -4135,3 +4135,36 @@ The numbers to beat: button audit 2,417 hands / 986 sole, clean 2,772 of
 12,382, and the 201-pair bucket above. A read that moves should SHRINK that
 bucket and the audit together; a read that got noisier shows up as the fault
 spreading into hands it never touched, which is how 8e17081 was caught.
+
+### 41.3 MEASURED, and it bought nothing: +2 clean hands
+
+71 artifacts, 12,382 hands. Clean 2,772 -> **2,774**. Button audit 2,417 ->
+2,415 hands, sole 986 -> 983. The bucket it was aimed at: 201 pairs -> 201.
+Nothing grew. (Two artifacts appeared in `out/` mid-run, one of them a
+truncated gzip from a different parser version, so ±2 is noise either way.)
+
+Two separate lessons, and the second is the useful one.
+
+**The census could not have measured it.** `unexplained_census.settles` was a
+copy of the tracker's settle test, so when the tracker's test changed the
+census went on asking the old question. A census that duplicates the rule it
+is measuring reports the rule, not the code. It now calls one helper that
+asks `_hand`'s current question.
+
+**The gap was not the reason the span fails to settle.** The repair was right
+about `_stable_buttons` -- an unread frame does break a run that a gap should
+not -- and that defect is real, pinned by a test, and worth keeping. It is
+simply not what these 201 pairs are made of, or the clean count would have
+moved. So the question "why was the post-deal span not kept" is now asked
+properly, per record, with four answers that want four different repairs:
+
+  - the disc was never read after the deal at all -> the detector
+  - one seat, too few readable frames -> the `readable >= hold` floor, which
+    is a measured guard worth 221 clean hands and does not move without a
+    replacement for what it protects
+  - several seats and too few frames -> both at once
+  - several seats read, no run of `hold` -> the vote, and the only one of the
+    four that a smarter read of the span can answer
+
+Run `scripts/unexplained_census.py` for that table before building anything
+else here. Guessing which of the four it is has now cost two attempts.
