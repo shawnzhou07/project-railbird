@@ -4072,3 +4072,66 @@ well is worse again, 842. The whole result is in `_cap`'s docstring.
 - The residual shortfall is smaller and more structured than it was: 23.3%
   of short hands are short by exactly one big blind, up from 14.3%, which
   points at the stack-ladder blind offset of 15 rather than at this.
+
+## 41. A gap is not a change: the button's settle test (2026-12-16)
+
+Section 38 localised blame on a step-0 pair; it did not repair a single read.
+`scripts/unexplained_census.py` then ran on the rebuilt corpus (70 artifacts,
+12,382 hands, 2,772 clean) and said what the reads are:
+
+    304 step-0 pairs with no other explanation
+    bucket                                             pairs  sole  local  median
+      the disc never settled after the deal              201   139     75     138
+      two deals in one record (it covers two hands)       55    39     29     164
+      the right seat WAS read as the disc, and outvoted   33    28     18     314
+      the right seat was never read as the disc at all    15    17     10     192
+
+Two thirds of the residue is one thing, and it is not the detector: the disc
+was read, and the record declined to believe it. `_hand` believes the post-deal
+span when one value SETTLES there -- `_stable_buttons`, one seat held for
+BUTTON_HOLD_S -- and `_stable_buttons` counts a run by exact equality, where
+`None` is a value like any other. So an unread frame breaks a run exactly as a
+different seat would. A disc read twenty times after the deal, every read the
+same seat, with a blank frame between each, never settles; the record falls
+back to the modal over the WHOLE record, the long pre-deal sweep outvotes the
+hand's own disc, and it reads one seat behind -- 877f78a's exact failure,
+surviving wherever the reads flicker.
+
+`_runs` steps over gaps already, and its docstring says why: "the button is
+occluded by the dealing animation at precisely the frame it moves, so treating
+a gap as a change invents the transitions being looked for." The settle test
+was never taught it.
+
+So the unanimous case is added BESIDE the settle, not in place of it: where
+every readable frame after the deal names ONE seat and there are BUTTON_HOLD_S
+worth of them, that seat is the hand's disc.
+
+### 41.1 Why unanimity and not a modal
+
+A plain modal over the post-deal span is not a new idea here -- it is 8e17081,
+measured and refuted (2 clean hands lost, 14 refusals added). It fails
+differently from this: a modal picks a winner between two candidate seats,
+which is a judgement about which read is wrong, and the span is exactly where
+the next hand's disc shows up when the deal is detected late. Unanimity cannot
+pick a winner. It fires only where the span holds no disagreement at all, and
+the `readable >= hold` floor -- unchanged, and the measured guard that is worth
+221 clean hands -- keeps the late-deal tail out, because a handful of frames
+is not two seconds of reads.
+
+Both cases are pinned in `test_the_disc_before_the_deal_is_the_last_hand_s_button`:
+a gappy unanimous span now reads the hand's own disc, and the same span with
+two seat-3 frames on the end still falls back. The first assertion fails
+against the previous tracker (checked, not assumed).
+
+### 41.2 Not measured yet, and what to run
+
+501 tests green; no footage in the container. Re-run from a /tmp clone on the
+Mac, no re-parse:
+
+    python scripts/clean_census.py      ~/railbird-data/out/*.notes.jsonl.gz
+    python scripts/unexplained_census.py ~/railbird-data/out/*.notes.jsonl.gz
+
+The numbers to beat: button audit 2,417 hands / 986 sole, clean 2,772 of
+12,382, and the 201-pair bucket above. A read that moves should SHRINK that
+bucket and the audit together; a read that got noisier shows up as the fault
+spreading into hands it never touched, which is how 8e17081 was caught.

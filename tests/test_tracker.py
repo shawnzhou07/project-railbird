@@ -1371,6 +1371,42 @@ def test_the_disc_before_the_deal_is_the_last_hand_s_button():
                         fps=fps)[1]
     assert short.button_seat == 1, short.button_seat
 
+    # A GAP is not a change. The settle test asks for BUTTON_HOLD_S of
+    # CONSECUTIVE frames reading one seat, and an unread frame breaks that run
+    # exactly as a different seat would -- so a disc read twenty times after
+    # the deal, every read the same seat, with a blank frame between each,
+    # never settles and the record falls back to the stale modal. `_runs`
+    # steps over gaps for this reason and the settle test was not taught it.
+    #
+    # MEASURED (scripts/unexplained_census.py, 70 artifacts): 201 of the 304
+    # step-0 pairs nothing else explains are a post-deal span that never
+    # settled -- two thirds of the residue, 139 hands whose only demoting
+    # fault is the button. Unanimity over the readable frames answers it
+    # without a vote: there is no disagreement to resolve.
+    gappy = [_table(T1, pot=14.0, dealer=1, board=FLOP + ["2d", "9s"],
+                    seats=_lit_seats(9, 2))] * 40
+    gappy += [_table(T1, pot=3.3, dealer=1, board=[],
+                     seats=_lit_seats(9, 2))] * 60
+    for _ in range(20):
+        gappy += [_table(T1, pot=3.3, dealer=2, board=[],
+                         seats=_lit_seats(9, 9)),
+                  _table(T1, pot=3.3, dealer=None, board=[],
+                         seats=_lit_seats(9, 9))]
+    flickery = build_hands(table_sessions(_states(gappy), "vid", fps=fps)[0],
+                           fps=fps)[1]
+    assert flickery.button_seat == 2, flickery.button_seat
+
+    # It is unanimity, not a modal: a post-deal span holding TWO candidates is
+    # a choice between reads, which was measured and refuted (8e17081), so it
+    # still falls back. Here the tail reads seat 3 twice, and the record keeps
+    # the whole-record modal rather than picking a winner.
+    split = list(gappy)
+    split += [_table(T1, pot=3.3, dealer=3, board=[],
+                     seats=_lit_seats(9, 9))] * 2
+    two = build_hands(table_sessions(_states(split), "vid", fps=fps)[0],
+                      fps=fps)[1]
+    assert two.button_seat == 1, two.button_seat
+
 
 def test_opening_stack_is_not_defined_by_the_first_read():
     """A glitch in frame one must not become the hand's opening stack.

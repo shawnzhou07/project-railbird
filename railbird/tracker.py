@@ -1388,13 +1388,41 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
     # it did before any of this. Two settled values mean two hands in one
     # record, which the RECORD fault below reports; there is nothing to choose
     # between them here.
+    # A gap is not a change. `_stable_buttons` asks for `hold` CONSECUTIVE
+    # frames reading one seat, and an unread frame breaks that run exactly as
+    # a different seat would -- so a disc read thirty times, all of them the
+    # same seat, with a blank frame every few, never settles, and the record
+    # falls back to the modal over its stale pre-deal frames. `_runs` steps
+    # over gaps for this very reason ("the button is occluded by the dealing
+    # animation at precisely the frame it moves, so treating a gap as a change
+    # invents the transitions being looked for") and the settle test was not
+    # taught it.
+    #
+    # MEASURED (`scripts/unexplained_census.py`, 70 artifacts): of the 304
+    # step-0 pairs that nothing else explains, 201 -- two thirds, 139 hands
+    # whose only demoting fault is this one -- are a post-deal span that never
+    # settled. So the unanimous case is added BESIDE the settle, not in place
+    # of it: where every readable frame after the deal names one seat and
+    # there are BUTTON_HOLD_S worth of them, that seat is the hand's disc.
+    #
+    # It is deliberately unanimity rather than a modal over the span. A plain
+    # post-deal modal was measured and refuted (8e17081: 2 clean hands lost, 14
+    # refusals added), and it fails differently -- it picks a winner between
+    # two candidates, where this cannot be wrong unless the span holds no
+    # disagreement at all. The `readable >= hold` floor is what keeps the
+    # documented failure mode out: where the deal is detected late the tail is
+    # a handful of frames and can hold the NEXT hand's disc, and a handful does
+    # not reach two seconds of reads.
     from_deal = tables[deals[0]:] if deals else tables
     hold = _frames(BUTTON_HOLD_S, fps)
-    settled_buttons = {b for b in _stable_buttons(
-        [t.dealer_seat for t in from_deal], hold) if b is not None}
-    readable = sum(1 for t in from_deal if t.dealer_seat is not None)
+    reads = [t.dealer_seat for t in from_deal]
+    settled_buttons = {b for b in _stable_buttons(reads, hold) if b is not None}
+    unanimous = {r for r in reads if r is not None}
+    readable = sum(1 for r in reads if r is not None)
     if len(settled_buttons) == 1 and readable >= hold:
         button_seat = next(iter(settled_buttons))
+    elif len(unanimous) == 1 and readable >= hold:
+        button_seat = next(iter(unanimous))
     else:
         button_seat, _ = _modal([t.dealer_seat for t in tables])
     max_seats, _ = _modal([t.max_seats for t in tables if t.max_seats])
