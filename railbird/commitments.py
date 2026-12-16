@@ -624,6 +624,8 @@ def reconstruct(tables, frames, *, dealt_in, sb: float, bb: float,
         out.pot_base = base
         out.pre_deal_fall = _dropped(pre_t[:start + 1], pre_f[:start + 1],
                                      dealt_in)
+        out.pre_deal_pots = sorted(
+            {t.pot for t in pre_t[:start] if t.pot is not None}, reverse=True)
         pre_t, pre_f, target, source = preflop_span(tables, frames, start,
                                                     base)
     # The check witness is taken BEFORE decimation, unlike everything else

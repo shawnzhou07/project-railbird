@@ -387,6 +387,15 @@ class Commitments:
     # hand's first action with it, and the hand then comes up short by
     # exactly that. Recorded so the two cases can be told apart.
     pre_deal_fall: float = 0.0
+    # The captions standing in this record BEFORE the located deal, largest
+    # first. Those frames belong to the hand before -- which is the point:
+    # a record runs sweep to sweep, so the pot being AWARDED to the previous
+    # hand is captioned here and nowhere in that hand's own record. A hand
+    # that ended preflop and never saw its own award caption is checked
+    # against the dead money alone, and then every seat that paid anything
+    # looks impossible. Recorded so that case can be told apart from a
+    # genuine overshoot, and so the award can be looked for where it is.
+    pre_deal_pots: list[float] = field(default_factory=list)
     # Seats read still holding cards on the first frame that shows a board.
     # Not a reading of the money: it is a constraint ON it. A seat that sees
     # the flop has matched the last preflop level by the rules of the game,

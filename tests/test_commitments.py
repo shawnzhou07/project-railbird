@@ -873,3 +873,14 @@ def test_the_shape_of_the_series_behind_an_amount_is_recorded():
     assert one.opening_read == pytest.approx(200.0)
     assert one.last_read == pytest.approx(197.0)
     assert one.floor_support == 2                  # and only two reads back it
+
+
+def test_the_captions_before_the_deal_are_kept():
+    """A record runs sweep to sweep, so the pot AWARDED to the hand before is
+    captioned in this record's opening frames and may be captioned nowhere in
+    that hand's own record. A hand that ended preflop and never saw its own
+    award is checked against the dead money alone, and then every seat that
+    paid anything looks impossible -- so the captions that were trimmed are
+    written down, to be looked for from the hand they belong to."""
+    out = _frames(OVERLAP)
+    assert out.pre_deal_pots == [20.0]

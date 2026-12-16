@@ -26,6 +26,9 @@ artifact or database written:
 
     python scripts/overshoot_variants.py ~/railbird-data/out/*.notes.jsonl.gz
 
+Both populations -- the flag-free hands and all of them -- come out of
+one walk, because replaying the notes is the whole cost of the run.
+
 "newly reconciles" is a LOWER bound: the variants are applied to the
 commitments as recorded, and `_cap`, `_repair` and the decimal-slip check are
 not re-run over the result, so a hand a variant brings within reach of one of
@@ -39,6 +42,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from railbird.commitments import (POT_SLACK, RUNG_TOL,
+                                  TARGET_FINAL as AWARD_CAPTION,
                                   TARGET_FLOP as FLOP_CAPTION)
 from railbird.replay import Report, iter_states
 from railbird.tracker import track
@@ -103,116 +107,411 @@ def _why(note: str) -> str:
     return note.split(";")[0][:60] or "(no note)"
 
 
-def main(paths, fps, clean_only):
-    # MEASURED AND DROPPED, 70 recordings: charging every seat that SAW THE
-    # FLOP and was charged nothing the top rung won 33 hands and cost 203
-    # (17 and 141 charging it one big blind less, for the blind posted
-    # before the span). The count says why -- a silent flop survivor sits
-    # on 18% of RECONCILING hands against 24% of short ones, so it is not
-    # what separates them. Do not rebuild it.
-    per_seat = ("as read", "chips", "live", "both")
-    # "blank" charges a seat only what it put in before its plate was read
-    # EMPTY -- the documented phantom stack, a seat standing up mid-hand.
-    # "blank-over" does the same but only to a seat the POT already says is
-    # impossible, which cannot touch a hand that reconciles.
-    # MEASURED AND USELESS: "blank" moved 16 seats in the whole corpus and
-    # won nothing, so the phantom stack is NOT read as zero -- a plate that
-    # empties stops being READ at all, and the series simply skips those
-    # frames. Kept as a row because its being zero is the finding.
-    #
-    # "net" drops the monotone walk and takes first minus last, so a floor
-    # set by one low read cannot throw away every value after it. "settled"
-    # keeps the floor only where two or more reads AGREE with it and falls
-    # back to the last read where they do not.
-    per_seat = per_seat + ("blank", "blank-over", "net", "settled")
-    # MEASURED AND DROPPED too: charging a seat first read once its chips
-    # were out the top rung won 25 hands and cost 201 (12 and 179 one big
-    # blind less). The count says why, as it did for the flop survivors --
-    # such a seat sits on 19% of short hands against 20% of reconciling
-    # ones and 20% of overshooting ones. It is not what separates them.
-    names = per_seat
-    scored = names
-    ok = collections.Counter()          # variant -> hands reconciling
-    broke = collections.Counter()       # variant -> hands it costs
-    fixed = collections.Counter()       # variant -> hands it wins
-    moved = collections.Counter()       # variant -> seats it changed
-    hands = 0
-    seats = 0
-    with_chips = 0
-    with_live = 0
-    gaps = []
-    left = []
-    # The undershoot, which the first run says is what the repairs land in:
-    # 1157 clean hands over by a median 221 BB became 791, while the ones
-    # under rose from 579 to 1060 at a median of 5.00 BB. A seat whose stack
-    # was never read, or whose fall the filters discarded, leaves exactly that
-    # shape -- the hand is short by one commitment -- so this counts the
-    # DEALT seats the money channel never spoke for, and asks whether the
-    # shortfall is the size of a level some other seat stands on.
-    silent = collections.Counter()      # unreadable dealt seats -> hands under
-    under_gaps = collections.defaultdict(list)
-    explained = collections.Counter()
-    # The dead money is the one part of the sum that is COMPUTED rather than
-    # read -- blinds and an ante per dealt seat -- so a shortfall that is a
-    # fixed fraction of it is an accounting error and not a missed read.
-    dead = []
-    # And the same against the POT itself. A shortfall that is a steady
-    # FRACTION of the money is a scale error -- something read or converted
-    # wrong -- while one that is a steady NUMBER of big blinds is a missed
-    # read. The deciles of the shortfall alone run 1.20 to 20.70 BB, which
-    # is neither on its own.
-    share = []
-    # The lead the shortfall's shape points at: the deal locator. It trims
-    # the frames before this hand's deal, and a deal located one frame late
-    # takes this hand's first action with it -- which is roughly half the
-    # money and leaves every seat looking read. `pre_deal_fall` is what was
-    # trimmed, so if that is the fault the shortfall equals it.
-    trimmed = collections.Counter()
-    residue = []
-    # Which caption the hand was checked against. A hand that saw a flop is
-    # checked against the flop street's plateau; one that ended preflop is
-    # checked against its largest corroborated caption, the pot being
-    # AWARDED -- and the record is not trimmed at its back end, so that one
-    # can in principle be read off the hand that follows. If the shortfall
-    # is a target read too high rather than money missed, it lives on one
-    # side of this split and not the other.
-    source = collections.Counter()
-    source_gap = collections.defaultdict(list)
-    source_share = collections.defaultdict(list)
-    # What the channel itself says it had to do to the hand, by how the hand
-    # landed. A seat whose raw series contained a rise a stack cannot make
-    # (`repaired`) rests on the filter having picked the right value, so if
-    # the short hands are full of them the fall was simply mis-measured.
-    marks = collections.defaultdict(collections.Counter)
-    # The overshooting hands are now the whole of the problem. How many
-    # seats the pot calls impossible, and what `_cap` said when it could
-    # not put them back.
-    overs = collections.Counter()
-    why = collections.Counter()
-    # What an impossible seat's raw series looks like. The fall is measured
-    # to a FLOOR the monotone walk settles on, so how many reads support
-    # that floor, and what came after it, says whether the stack really
-    # fell or one low read threw the rest away.
-    shape = collections.Counter()
-    support = collections.Counter()
-    ratio = []
-    rooms = collections.defaultdict(list)
-    # How many seats put money in, short hands against reconciling ones. If
-    # the shortfall really is one player's whole contribution going
-    # uncounted, the short hands are a seat light.
-    counted = collections.defaultdict(collections.Counter)
-    # Seats that saw the flop and were charged nothing, by how the hand
-    # landed. If the shortfall is one player's contribution going uncounted,
-    # this is where it shows.
-    mutes = collections.defaultdict(collections.Counter)
-    # Seats first read once their chips were already out, and charged
-    # nothing for it, by how the hand landed.
-    tardies = collections.defaultdict(collections.Counter)
-    # How much flop this record actually holds, for the hands checked
-    # against a flop caption. A record that joined the street late shows
-    # only a frame or two of it, and its caption may already hold the
-    # flop's betting as well as preflop's.
-    flop_seen = collections.defaultdict(list)
+
+
+# MEASURED AND DROPPED, 70 recordings: charging every seat that SAW THE FLOP
+# and was charged nothing the top rung won 33 hands and cost 203 (17 and 141
+# charging it one big blind less, for the blind posted before the span). The
+# count says why -- a silent flop survivor sits on 18% of RECONCILING hands
+# against 24% of short ones, so it is not what separates them. Charging a
+# seat first read once its chips were out won 25 and cost 201, and sits on
+# 19% of short hands against 20% of reconciling ones. Do not rebuild either.
+#
+# "blank" charges a seat only what it put in before its plate was read EMPTY
+# -- the documented phantom stack, a seat standing up mid-hand. "blank-over"
+# does the same but only to a seat the POT already says is impossible, which
+# cannot touch a hand that reconciles. MEASURED AND USELESS: "blank" moved 16
+# seats in the whole corpus and won nothing, so the phantom stack is NOT read
+# as zero -- a plate that empties stops being READ at all, and the series
+# simply skips those frames. Kept as a row because its being zero is the
+# finding.
+#
+# "net" drops the monotone walk and takes first minus last, so a floor set by
+# one low read cannot throw away every value after it. "settled" keeps the
+# floor only where two or more reads AGREE with it and falls back to the last
+# read where they do not.
+VARIANTS = ("as read", "chips", "live", "both", "blank", "blank-over",
+            "net", "settled")
+LANDED = ("reconciling", "short", "over")
+
+
+def _deciles(values, fmt="{:.2f}"):
+    g = sorted(values)
+    if len(g) < 10:
+        return None
+    return " ".join(fmt.format(g[len(g) * i // 10]) for i in range(1, 10))
+
+
+class Census:
+    """Everything one population of hands has to say, tallied in one pass.
+
+    Two populations are wanted from every run -- the flag-free hands, which
+    are the ones any statistic will ever use, and all of them, which is the
+    larger sample a mechanism shows up in first. Replaying the notes is the
+    whole cost of the run, so both are filled from the same walk rather than
+    by running the script twice.
+    """
+
+    def __init__(self, label):
+        self.label = label
+        self.hands = 0
+        self.seats = 0
+        self.with_chips = 0
+        self.with_live = 0
+        self.ok = collections.Counter()      # variant -> hands reconciling
+        self.broke = collections.Counter()   # variant -> hands it costs
+        self.fixed = collections.Counter()   # variant -> hands it wins
+        self.moved = collections.Counter()   # variant -> seats it changed
+        self.gaps = []
+        self.left = []
+        # Dealt seats the money channel never spoke for, against the hands
+        # that came up SHORT: a seat whose stack was never read leaves
+        # exactly that shape.
+        self.silent = collections.Counter()
+        self.under_gaps = collections.defaultdict(list)
+        self.explained = collections.Counter()
+        # The dead money is the one part of the sum that is COMPUTED rather
+        # than read, so a shortfall that is a fixed fraction of it is an
+        # accounting error and not a missed read. And the same against the
+        # pot: a steady FRACTION is a scale error, a steady NUMBER of big
+        # blinds is a missed read.
+        self.dead = []
+        self.share = []
+        # The deal locator trims the frames before this hand's deal, and a
+        # deal located one frame late takes this hand's first action with it.
+        self.trimmed = collections.Counter()
+        self.residue = []
+        # Which caption the hand was checked against, by how it landed. A
+        # hand that saw a flop is checked against the caption the flop street
+        # opened on; one that ended preflop against its largest corroborated
+        # caption, the pot being AWARDED.
+        self.source = collections.defaultdict(collections.Counter)
+        self.source_gap = collections.defaultdict(list)
+        self.source_share = collections.defaultdict(list)
+        self.marks = collections.defaultdict(collections.Counter)
+        self.overs = collections.Counter()
+        self.why = collections.Counter()
+        self.shape = collections.Counter()
+        self.support = collections.Counter()
+        self.ratio = []
+        # How much room the target leaves for voluntary money at all, and
+        # the two ways it can leave none.
+        self.rooms = collections.defaultdict(list)
+        self.room_by_over = collections.defaultdict(list)
+        self.airless = collections.defaultdict(collections.Counter)
+        # Whether the award this hand never saw is standing in the NEXT
+        # record's opening frames, where a record that runs sweep to sweep
+        # puts it.
+        self.award = collections.Counter()
+        self.counted = collections.defaultdict(collections.Counter)
+        self.mutes = collections.defaultdict(collections.Counter)
+        self.tardies = collections.defaultdict(collections.Counter)
+        self.flop_seen = collections.defaultdict(list)
+
+    def add(self, c, nxt=None):
+        """Tally one hand's commitments. `nxt` is the next record's, if any."""
+        self.hands += 1
+        base = c.dead if c.pot_base is None else c.pot_base
+        room = c.pot_target - base
+        sums = {n: 0.0 for n in VARIANTS}
+        for s in c.seats:
+            self.seats += 1
+            self.with_chips += s.chips_reads > 0
+            self.with_live += s.amount_live is not None
+            v = variants(s, c.over_seats)
+            for n in VARIANTS:
+                sums[n] += v[n]
+                if n != "as read" and abs(v[n] - v["as read"]) > 1e-9:
+                    self.moved[n] += 1
+        spoke = {x.seat for x in c.seats}
+        mute = [x for x in c.at_flop if x not in spoke]
+        tardy = [x for x in c.late_open if x not in spoke]
+        good = {n: abs(room - sums[n]) <= POT_SLACK for n in VARIANTS}
+        for n in VARIANTS:
+            self.ok[n] += good[n]
+            if n == "as read":
+                continue
+            self.fixed[n] += good[n] and not good["as read"]
+            self.broke[n] += good["as read"] and not good[n]
+        landed = ("reconciling" if good["as read"] else
+                  ("short" if room > sums["as read"] else "over"))
+        source = c.pot_source or "none"
+        self.source[landed][source] += 1
+        self.mutes[landed][min(len(mute), 3)] += 1
+        self.tardies[landed][min(len(tardy), 3)] += 1
+        self.marks[landed]["hands"] += 1
+        self.rooms[landed].append(room)
+        self._airless(landed, c, room, base, sums["as read"], nxt)
+        if landed == "over":
+            self._over(c, room, sums["as read"])
+        if c.pot_source == FLOP_CAPTION:
+            self.flop_seen[landed].append(c.flop_frames)
+        self.marks[landed]["a seat's series had a rise"] += any(
+            x.repaired for x in c.seats)
+        self.marks[landed]["a seat was capped"] += bool(c.capped_seats)
+        self.marks[landed]["an opening read was dropped"] += (
+            c.opening_repaired is not None)
+        self.marks[landed]["the caption lost a decimal point"] += (
+            c.pot_slip is not None)
+        self.counted[landed][min(len(c.seats), 5)] += 1
+        short = room - sums["as read"]
+        self.gaps.append(short)
+        if short > POT_SLACK:
+            self._short(c, room, short)
+        if not good["both"]:
+            self.left.append(room - sums["both"])
+
+    def _airless(self, landed, c, room, base, money, nxt):
+        """Whether the target leaves room for the money at all, and why not.
+
+        A hand that ended preflop is checked against the largest caption a
+        second frame agreed with. Where no caption above the dead money was
+        ever read -- the award swept in a frame or two, or in frames this
+        record does not hold -- `_final_target` falls back to the plateau,
+        the target IS the dead money, and every seat that paid anything is
+        impossible. That is a TARGET fault wearing the overshoot's clothes.
+
+        A record runs sweep to sweep, so the award this hand never saw may
+        be standing in the NEXT record's pre-deal frames. If it is, and it
+        is the size that reconciles this hand, the pot is recoverable and
+        this is a bug rather than a limit.
+        """
+        row = self.airless[landed]
+        row["hands"] += 1
+        row["the target is the dead money"] += (
+            abs(c.pot_target - c.dead) <= POT_SLACK)
+        row["no room for voluntary money"] += room <= POT_SLACK
+        if room > POT_SLACK or c.pot_source != AWARD_CAPTION:
+            return
+        row["airless and ended preflop"] += 1
+        if nxt is None or not nxt.pre_deal_pots:
+            return
+        row["the next record holds a pre-deal caption"] += 1
+        row["that caption is bigger than this target"] += any(
+            p > c.pot_target + POT_SLACK for p in nxt.pre_deal_pots)
+        hit = any(abs(p - base - money) <= POT_SLACK
+                  for p in nxt.pre_deal_pots)
+        row["that caption RECONCILES this hand"] += hit
+        self.award["recoverable" if hit else "not recoverable"] += 1
+
+    def _over(self, c, room, money):
+        self.overs[min(len(c.over_seats), 3)] += 1
+        self.why[_why(c.note)] += 1
+        self.room_by_over[min(len(c.over_seats), 3)].append(room)
+        gap = money - room
+        stacks = [x.opening_read for x in c.seats if x.opening_read]
+        self.shape["the overshoot IS one seat's whole opening stack"] += \
+            any(abs(gap - v) <= 0.02 * v for v in stacks)
+        self.shape["the overshoot is one impossible seat's amount"] += any(
+            abs(gap - x.amount) <= 0.25 for x in c.seats
+            if x.seat in c.over_seats)
+        for x in c.seats:
+            if x.seat not in c.over_seats or not x.opening_read:
+                continue
+            floor = x.opening_read - x.amount
+            _whose(self.shape, floor, x, c.seats)
+            self.shape["impossible seats"] += 1
+            self.ratio.append(floor / x.opening_read)
+            self.support[min(x.floor_support, 4)] += 1
+            self.shape["a read above the floor came later"] += (
+                x.last_read is not None and x.last_read > floor + RUNG_TOL)
+            for k in (10, 100):
+                self.shape[f"the floor is the opening over {k}"] += (
+                    abs(floor * k - x.opening_read) <= 0.02 * x.opening_read)
+
+    def _short(self, c, room, short):
+        # Seats the channel could not measure, NOT seats that committed
+        # nothing: most of a 9-max ring folds preflop having put nothing in,
+        # and counting those says nothing.
+        quiet = min(len(c.unread), 4)
+        self.silent[quiet] += 1
+        self.under_gaps[quiet].append(short)
+        levels = {round(x.amount, 2) for x in c.seats}
+        self.explained["a level another seat stands on"] += any(
+            abs(short - lv) <= POT_SLACK for lv in levels)
+        self.explained["one big blind"] += abs(short - 1.0) <= POT_SLACK
+        if c.dead:
+            self.dead.append(short / c.dead)
+        if room > 0:
+            self.share.append(short / room)
+            self.source_share[c.pot_source or "none"].append(short / room)
+        self.source_gap[c.pot_source or "none"].append(short)
+        self.trimmed["the deal was located" if c.deal_frame is not None
+                     else "no deal caption; whole span kept"] += 1
+        if c.deal_frame is not None:
+            self.trimmed["trimmed money would cover the shortfall"] += (
+                c.pre_deal_fall >= short - POT_SLACK)
+            self.trimmed["trimmed money IS the shortfall"] += (
+                abs(c.pre_deal_fall - short) <= POT_SLACK)
+            self.residue.append(short - c.pre_deal_fall)
+
+    # ---- reporting -------------------------------------------------
+
+    def report(self, recordings):
+        print()
+        print(f"=== {self.label}: {self.hands} hands with a pot target, "
+              f"{self.seats} seat-commitments, {recordings} recordings")
+        if not self.hands:
+            return
+        seats = self.seats or 1
+        print(f"chips read on {self.with_chips}/{self.seats} seats "
+              f"({100 * self.with_chips / seats:.1f}%), plate judged on "
+              f"{self.with_live}/{self.seats} "
+              f"({100 * self.with_live / seats:.1f}%)")
+        print()
+        print(f"{'repair':10} {'reconciles':>12} {'wins':>7} {'costs':>7} "
+              f"{'seats moved':>12}")
+        for n in VARIANTS:
+            print(f"{n:10} {self.ok[n]:7} {100 * self.ok[n] / self.hands:5.1f}%"
+                  f" {self.fixed[n]:7} {self.broke[n]:7} {self.moved[n]:12}")
+        over = [g for g in self.gaps if g < -POT_SLACK]
+        under = [g for g in self.gaps if g > POT_SLACK]
+        print()
+        print(f"as read: {len(over)} over"
+              + (f" (median {-statistics.median(over):.2f} BB)" if over else "")
+              + f", {len(under)} under"
+              + (f" (median {statistics.median(under):.2f} BB)" if under
+                 else ""))
+        self._report_target()
+        self._report_short()
+        self._report_over()
+        self._report_marks()
+        if self.left:
+            lo = [g for g in self.left if g < -POT_SLACK]
+            lu = [g for g in self.left if g > POT_SLACK]
+            print(f"after both: {len(lo)} over"
+                  + (f" (median {-statistics.median(lo):.2f} BB)" if lo else "")
+                  + f", {len(lu)} under"
+                  + (f" (median {statistics.median(lu):.2f} BB)" if lu else ""))
+
+    def _report_target(self):
+        print("  the caption each hand was checked against, by how it landed:")
+        for k in LANDED:
+            row = self.source[k]
+            n = sum(row.values())
+            if n:
+                print(f"    {k:12} " + "  ".join(
+                    f"{name}: {100 * v / n:.0f}%" for name, v in
+                    row.most_common()))
+        print("  room the target leaves for voluntary money, by outcome:")
+        for k in LANDED:
+            d = _deciles(self.rooms[k], "{:.1f}")
+            g = sorted(self.rooms[k])
+            if d:
+                print(f"    {k:12} {len(g):5} hands  median "
+                      f"{g[len(g) // 2]:7.2f} BB  deciles {d}")
+        print("  a target with no room in it, by outcome:")
+        for k in LANDED:
+            row = self.airless[k]
+            n = row.get("hands", 0)
+            if n:
+                print(f"    {k:12} " + "  ".join(
+                    f"{name} {v} ({100 * v / n:.1f}%)"
+                    for name, v in row.items() if name != "hands"))
+        if self.award:
+            print("  airless preflop hands against the next record's "
+                  f"captions: {dict(self.award)}")
+
+    def _report_short(self):
+        total = sum(self.silent.values())
+        if not total:
+            return
+        print()
+        print(f"  the {total} hands SHORT of the pot, by how many dealt seats "
+              "the channel could not measure (under two stack reads):")
+        for n in sorted(self.silent):
+            g = self.under_gaps[n]
+            print(f"    {n}{'+' if n == 4 else ' '} unread  {self.silent[n]:5}"
+                  f" hands  median short {statistics.median(g):6.2f} BB")
+        for k, v in self.explained.items():
+            print(f"    short by {k}: {v} ({100 * v / total:.1f}%)")
+        d = _deciles([g for gs in self.under_gaps.values() for g in gs])
+        if d:
+            print(f"    shortfall deciles: {d}")
+        for k, v in self.trimmed.items():
+            print(f"    {k}: {v} ({100 * v / total:.1f}%)")
+        d = _deciles(self.residue, "{:+.2f}")
+        if d:
+            print(f"    shortfall minus what the deal locator trimmed: {d}")
+        print("    short hands by the caption they were checked against:")
+        for k in sorted(self.source_gap):
+            g = self.source_gap[k]
+            sh = self.source_share[k]
+            print(f"      {k:14} {len(g):5} hands  median short "
+                  f"{statistics.median(g):6.2f} BB"
+                  + (f"  median share of the pot {statistics.median(sh):.3f}"
+                     if sh else ""))
+        d = _deciles(self.share, "{:.3f}")
+        if d:
+            print(f"    shortfall / pot deciles: {d}")
+        d = _deciles(self.dead)
+        if d:
+            print(f"    shortfall / dead money deciles: {d}")
+
+    def _report_over(self):
+        n = sum(self.overs.values())
+        if not n:
+            return
+        print()
+        print("  OVERSHOOTING hands, seats in for more than the whole pot:")
+        for k in sorted(self.overs):
+            d = _deciles(self.room_by_over[k], "{:.1f}")
+            print(f"    {k}{'+' if k == 3 else ' '} impossible  "
+                  f"{self.overs[k]:5}  ({100 * self.overs[k] / n:4.1f}%)"
+                  + (f"  room deciles {d}" if d else ""))
+        print("  why the cap did not put them back:")
+        for k, v in self.why.most_common():
+            print(f"    {k}: {v} ({100 * v / n:.1f}%)")
+        if not self.ratio:
+            return
+        m = self.shape["impossible seats"]
+        print(f"  the {m} impossible seats, by the shape of the series "
+              "(the two overshoot lines are per HAND):")
+        print(f"    floor / opening read, deciles: "
+              f"{_deciles(self.ratio, '{:.3f}')}")
+        print("    reads agreeing with the floor: " + "  ".join(
+            f"{k}{'+' if k == 4 else ''}:{100 * self.support[k] / m:4.1f}%"
+            for k in sorted(self.support)))
+        for k, v in self.shape.items():
+            if k != "impossible seats":
+                print(f"    {k}: {v} ({100 * v / m:.1f}%)")
+
+    def _report_marks(self):
+        print()
+        print("  what the channel did to the hand, by how it landed:")
+        for k in LANDED:
+            row = dict(self.marks[k])
+            n = row.pop("hands", 0)
+            if n:
+                print(f"    {k:12} " + "  ".join(
+                    f"{name} {100 * v / n:.0f}%" for name, v in row.items()))
+        for title, table, top in (
+                ("seats that put money in", self.counted, 5),
+                ("seats that SAW THE FLOP and were charged nothing",
+                 self.mutes, 3),
+                ("seats FIRST READ LATE and charged nothing",
+                 self.tardies, 3)):
+            print(f"  {title}, by how the hand landed:")
+            for k in LANDED:
+                row = table[k]
+                n = sum(row.values())
+                if n:
+                    print(f"    {k:12} " + "  ".join(
+                        f"{i}{'+' if i == top else ''}:{100 * row[i] / n:4.0f}%"
+                        for i in sorted(row)))
+        print("  frames of flop in the record, hands checked against a flop "
+              "caption:")
+        for k in LANDED:
+            g = sorted(self.flop_seen[k])
+            d = _deciles(g, "{:.0f}")
+            if d:
+                print(f"    {k:12} {len(g):5} hands  median "
+                      f"{g[len(g) // 2]:4}  deciles {d}")
+
+
+def main(paths, fps):
+    clean = Census("flag-free hands")
+    every = Census("every hand")
     for path in paths:
         report = Report(path=path)
         states = list(iter_states(path, report))
@@ -221,254 +520,21 @@ def main(paths, fps, clean_only):
             continue
         video_id = os.path.basename(path).split(".")[0]
         _, built = track(states, video_id, fps=fps)
-        for hand in built:
+        for i, hand in enumerate(built):
             c = hand.commitments
             if c is None or c.pot_target is None or not c.seats:
                 continue
-            if clean_only and hand.validity != "ok":
-                continue
-            hands += 1
-            base = c.dead if c.pot_base is None else c.pot_base
-            room = c.pot_target - base
-            sums = {n: 0.0 for n in per_seat}
-            for s in c.seats:
-                seats += 1
-                with_chips += s.chips_reads > 0
-                with_live += s.amount_live is not None
-                v = variants(s, c.over_seats)
-                for n in per_seat:
-                    sums[n] += v[n]
-                    if n != "as read" and abs(v[n] - v["as read"]) > 1e-9:
-                        moved[n] += 1
-            spoke = {x.seat for x in c.seats}
-            mute = [x for x in c.at_flop if x not in spoke]
-            tardy = [x for x in c.late_open if x not in spoke]
-            good = {n: abs(room - sums[n]) <= POT_SLACK for n in names}
-            for n in scored:
-                ok[n] += good[n]
-                if n == "as read":
-                    continue
-                fixed[n] += good[n] and not good["as read"]
-                broke[n] += good["as read"] and not good[n]
-            landed = ("reconciling" if good["as read"] else
-                      ("short" if room > sums["as read"] else "over"))
-            mutes[landed][min(len(mute), 3)] += 1
-            tardies[landed][min(len(tardy), 3)] += 1
-            marks[landed]["hands"] += 1
-            # How much room the target leaves for voluntary money at all. A
-            # hand whose award caption was never read is checked against the
-            # dead money alone, and then every paying seat is "impossible"
-            # and the hand overshoots by whatever was really bet. That is a
-            # TARGET fault wearing the overshoot's clothes, and it would
-            # explain the 31% of them carrying three or more impossible
-            # seats. Reported by outcome so the two can be told apart.
-            rooms[landed].append(room)
-            if landed == "over":
-                overs[min(len(c.over_seats), 3)] += 1
-                why[_why(c.note)] += 1
-                gap = sums["as read"] - room
-                stacks = [x.opening_read for x in c.seats if x.opening_read]
-                shape["the overshoot IS one seat's whole opening stack"] += \
-                    any(abs(gap - v) <= 0.02 * v for v in stacks)
-                shape["the overshoot is one impossible seat's amount"] += any(
-                    abs(gap - x.amount) <= 0.25 for x in c.seats
-                    if x.seat in c.over_seats)
-                for x in c.seats:
-                    if x.seat not in c.over_seats or not x.opening_read:
-                        continue
-                    floor = x.opening_read - x.amount
-                    _whose(shape, floor, x, c.seats)
-                    shape["impossible seats"] += 1
-                    ratio.append(floor / x.opening_read)
-                    support[min(x.floor_support, 4)] += 1
-                    shape["a read above the floor came later"] += (
-                        x.last_read is not None
-                        and x.last_read > floor + RUNG_TOL)
-                    for k in (10, 100):
-                        shape[f"the floor is the opening over {k}"] += (
-                            abs(floor * k - x.opening_read)
-                            <= 0.02 * x.opening_read)
-            if c.pot_source == FLOP_CAPTION:
-                flop_seen[landed].append(c.flop_frames)
-            marks[landed]["a seat's series had a rise"] += any(
-                x.repaired for x in c.seats)
-            marks[landed]["a seat was capped"] += bool(c.capped_seats)
-            marks[landed]["an opening read was dropped"] += (
-                c.opening_repaired is not None)
-            marks[landed]["the caption lost a decimal point"] += (
-                c.pot_slip is not None)
-            counted["reconciling" if good["as read"] else
-                    ("short" if room > sums["as read"] else "over")
-                    ][min(len(c.seats), 5)] += 1
-            short = room - sums["as read"]
-            gaps.append(short)
-            if short > POT_SLACK:
-                # Seats the channel could not measure, NOT seats that
-                # committed nothing: most of a 9-max ring folds preflop
-                # having put nothing in, and counting those says nothing.
-                quiet = min(len(c.unread), 4)
-                silent[quiet] += 1
-                under_gaps[quiet].append(short)
-                levels = {round(x.amount, 2) for x in c.seats}
-                explained["a level another seat stands on"] += any(
-                    abs(short - lv) <= POT_SLACK for lv in levels)
-                explained["one big blind"] += abs(short - 1.0) <= POT_SLACK
-                if c.dead:
-                    dead.append(short / c.dead)
-                if room > 0:
-                    share.append(short / room)
-                source[c.pot_source or "none"] += 1
-                source_gap[c.pot_source or "none"].append(short)
-                if room > 0:
-                    source_share[c.pot_source or "none"].append(short / room)
-                trimmed["the deal was located" if c.deal_frame is not None
-                        else "no deal caption; whole span kept"] += 1
-                if c.deal_frame is not None:
-                    trimmed["trimmed money would cover the shortfall"] += (
-                        c.pre_deal_fall >= short - POT_SLACK)
-                    trimmed["trimmed money IS the shortfall"] += (
-                        abs(c.pre_deal_fall - short) <= POT_SLACK)
-                    residue.append(short - c.pre_deal_fall)
-            if not good["both"]:
-                left.append(room - sums["both"])
-
-    print(f"{len(paths)} recordings, {hands} hands with a pot target"
-          f"{' (clean only)' if clean_only else ''}, {seats} seat-commitments")
-    if not hands:
-        return
-    print(f"chips read on {with_chips}/{seats} seats "
-          f"({100 * with_chips / seats:.1f}%), "
-          f"plate judged on {with_live}/{seats} ({100 * with_live / seats:.1f}%)")
-    print()
-    print(f"{'repair':10} {'reconciles':>12} {'wins':>7} {'costs':>7} "
-          f"{'seats moved':>12}")
-    for n in scored:
-        print(f"{n:10} {ok[n]:7} {100 * ok[n] / hands:5.1f}% "
-              f"{fixed[n]:7} {broke[n]:7} {moved[n]:12}")
-    over = [g for g in gaps if g < -POT_SLACK]
-    under = [g for g in gaps if g > POT_SLACK]
-    print()
-    print(f"as read: {len(over)} over (median {-statistics.median(over):.2f} BB), "
-          f"{len(under)} under (median {statistics.median(under):.2f} BB)"
-          if over and under else f"as read: {len(over)} over, {len(under)} under")
-    if silent:
-        total_under = sum(silent.values())
-        print()
-        print(f"the {total_under} hands SHORT of the pot, by how many dealt "
-              f"seats the channel could not measure (under two stack reads):")
-        for n in sorted(silent):
-            g = under_gaps[n]
-            print(f"  {n}{'+' if n == 4 else ' '} unread  {silent[n]:5} hands"
-                  f"  median short {statistics.median(g):6.2f} BB")
-        for k, v in explained.items():
-            print(f"  short by {k}: {v} ({100 * v / total_under:.1f}%)")
-        every = sorted(g for gs in under_gaps.values() for g in gs)
-        if len(every) >= 10:
-            cut = [every[len(every) * i // 10] for i in range(1, 10)]
-            print("  shortfall deciles: "
-                  + " ".join(f"{x:.2f}" for x in cut))
-        for k, v in trimmed.items():
-            print(f"  {k}: {v} ({100 * v / total_under:.1f}%)")
-        if len(residue) >= 10:
-            r = sorted(residue)
-            print("  shortfall minus what the deal locator trimmed, deciles: "
-                  + " ".join(f"{r[len(r) * i // 10]:+.2f}" for i in range(1, 10)))
-        print("  short hands by the caption they were checked against:")
-        for k in sorted(source):
-            g = source_gap[k]
-            sh = source_share[k]
-            print(f"    {k:14} {source[k]:5} hands  median short "
-                  f"{statistics.median(g):6.2f} BB  median share of the pot "
-                  f"{statistics.median(sh):.3f}")
-        print("  frames of flop in the record, hands checked against a flop "
-              "caption:")
-        for k in ("reconciling", "short", "over"):
-            g = sorted(flop_seen[k])
-            if len(g) >= 10:
-                print(f"    {k:12} {len(g):5} hands  median {g[len(g) // 2]:4}"
-                      f"  deciles " + " ".join(
-                          str(g[len(g) * i // 10]) for i in range(1, 10)))
-        print("  seats FIRST READ LATE and charged nothing:")
-        for k in ("reconciling", "short", "over"):
-            row = tardies[k]
-            n = sum(row.values())
-            if n:
-                print(f"    {k:12} " + "  ".join(
-                    f"{i}{'+' if i == 3 else ''}:{100 * row[i] / n:4.0f}%"
-                    for i in sorted(row)))
-        print("  seats that SAW THE FLOP and were charged nothing:")
-        for k in ("reconciling", "short", "over"):
-            row = mutes[k]
-            n = sum(row.values())
-            if n:
-                print(f"    {k:12} " + "  ".join(
-                    f"{i}{'+' if i == 3 else ''}:{100 * row[i] / n:4.0f}%"
-                    for i in sorted(row)))
-        print("  OVERSHOOTING hands, seats in for more than the whole pot:")
-        n = sum(overs.values())
-        for k in sorted(overs):
-            print(f"    {k}{'+' if k == 3 else ' '} impossible  {overs[k]:5}"
-                  f"  ({100 * overs[k] / n:4.1f}%)")
-        print("  why the cap did not put them back:")
-        for k, v in why.most_common():
-            print(f"    {k}: {v} ({100 * v / n:.1f}%)")
-        print("  room the target leaves for voluntary money, by outcome:")
-        for k in ("reconciling", "short", "over"):
-            g = sorted(rooms[k])
-            if len(g) >= 10:
-                print(f"    {k:12} {len(g):5} hands  median "
-                      f"{g[len(g) // 2]:7.2f} BB  deciles " + " ".join(
-                          f"{g[len(g) * i // 10]:.1f}" for i in range(1, 10)))
-        if ratio:
-            n = shape["impossible seats"]
-            print(f"  the {n} impossible seats, by the shape of the series "
-                  f"(the two overshoot lines are per HAND):")
-            r = sorted(ratio)
-            print("    floor / opening read, deciles: " + " ".join(
-                f"{r[len(r) * i // 10]:.3f}" for i in range(1, 10)))
-            print("    reads agreeing with the floor: " + "  ".join(
-                f"{k}{'+' if k == 4 else ''}:{100 * support[k] / n:4.1f}%"
-                for k in sorted(support)))
-            for k, v in shape.items():
-                if k != "impossible seats":
-                    print(f"    {k}: {v} ({100 * v / n:.1f}%)")
-        print("  what the channel did to the hand, by how it landed:")
-        for k in ("reconciling", "short", "over"):
-            row = marks[k]
-            n = row.pop("hands", 0)
-            if n:
-                print(f"    {k:12} " + "  ".join(
-                    f"{name} {100 * v / n:.0f}%" for name, v in row.items()))
-        print("  seats that put money in, by how the hand landed:")
-        for k in ("reconciling", "short", "over"):
-            row = counted[k]
-            n = sum(row.values())
-            if n:
-                print(f"    {k:12} " + "  ".join(
-                    f"{i}{'+' if i == 5 else ''}:{100 * row[i] / n:4.0f}%"
-                    for i in sorted(row)))
-        if share:
-            r = sorted(share)
-            print("  shortfall / pot deciles: "
-                  + " ".join(f"{r[len(r) * i // 10]:.3f}" for i in range(1, 10)))
-        if dead:
-            r = sorted(dead)
-            print("  shortfall / dead money deciles: "
-                  + " ".join(f"{r[len(r) * i // 10]:.2f}" for i in range(1, 10)))
-    if left:
-        lo = [g for g in left if g < -POT_SLACK]
-        lu = [g for g in left if g > POT_SLACK]
-        print(f"after both: {len(lo)} over"
-              + (f" (median {-statistics.median(lo):.2f} BB)" if lo else "")
-              + f", {len(lu)} under"
-              + (f" (median {statistics.median(lu):.2f} BB)" if lu else ""))
+            nxt = built[i + 1].commitments if i + 1 < len(built) else None
+            every.add(c, nxt)
+            if hand.validity == "ok":
+                clean.add(c, nxt)
+    clean.report(len(paths))
+    every.report(len(paths))
 
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("paths", nargs="+")
     ap.add_argument("--fps", type=float, default=8.0)
-    ap.add_argument("--all", action="store_true",
-                    help="every hand, not only the flag-free ones")
     a = ap.parse_args()
-    main(a.paths, a.fps, not a.all)
+    main(a.paths, a.fps)
