@@ -1348,14 +1348,14 @@ SHAPE_NOTE = (
     "two gates cost are counted below by the gate that cost them, never "
     "dropped quietly.")
 
-STREET_NOTE = (
+SHAPE_STREET_NOTE = (
     "Off the BOARD, not off anybody's actions: a street that came down is a "
     "card on the felt. Nothing gates these, so they are filled for every "
     "clean hand -- the one exception is the showdown, which also asks whether "
     "two seats still held cards at the end, and that is presence and can be "
     "unknown.")
 
-POT_NOTE = (
+SHAPE_POT_NOTE = (
     "The largest 'Total Pot' caption read during the hand, in big blinds. One "
     "OCR read of one pill rather than a reconciled figure, and it is the pot "
     "the hand ENDED with including every player's own money. The median is "
@@ -1443,7 +1443,7 @@ def shape_report(conn: sqlite3.Connection, video_id: str | None = None) -> dict:
                 key=lambda d: -d["n"]),
         },
         "shapes": {"note": SHAPE_NOTE, "stats": shapes},
-        "streets": {"note": STREET_NOTE, "stats": streets},
+        "streets": {"note": SHAPE_STREET_NOTE, "stats": streets},
         "pot": _pot_sizes(rows, shaped),
         "players": _player_counts(rows, flops),
         "pace": _pace(rows),
@@ -1480,7 +1480,7 @@ def _pot_sizes(rows: list[dict], shaped: list[dict]) -> dict:
         }
 
     return {
-        "note": POT_NOTE,
+        "note": SHAPE_POT_NOTE,
         "overall": summary(rows, "all", "All clean hands"),
         "by_shape": [summary([r for r in shaped if r["shape"] == k],
                              k, SHAPE_LABELS[k])
