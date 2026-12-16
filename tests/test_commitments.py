@@ -884,3 +884,42 @@ def test_the_captions_before_the_deal_are_kept():
     written down, to be looked for from the hand they belong to."""
     out = _frames(OVERLAP)
     assert out.pre_deal_pots == [20.0]
+
+
+def test_a_rise_two_reads_agree_on_is_recorded_and_a_spike_is_not():
+    """A stack does not grow while a hand is played, so a rise that is HELD
+    says this record contains the end of a hand and the falls after it are
+    the next hand's money. One raised frame is OCR, and `smooth` already
+    removes it, so only a corroborated rise counts."""
+    spike = [100.0, 100.0, 97.0, 8300.0, 97.0, 97.0]
+    assert C._rise(spike) is None
+    # 100 -> 97 (a 3 BB bet), then the pot is awarded and the stack is held
+    # at 112 for the rest of the record.
+    held = [100.0, 100.0, 97.0, 112.0, 112.0, 112.0]
+    assert C._rise(held) == 3
+
+
+def test_what_a_seat_had_committed_before_its_stack_grew_is_recorded():
+    """The commitment up to the rise is this hand's; what falls after it
+    belongs to the hand that follows."""
+    rows = [(2.1, (), {1: 100, 2: 100, 3: 100}),
+            (2.1, (), {1: 100, 2: 100, 3: 100}),
+            (2.1, (), {1: 100, 2: 97, 3: 100}),
+            (2.1, (), {1: 100, 2: 97, 3: 100}),
+            # Seat 2 wins the pot: its stack grows and is held there, and
+            # then falls again for the NEXT hand's blind.
+            (5.1, (), {1: 100, 2: 112, 3: 100}),
+            (5.1, (), {1: 100, 2: 112, 3: 100}),
+            (5.1, (), {1: 100, 2: 111, 3: 100})]
+    tables = [_table(st, board, pot) for pot, board, st in rows]
+    out = C.reconstruct(tables, list(range(len(rows))), dealt_in=[1, 2, 3],
+                        sb=T.sb, bb=T.bb, ante=T.ante, fps=1.0)
+    got = next(s for s in out.seats if s.seat == 2)
+    # Read as it stands, the monotone walk floors at 97 and the rise is
+    # discarded, so the whole 3 BB is charged to this hand -- correctly here.
+    assert got.amount == pytest.approx(3.0)
+    assert got.rise_frame == 4
+    # Two reads sit at the raised level; the third has already fallen a big
+    # blind for the next hand, so it is not one of them.
+    assert got.rise_reads == 2
+    assert got.amount_before_rise == pytest.approx(3.0)

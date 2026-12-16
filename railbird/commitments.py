@@ -793,6 +793,26 @@ def _corroborated(values: list[float]) -> int:
     return 0
 
 
+def _rise(values: list[float], tol: float = RUNG_TOL) -> int | None:
+    """Index of the first rise above the running floor that a later read
+    corroborates, or None.
+
+    A stack does not grow while a hand is being played: chips only leave it
+    until the pot is awarded. So a rise two reads agree on is evidence that
+    this record contains the END of a hand, and that the falls after it are
+    the next hand's money. A single raised frame is OCR, and `smooth`
+    already removes it; this asks for the raised value to be HELD, which is
+    the same corroboration test the opening read gets.
+    """
+    floor = values[0]
+    for i, v in enumerate(values[1:], start=1):
+        if v > floor + tol and any(abs(w - v) <= tol
+                                   for w in values[i + 1:i + 3]):
+            return i
+        floor = min(floor, v)
+    return None
+
+
 def _commitment(seat: int, raw: list[tuple[int, float]]
                 ) -> SeatCommitment | None:
     """One seat's commitment from its (frame, stack) reads, or None."""
@@ -833,6 +853,12 @@ def _record_witnesses(got: SeatCommitment, raw: list[tuple[int, float]],
     got.opening_read, got.last_read = values[0], values[-1]
     floor = values[0] - got.amount
     got.floor_support = sum(1 for v in values if abs(v - floor) <= RUNG_TOL)
+    i = _rise(values)
+    if i is not None:
+        got.rise_frame = raw[i][0]
+        got.rise_reads = sum(1 for v in values[i:] if v >= values[i] - RUNG_TOL)
+        other = _commitment(got.seat, raw[:i])
+        got.amount_before_rise = other.amount if other is not None else 0.0
     blank = [i for i, (_, v) in enumerate(raw) if v <= BLANK]
     got.blank_reads = len(blank)
     if blank:
@@ -960,7 +986,9 @@ def _cap(out: Commitments, target: float, base: float,
             settled_frame=(kept[-1].frame if kept else s.settled_frame),
             frames_read=s.frames_read, repaired=True, steps=kept,
             chips=s.chips, chips_reads=s.chips_reads,
-            amount_live=s.amount_live, live_reads=s.live_reads))
+            amount_live=s.amount_live, live_reads=s.live_reads,
+            rise_frame=s.rise_frame, rise_reads=s.rise_reads,
+            amount_before_rise=s.amount_before_rise))
     out.seats.sort(key=lambda x: x.seat)
     out.capped_seat = impossible[0].seat
     out.capped_seats = [s.seat for s in impossible]

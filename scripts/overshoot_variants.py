@@ -63,10 +63,12 @@ def variants(seat, over=()):
     if seat.opening_read is not None and seat.last_read is not None:
         net = max(0.0, seat.opening_read - seat.last_read)
     settled = base if seat.floor_support >= 2 else net
+    cut = base if seat.amount_before_rise is None else seat.amount_before_rise
     return {"as read": base, "chips": chips, "live": live, "both": both,
             "blank": blank,
             "blank-over": blank if seat.seat in over else base,
-            "net": net, "settled": settled}
+            "net": net, "settled": settled, "cut": cut,
+            "cut-over": cut if seat.seat in over else base}
 
 
 REASONS = (
@@ -171,8 +173,14 @@ def _why(note: str) -> str:
 # one low read cannot throw away every value after it. "settled" keeps the
 # floor only where two or more reads AGREE with it and falls back to the last
 # read where they do not.
+# "cut" charges a seat only what it had committed before its stack was seen
+# to GROW and hold the higher value. A stack cannot grow while a hand is
+# being played, so a held rise says the record contains the end of a hand and
+# the falls after it are the next hand's money. "cut-over" applies it only to
+# a seat the pot already calls impossible, which cannot touch a hand that
+# reconciles.
 VARIANTS = ("as read", "chips", "live", "both", "blank", "blank-over",
-            "net", "settled")
+            "net", "settled", "cut", "cut-over")
 LANDED = ("reconciling", "short", "over")
 
 
@@ -256,6 +264,13 @@ class Census:
         # concentrates in a few recordings it is a capture fault and no
         # amount of code will reach it.
         self.by_recording = collections.defaultdict(collections.Counter)
+        # How many seats in the hand were seen to GROW and hold it, and
+        # whether they did so at the same moment. One seat growing is a pot
+        # being awarded to it. SEVERAL growing together is the whole table
+        # being re-dealt inside one record, which would charge this hand
+        # every seat's next-hand money at once -- the shape of the 35% of
+        # overshooting hands with three or more impossible seats.
+        self.rose = collections.defaultdict(collections.Counter)
 
     # ---- saving and merging ----------------------------------------
     #
@@ -338,6 +353,12 @@ class Census:
         self.marks[landed]["hands"] += 1
         self.rooms[landed].append(room)
         self.by_recording[recording][landed] += 1
+        risen = [x for x in c.seats if x.rise_frame is not None]
+        self.rose[landed][min(len(risen), 3)] += 1
+        if len(risen) > 1:
+            span = max(x.rise_frame for x in risen) - \
+                min(x.rise_frame for x in risen)
+            self.rose[landed]["within 3 frames of each other"] += span <= 3
         self._airless(landed, c, room, base, sums["as read"], nxt)
         if landed == "over":
             self._over(c, room, sums["as read"])
@@ -602,6 +623,16 @@ class Census:
             if n:
                 print(f"    {k:12} " + "  ".join(
                     f"{name} {100 * v / n:.0f}%" for name, v in row.items()))
+        print("  seats seen to GROW and hold it, by how the hand landed:")
+        for k in LANDED:
+            row = self.rose[k]
+            n = sum(v for key, v in row.items() if isinstance(key, int))
+            if n:
+                print(f"    {k:12} " + "  ".join(
+                    f"{i}{'+' if i == 3 else ''}:{100 * row[i] / n:4.0f}%"
+                    for i in sorted(x for x in row if isinstance(x, int)))
+                    + "   together "
+                    f"{100 * row['within 3 frames of each other'] / n:4.1f}%")
         for title, table, top in (
                 ("seats that put money in", self.counted, 5),
                 ("seats that SAW THE FLOP and were charged nothing",

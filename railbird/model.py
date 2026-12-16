@@ -267,6 +267,19 @@ class SeatCommitment:
     # the seat is still playing.
     blank_reads: int = 0
     amount_before_blank: float | None = None
+    # The first RISE a later read corroborates, and the commitment measured
+    # over the reads before it. A stack cannot grow while a hand is being
+    # played, so a rise that two reads agree on is not noise -- it is a pot
+    # being awarded, which means the record spans a hand boundary and the
+    # falls after it belong to the hand that followed. `repaired` already
+    # says a rise was seen somewhere, but it fires on a single misread frame
+    # too, which is why it sits on 40% of hands that reconcile; this one
+    # asks for the rise to be held. MEASURED: a rise somewhere sits on 77%
+    # of overshooting hands against 40% reconciling and 23% short -- the
+    # strongest discriminator found, hence the sharper question.
+    rise_frame: int | None = None
+    rise_reads: int = 0
+    amount_before_rise: float | None = None
     # The shape of the raw series `amount` came out of: the first read, the
     # last one, and how many reads agree with the FLOOR -- the lowest value
     # the monotone walk settled on, which is `opening_read - amount`.
