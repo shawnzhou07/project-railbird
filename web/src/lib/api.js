@@ -20,8 +20,12 @@ async function request(url, options) {
 
 export const api = {
   sessions: () => request('/api/sessions'),
-  session: (id, validity = 'all') =>
-    request(`/api/sessions/${id}?validity=${encodeURIComponent(validity)}`),
+  // `fault` narrows the hands to the ones a single detector flagged, by the
+  // kind the server's census names. Browsing every `partial` to find them is
+  // the thing it replaces.
+  session: (id, validity = 'all', fault = '') =>
+    request(`/api/sessions/${id}?validity=${encodeURIComponent(validity)}`
+      + (fault ? `&fault=${encodeURIComponent(fault)}` : '')),
   opponents: (q = '') =>
     request(`/api/opponents?q=${encodeURIComponent(q)}`),
   opponent: (id) => request(`/api/opponents/${id}`),

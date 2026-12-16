@@ -86,13 +86,20 @@ it was not made the seat-street is UNOBSERVED rather than scored as passive.
 Measured on 22 recordings: 85.2% of unbet seat-rounds are witnessed, and AFq
 and `Bet <street>` ship on it (docs/stats.md 30).
 
-Read AFq as a FLOOR, and the reason is the next thing worth fixing: a street
-somebody BET reconciles 39% of the time against 83% for a street nobody bet,
-so the streets that get read over-represent the checked ones two to one. That
-pulls AFq down, and furthest for the players who bet most. AF is immune --
-both its terms live on bet streets, so the mix cancels. Raising the street
-channel's reconciliation rate corrects three stats and doubles the sample
-under every one; it is worth more than any new stat (docs/stats.md 30.3).
+AFq was to be read as a FLOOR because a street somebody BET reconciled 39%
+of the time against 83% for a street nobody bet, so the streets that got
+read over-represented the checked ones two to one. **That is now largely
+FIXED: 72.4% against 83.1%, a gap of 11 points rather than 44** (70
+recordings, `scripts/check_census.py`). The cause was not the bet -- it was
+that a street's pot was read as the MEDIAN caption over the street, and GG
+sweeps a street's chips into the middle before its last frame, so the
+caption jumps mid-street and only a street somebody bet has a jump to
+average across. `commitments._opening_pot` reads the street's smallest
+corroborated caption instead (docs/stats.md 40). The same fix took the
+preflop target, which was the flop street's median, and with it clean hands
+reconciling went 909 -> 1067 of ~2700. AFq still carries what is left of the
+mix, and AF is immune either way -- both its terms live on bet streets, so
+the mix cancels.
 
 Check-raise and float were once listed as blocked on the same grounds and
 should not have been: both require a bet on the street by definition, and a

@@ -19,6 +19,7 @@ from .export import read_hands
 from .pipeline import PARSER_VERSION, ParseProgress, parse, relink
 from .registry import apply, observe, resolve
 from .render import render
+from .tracker import REJOIN_GAP_S
 from .video import INGEST_FPS, VideoError, probe
 
 
@@ -186,7 +187,8 @@ def cmd_rebuild(args) -> int:
             notes = capture[0].notes
             out = replay_artifact(notes) if args.out is None else Path(args.out)
             result, report = rebuild(notes, out=out,
-                                     link_players=not args.no_link)
+                                     link_players=not args.no_link,
+                                     rejoin_gap_s=args.rejoin_gap)
             print(report.summary())
             print(f"  {len(result.hands)} hands from {result.frames_read} "
                   f"frames -> {out}")
@@ -194,7 +196,7 @@ def cmd_rebuild(args) -> int:
             continue
         results, stitched, drift = rebuild_capture(
             capture, out_dir=root if root.is_dir() else capture[0].notes.parent,
-            link_players=not args.no_link)
+            link_players=not args.no_link, rejoin_gap_s=args.rejoin_gap)
         # The drift report is printed before the counts, never after: a notes
         # file predates today's dataclasses by definition, and what it was
         # missing is part of reading everything below it.
@@ -204,6 +206,10 @@ def cmd_rebuild(args) -> int:
             print(f"  joined {seam.describe()}")
         for refusal in stitched.refused:
             print(f"  not joined -- {refusal}")
+        if stitched.within:
+            gaps = sorted(w.gap_s for w in stitched.within)
+            print(f"  rejoined {len(gaps)} seams within a recording, "
+                  f"{gaps[0]:.1f}-{gaps[-1]:.1f}s")
         for rec in capture:
             result = results[rec.video_id]
             print(f"  {len(result.hands)} hands from {result.frames_read} "
@@ -550,6 +556,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-stitch", action="store_true",
                    help="rebuild each recording on its own, never joining a "
                         "table across two of them")
+    p.add_argument("--rejoin-gap", type=float, metavar="SECONDS",
+                   default=REJOIN_GAP_S,
+                   help="how far apart two spans of one table may be, within "
+                        "one recording, and still be rejoined where the "
+                        "roster and the stacks say it carried on -- a window "
+                        "the detector lost, not a table that was left "
+                        f"(default: {REJOIN_GAP_S:.0f}s)")
+    p.add_argument("--no-rejoin", action="store_const", const=None,
+                   dest="rejoin_gap",
+                   help="never rejoin a table within one recording")
     p.set_defaults(func=cmd_rebuild)
 
     p = sub.add_parser("render", help="print a hand as text")

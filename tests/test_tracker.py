@@ -1155,6 +1155,21 @@ def test_consecutive_hands_audit_each_others_buttons():
     # It does not blunt the rule. With that seat still in its chair, the same
     # buttons skip a live player and nothing is confirmed.
     assert flagged([h(2, (1, 2, 3, 4)), h(4, (1, 2, 3, 4))]) == [0, 1]
+
+    # A step of zero where exactly ONE of the two hands is corroborated from
+    # outside. The chain 1 -> 2 steps by one, so hand 1's disc agrees with the
+    # hand before it -- a misread there would have broken that step too -- and
+    # the error is in its partner. Hand 3 is outside any ring here, so it says
+    # nothing about hand 2 either way, and hand 2 stands alone.
+    assert flagged([h(1), h(2), h(2), h(9)]) == [2]
+    # The same, mirrored: now it is the LATER hand of the pair that the chain
+    # after it corroborates, and the earlier one that is wrong. The first
+    # hand's disc was never read, so it says nothing about hand 1.
+    assert flagged([h(None), h(2), h(2), h(3)]) == [1]
+    # The commonest real shape, at the start of a session: a first record that
+    # reads the previous hand's stale disc. The second hand is confirmed by
+    # the third, so only the first loses its positions.
+    assert flagged([h(1), h(1), h(2)]) == [0]
     print("button audit             ok (blame localised to the odd hand)")
 
 
@@ -1355,6 +1370,74 @@ def test_the_disc_before_the_deal_is_the_last_hand_s_button():
     short = build_hands(table_sessions(_states(thin), "vid", fps=fps)[0],
                         fps=fps)[1]
     assert short.button_seat == 1, short.button_seat
+
+    # A GAP is not a change. The settle test asks for BUTTON_HOLD_S of
+    # CONSECUTIVE frames reading one seat, and an unread frame breaks that run
+    # exactly as a different seat would -- so a disc read twenty times after
+    # the deal, every read the same seat, with a blank frame between each,
+    # never settles and the record falls back to the stale modal. `_runs`
+    # steps over gaps for this reason and the settle test was not taught it.
+    #
+    # MEASURED (scripts/unexplained_census.py, 70 artifacts): 201 of the 304
+    # step-0 pairs nothing else explains are a post-deal span that never
+    # settled -- two thirds of the residue, 139 hands whose only demoting
+    # fault is the button. Unanimity over the readable frames answers it
+    # without a vote: there is no disagreement to resolve.
+    gappy = [_table(T1, pot=14.0, dealer=1, board=FLOP + ["2d", "9s"],
+                    seats=_lit_seats(9, 2))] * 40
+    gappy += [_table(T1, pot=3.3, dealer=1, board=[],
+                     seats=_lit_seats(9, 2))] * 60
+    for _ in range(20):
+        gappy += [_table(T1, pot=3.3, dealer=2, board=[],
+                         seats=_lit_seats(9, 9)),
+                  _table(T1, pot=3.3, dealer=None, board=[],
+                         seats=_lit_seats(9, 9))]
+    flickery = build_hands(table_sessions(_states(gappy), "vid", fps=fps)[0],
+                           fps=fps)[1]
+    assert flickery.button_seat == 2, flickery.button_seat
+
+    # A span too short to vote on and a span the disc was rarely legible in
+    # are different things, and the frame floor was asked of both. Here the
+    # hand runs 60 frames past the deal -- no late-deal tail -- and the disc
+    # is legible in three of them, every one seat 2. MEASURED: 69 of the 303
+    # records whose post-deal span was refused read ONE seat and were turned
+    # down on frame count alone, at a median of 4 readable frames in records
+    # of 139.
+    rare = [_table(T1, pot=14.0, dealer=1, board=FLOP + ["2d", "9s"],
+                   seats=_lit_seats(9, 2))] * 40
+    rare += [_table(T1, pot=3.3, dealer=1, board=[],
+                    seats=_lit_seats(9, 2))] * 60
+    rare += [_table(T1, pot=3.3, dealer=None, board=[],
+                    seats=_lit_seats(9, 9))] * 20
+    rare += [_table(T1, pot=3.3, dealer=2, board=[],
+                    seats=_lit_seats(9, 9))] * 3
+    rare += [_table(T1, pot=9.0, dealer=None, board=FLOP,
+                    seats=_lit_seats(9, 3))] * 37
+    seldom = build_hands(table_sessions(_states(rare), "vid", fps=fps)[0],
+                         fps=fps)[1]
+    assert seldom.button_seat == 2, seldom.button_seat
+
+    # One read is still a misread: two agreeing is the table, the same floor
+    # presence uses.
+    once = list(rare)
+    once[120] = _table(T1, pot=3.3, dealer=None, board=[],
+                       seats=_lit_seats(9, 9))
+    once[121] = _table(T1, pot=3.3, dealer=None, board=[],
+                       seats=_lit_seats(9, 9))
+    lone = build_hands(table_sessions(_states(once), "vid", fps=fps)[0],
+                       fps=fps)[1]
+    assert lone.button_seat == 1, lone.button_seat
+
+    # It is unanimity, not a modal: a post-deal span holding TWO candidates is
+    # a choice between reads, which was measured and refuted (8e17081), so it
+    # still falls back. Here the tail reads seat 3 twice, and the record keeps
+    # the whole-record modal rather than picking a winner.
+    split = list(gappy)
+    split += [_table(T1, pot=3.3, dealer=3, board=[],
+                     seats=_lit_seats(9, 9))] * 2
+    two = build_hands(table_sessions(_states(split), "vid", fps=fps)[0],
+                      fps=fps)[1]
+    assert two.button_seat == 1, two.button_seat
 
 
 def test_opening_stack_is_not_defined_by_the_first_read():

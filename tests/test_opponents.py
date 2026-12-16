@@ -361,7 +361,7 @@ def test_every_rate_is_a_value_with_the_counts_behind_it(tmp_path):
 
     st = player_stats(conn, pid)
     assert [t["key"] for t in st["tabs"]] == \
-        ["preflop", "flop", "turn", "river", "showdown"]
+        ["preflop", "flop", "turn", "river", "showdown", "overall"]
 
     flat = _flat(st)
     assert flat["vpip"]["k"] >= 1, "a recorded raise did not count as VPIP"
@@ -537,3 +537,62 @@ def test_a_position_is_never_given_a_name_the_ring_size_does_not_earn():
     for p in (2, 3, 4, 5, 6, 7):
         assert position_label(p) == f"{p} off BTN", \
             "a fixed nine-handed name would be wrong on every short ring"
+
+
+def _one_row(**cols):
+    """One hand_player_stats row in an empty database, for the pooled
+    aggression expressions: they are SQL and nothing else, so they are tested
+    as SQL rather than through a whole parse."""
+    import sqlite3
+    from pathlib import Path as _P
+
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.executescript(
+        (_P(__file__).resolve().parents[1]
+         / "railbird/db/schema.sql").read_text())
+    conn.execute("PRAGMA foreign_keys = OFF")
+    keys = ["hand_id", "seat", *cols]
+    conn.execute(
+        f"INSERT INTO hand_player_stats ({','.join(keys)}) "
+        f"VALUES ({','.join('?' * len(keys))})", ("h", 1, *cols.values()))
+    return conn
+
+
+def _pooled_read(conn, key):
+    from railbird.db import battery
+
+    it = next(s for t in battery.tabs() for s in t["stats"] if s.key == key)
+    return it.read(conn.execute(
+        f"SELECT {it.select()} FROM hand_player_stats s").fetchone())
+
+
+def test_a_pooled_af_counts_the_streets_that_were_read_and_waits_for_none():
+    """A street that was not read is NULL in all of its columns, and a plain
+    sum of a NULL is NULL -- which would have restricted AF Postflop to the
+    seat-hands where every street replayed, i.e. mostly hands that reached the
+    river with nothing refused. Here the flop replayed and the turn did not,
+    and the flop's counts stand on their own."""
+    conn = _one_row(af_f_agg=2, af_f_call=1)
+    got = _pooled_read(conn, "af_post")
+    assert (got["k"], got["n"]) == (2, 1), got
+    assert got["unobserved"] == 0, got
+
+
+def test_a_seat_hand_with_no_street_read_is_unobserved_and_not_a_zero():
+    conn = _one_row(vpip=1)
+    got = _pooled_read(conn, "af_post")
+    assert (got["k"], got["n"]) == (0, 0), got
+    assert got["unobserved"] == 1, got
+
+
+def test_pooled_afq_drops_a_street_whose_checks_were_not_witnessed():
+    """AFq divides by checks, and a check on a street nobody bet is counted
+    only where the frames saw it. That has to be kept per STREET when pooling:
+    the turn below has its actions but no check witness, so it contributes to
+    neither half while the flop still counts."""
+    conn = _one_row(af_f_agg=1, af_f_call=1, af_f_check=2, af_f_fold=0,
+                    af_t_agg=1, af_t_call=0, af_t_fold=0)   # af_t_check NULL
+    got = _pooled_read(conn, "afq_post")
+    assert (got["k"], got["n"]) == (1, 4), got
+    print("pooled aggression        ok (per-street gates kept inside the sum)")

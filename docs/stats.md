@@ -3546,3 +3546,663 @@ then `test_a_long_seam_is_refused_even_when_everything_agrees` pins the shape.
 What still has no footage behind it: `rebuild_capture` with two recordings
 actually in one capture. That path cannot be reached on this corpus at all and
 rests on `tests/test_stitch.py` alone until the split recordings land.
+
+## 36. The street channel had no ring, and no repair ladder (2026-12-14)
+
+30.3 left one instruction: the bet streets reconcile 39.0% of the time against
+82.6% for the streets nobody bet, so the streets that pass the money gate
+over-represent the checked ones two to one, and raising that rate corrects
+three stats and roughly doubles the sample under every one. This is the first
+work on it, and it is two faults rather than a tuning exercise -- both of them
+things the preflop round has had an answer to since the overshoot was found,
+and neither of them ported to the streets when the channel was extended.
+
+### 36.1 The ring the caller never supplied
+
+`reconstruct_streets`'s own docstring said "the ring is whoever is still here,
+which the caller reads off `has_cards`". The caller does not: `tracker` hands
+it the frames and nothing else, so every chair at the table was in the sum.
+An empty chair, or a seat that folded preflop and then stood up, has its plate
+collapse to zero, and `_street` read that fall as chips going in -- the same
+~200 BB buy-in mistake `_cap` was written for preflop (section 11 / the
+overshoot), with nothing at all standing in its way postflop.
+
+The repair is a rule and not a filter: a plate read repeatedly WITHOUT cards
+and never with them cannot have put money in, whatever its stack text did. A
+seat with no card reads at all is KEPT -- nothing was observed either way, and
+dropping it would refuse real money rather than impossible money.
+
+This is worth more than the gap it closes, because `db/post.flags` already
+voids any street whose money comes from a seat the presence channel says was
+gone. Such a street was refused twice: once by the caption and once again
+downstream even if the arithmetic happened to work out.
+
+### 36.2 The repair ladder, on a street's own pot
+
+`reconstruct` runs `_cap`, then `_repair`, then `_decimal_slip` before it
+gives up on a hand. `reconstruct_streets` ran none of them. Two now do, with
+the street's own pot as the bound:
+
+  * `_cap`, with `target` the street's money and `base` zero -- a street opens
+    with nobody owing anything, so a seat cannot be in for more than the
+    caption difference says went in. It is put back to a level its own raw
+    series was seen at, and only when the caption then agrees and no other
+    level would.
+  * `_repair`, the uncorroborated opening read. `_street` now builds `seen`
+    and `spare` off the raw series, which is the only place they can come
+    from, and returns them alongside the commitments.
+
+`_decimal_slip` is deliberately NOT ported. A street's target is a DIFFERENCE
+of two captions, each a median over a plateau dozens of frames long, so a lost
+decimal point would have to survive the median in one of them -- and repairing
+a difference by scaling it has no reading behind it the way scaling a single
+caption does.
+
+### 36.3 Not measured yet, and how to measure it
+
+The ingest of 71 recordings was running when this shipped, so there is no
+corpus number against it. `scripts/check_census.py` now reports what to look
+at next, beside the bet/unbet split it already printed:
+
+    rescued by the cap / by the opening     what 36.2 is worth
+    refused: more money than the caption    overshoot that is left
+    refused: less money than the caption    a fall that was never read
+    refused: a seat still over the pot      an overshoot the cap could not place
+    refused: no caption bounds it           the last street never swept
+    refused pair whose gaps cancel          the street boundary, below
+
+The last one is the hypothesis worth testing before anything else is built: a
+fall first READ after the next board card lands is charged to the later
+street, which leaves +X on one street and -X on the next. If those pairs are a
+large share of the refusals, the repair is at the span boundary and not in the
+arithmetic. If they are rare, the boundary is not the problem and the honest
+next question is the per-fall read rate itself.
+
+439 tests pass. The two repairs are pinned by three cases in
+`tests/test_post.py`, including one that must still be REFUSED: a seat over
+the street's pot whose levels do not explain the gap stays refused, because
+the cap is a bound and not a licence to subtract until it fits.
+## 37. The questions the replay was already answering (2026-12-14)
+
+Nothing new was read for this section. Twelve stats went in off columns that
+were already being filled, and the only reason they were not there before is
+that nobody had written down the second question each of them asks.
+
+### 37.1 The three that are a second answer to a question already asked
+
+`fold_cr_<x>` recorded the bettor FOLDING to a check-raise and nothing else,
+`donk_<x>` recorded the donk bet with no column for what happened to it, and
+the limp family stopped at the limp. In each case the opportunity was already
+located exactly; what was missing were the other answers.
+
+    call_cr_<x>, raise_cr_<x>       beside fold_cr_<x>, one denominator
+    fold_donk_<x>, call_donk_<x>,
+    raise_donk_<x>                  the answers to a donk bet
+    limp_fold, limp_call,
+    limp_raise                      what a limper did when it got raised
+
+The donk answers are not a slice of `fold_bet_<x>`, and that is the argument
+for having them: Fold to Bet pools every bettor, and the two cases it pools
+are opposites. Being bet into by the aggressor is a continuation bet, which
+`fold_cbet_<x>` already splits out; being bet into by a seat out of position
+that did NOT have the betting lead, in front of the continuation bet you were
+about to make, is the other one. Both halves were inside one number.
+
+The limp family is the sharpest of the three and costs the least. A limp on
+its own is weak evidence -- most limps are never punished and the seat is
+never asked a second time -- so `limp` conflates a station with a trapper. The
+answer to the raise separates them, and it is a decision `paths.read` already
+walked: first turn a CALL with no raise standing, then a later turn facing a
+raise. Only the FIRST such turn is scored; a limper that raised and then faced
+a 4bet is being asked Fold to 3Bet's question, not this one. Blinds are
+excluded, as they are from Isolate and Over-limp, because posted chips are not
+a limp.
+
+It inherits one undercount and does not paper over it: two of a seat's stack
+falls merging between samples read as one level, so a limp that later called a
+raise can read as an open and leave the denominator entirely. That is `_rfi`'s
+known loss (`db/paths.py`), and it biases toward too FEW opportunities rather
+than toward a wrong answer.
+
+### 37.2 The barrel, which is not CBet with a smaller denominator
+
+`barrel_t` and `barrel_r`: firing again having fired the street before -- the
+double barrel and the triple. It looks like a slice of CBet and the difference
+is the question. CBet Turn counts the standing aggressor betting the turn
+however the flop went, the flop it CHECKED through included -- by THE CARRY
+RULE (`db/post.py`), which is deliberate and is what makes "CBet Turn" mean
+what players mean. Delayed CBet already names that checked-through shape. What
+had no column was the plainest version of all: having bet, does it bet again.
+
+Both halves come from the cbet columns of this street and the previous one, so
+there is no new evidence and no new gate. Where the previous street was not
+read it is withheld entirely rather than scored, because whether the seat fired
+is exactly what is unknown there.
+
+### 37.3 Pooled AF and AFq, and the NULL that would have ruined them
+
+AF and AFq existed per street and per preflop round, which is not how anybody
+reads them: nobody quotes a flop AF. The pooled versions -- AF Postflop, AFq
+Postflop, AF Total, AFq Total -- are sums over the same counts, and the whole
+of the work is in what a NULL means.
+
+A round that was not read is NULL in every one of its columns, and a plain
+`af_f_agg + af_t_agg + af_r_agg` is NULL if any term is. That would have
+restricted AF Postflop to the seat-hands where EVERY street replayed, which is
+mostly hands that reached the river with nothing refused on the way -- a far
+narrower and much more selected sample than the question needs, and selected
+by precisely the thing 30.3 says is already skewing these numbers. So each
+round contributes what it has, a round that was not read contributes nothing,
+and the expression is NULL only where NO round was read, which reports those
+seat-hands as unobserved rather than as a silent zero (`battery._pooled`).
+
+AFq needs that kept per ROUND rather than per seat-hand, because its check
+term is NULL where the check was not witnessed (section 30). A street whose
+checks went unwitnessed contributes to NEITHER half while its neighbours still
+count (`battery._pooled_afq`). Three tests pin the three cases.
+
+Read AF Postflop in preference to AF Total: preflop is dominated by folds and
+by blinds matching an open, so Total reads lower without being about anything
+different. Both inherit 30.3's mix bias on AFq and neither inherits it on AF.
+
+### 37.4 What this did NOT do
+
+It added no stat that needed a detector, closed no flag, and moved the clean
+hand count by nothing -- the gates are the same gates. The blocked list is now
+"Fold BB to SB Steal" (sample, not evidence), Without Blind and Rake.
+
+Every one of these twelve inherits its tab's gates, so the work that is worth
+more than any of them is section 36's: each point of street reconciliation
+lands on forty stats at once, these included, and the barrel and the donk
+answers need TWO streets read rather than one.
+
+## 38. A step of zero names a pair, not a hand (2026-12-15)
+
+`_audit_buttons` refused BOTH hands of every pair reading the same button.
+The rule it applied was deliberate, and it is written in the function: "a step
+of zero outranks any confirmation from the other side: the button cannot stay
+put between two real hands, so one of the pair is wrong whatever its far
+neighbour says." The first half of that is the rules of poker. The second half
+is a guess about which hand, and the function takes the loudest one available:
+both.
+
+Its own defence names the condition under which that is right -- "a rule that
+merely declined to confirm would let every one of them through, since each
+hand of such a pair is still confirmed on its outer side" -- and that
+condition is BOTH. It was applied to the case where exactly one is, which is
+exactly the case the question is decidable in:
+
+    hand      n-1      n        n+1      n+2
+    button     1       2        2         9
+    step         one      ZERO     (incomparable)
+
+Hand n's disc agrees with the chain it sits in. A misread at n would have
+broken the step into it as well, so the read at n is corroborated by evidence
+from outside the pair, and the error is at n+1. The audit is already built on
+that principle -- "blame is localised rather than spread. A hand sitting
+between two neighbours it both contradicts is the wrong one" -- and step zero
+was the one relation it was not applied to.
+
+So: for each contradicting pair, a step of exactly one on the OUTER side of
+exactly one of the two localises the fault to its partner, and only the
+partner is refused. Where both outer sides corroborate, or neither does,
+nothing distinguishes them and both are refused, as before
+(`flagged([h(1), h(2), h(2), h(3)]) == [1, 2]`, unchanged). Four cases are
+pinned by tests, including the commonest real shape -- a session's first
+record reading the previous hand's stale disc, where the second hand is
+confirmed by the third and only the first loses its positions.
+
+This is a ceiling of one hand per localisable pair, not a repair of the read.
+It is worth stating what it is NOT: the button at n+1 is still wrong, that
+hand still cannot be positioned, and nothing here recovers it.
+
+### 38.1 The residue is still 150 pairs, and it is now asked INSIDE the records
+
+Section 35 left ~150 step-0 pairs that nothing explains: both records saw
+their own deal, both played a hand, the next seat was occupied, median 174
+frames. `scripts/unexplained_census.py` (new, replays the notes, no re-parse)
+splits them by what is wrong inside the records, because the four candidates
+want different repairs and all four are visible in the artifacts:
+
+  - **two deals in one record.** `from_deal` then spans both discs, never
+    settles, and `button_seat` falls back to the modal over the WHOLE record
+    -- the stale-read failure 877f78a fixed, reintroduced for a record that
+    covers two hands. Repair: boundaries, or a modal from the LAST deal.
+  - **the disc never settled after the deal**, so the modal stands and the
+    pre-deal frames are voting. Repair: the read.
+  - **the right seat was read as the disc and outvoted.** Repair: the vote.
+  - **the right seat was never the disc in any frame.** Repair: the detector.
+
+It reports `local` beside each bucket -- the pairs the localisation above
+halves -- so the two numbers are measured in one run. NOT yet run: the Mac is
+mid-reingest. Run it and `scripts/clean_census.py` over
+`~/railbird-data/out/*.notes.jsonl.gz` from a /tmp clone when it finishes.
+
+## 39. The half-read hole card was a dedupe, not a detector (2026-12-15)
+
+Top of the ranking after section 35's button work: **one of two hole cards
+read, 1041 hands, 441 of them with no other flag.** The census
+(`scripts/holecard_census.py`, 23 recordings) had already narrowed it to
+something that could not be flaky detection -- 1355 half-read seats, **811
+(60%) the HERO's**, whose cards are face up from the deal to the muck; every
+one of them had ten or more frames reading a card at that seat; and **1075 of
+1355 never showed two cards in ANY frame**. A card in plain view, missed over
+dozens of chances, at one particular seat, is a rule firing, not a coin
+landing the same way fifty times.
+
+### 39.1 What it was
+
+`cards.read_cards` reads a card twice over: the big glyph on the face, and --
+for a card whose face is clipped, which for the hero is every hand, because
+the seat plate's badge and flag cover the bottom of the big glyph -- the small
+rank in its top-left corner. The second pass has to skip any corner whose card
+the first pass already read. It asked:
+
+    if any(abs(c[0] - cx) < 0.045 and -0.01 < c[1] - cy < 0.09 for c in claimed)
+
+`cx, cy` is the CORNER. A corner sits 0.0319 left of and 0.0720 above its own
+face (`CORNER_TO_FACE`, section 34's measurement, sd 0.0038/0.0035). The
+hero's two cards sit 0.050-0.058 of the window apart. So for the right-hand
+card of a pair:
+
+    its corner to the LEFT card's face:  0.054 - 0.0319 = 0.022   < 0.045
+    its corner to its OWN face:                           0.0319  < 0.045
+
+Both satisfy the test. Whenever the left card's big glyph read and the right
+one's did not -- the normal case at the hero's seat -- the left card's face
+claimed the right card's corner and the right card was thrown away as a
+duplicate of its neighbour. One card of two, in every frame of the hand.
+
+Board cards are 0.084-0.087 apart, so a board corner sat 0.053 from its
+neighbour's face and cleared 0.045 with room to spare. The bug could only bite
+at hole-card spacing, which is exactly why the board never showed it and why
+the fault concentrates on the one seat whose cards are read from the corner.
+
+### 39.2 The repair
+
+Project the corner to where its OWN face would be, and ask for a claimed face
+THERE: `abs(c - (corner + CORNER_TO_FACE)) < CORNER_FACE_TOL` on both axes.
+`CORNER_FACE_TOL = 0.015` is four standard deviations of that offset and a
+third of the closest the hero's two cards ever sit, so a real duplicate is
+still caught and a neighbour can never be one. The reported `rel` is the same
+projected point it already was. Commit 7196f05; the test
+(`test_a_neighbours_face_does_not_claim_a_cards_corner`) builds the two-card
+geometry synthetically and fails against the parent.
+
+NOT yet measured on footage -- the reingest is running. Re-rank with
+`scripts/clean_census.py` when it finishes; the hypothesis predicts a large
+fall in the half-read row AND no new duplicate-card flags.
+
+### 39.3 What this does NOT explain
+
+The 340 illegal-board hands were the other candidate cause of the same census
+row: a second card found and then MISFILED onto the board by
+`frame.split_cards`, which assigns a run of cards to the nearest chair within
+`HOLE_RADIUS` and everything else to the board. That is not what happened
+here. The card never reached `split_cards` at all -- it was dropped inside
+`read_cards`, before any assignment -- so illegal boards remain unaccounted
+for, and `scripts/second_card_census.py` is still the tool for the remaining
+280 seats that DID show two cards in some frame.
+
+## 40. The session-edge flags are a census of SESSIONS (2026-12-15)
+
+"Hand begins before the observed span" and "hand ends after the observed
+span" are carried by about 1,800 of the 12,360 hands now in the database,
+~450 of them with no other fault. They look like two detector faults. They
+are not: both are decided in `build_hands` by POSITION in a table session --
+the first group gets one, the last group gets the other -- and `_hand` then
+clears each where the record holds its own evidence (a deal observed for the
+start, section 32's `showed_ending` for the end). What survives is one flag
+per session edge that saw nothing. **So the count of the fault is, to within
+the clearing rate, a count of table-session edges, and the way to cut it is
+to have fewer sessions, not a better detector.**
+
+That reframing is the whole of this section, and it says where to look:
+
+- **Across files.** `railbird/stitch.py` (section 35) already joins a table
+  across a stop and restart. It fires only in `rebuild`, never in `parse`,
+  so the 2026-12-15 ingest of 71 recordings produced per-file sessions with
+  every seam open. The corpus now holds 70 recordings in 34 captures, where
+  the 23-recording corpus the join was measured on held none -- a `rebuild`
+  is the first thing to run, and it costs a gunzip.
+- **Inside one file.** `tracker.SESSION_GAP_S` is three seconds: a table
+  absent for longer starts a new session when it comes back. At the near end
+  of that, what blanked the table was a dialog, a raised window, the mouse or
+  a retile -- the detector lost it, the user did not leave it. Both halves of
+  such a split are then flagged at a seam that is an artifact of the
+  detector.
+
+CLAUDE.md's rule that rejoining within one recording is a NEW session is kept
+and is right for a table that was LEFT; its stated reason is that "stacks,
+seating and opponents have all moved on", and that is precisely what the
+stitch stack rule tests. `stitch.continues_within` therefore asks the
+file-boundary question at a within-file seam -- same roster vote, same "a
+completed hand pays somebody, so no stack can have risen" refusal -- with the
+gap read off the frame index, which inside one file is exact rather than two
+container clocks. `stitch.rejoin_within` applies it; `track(rejoin_gap_s=...)`
+and `railbird rebuild --rejoin-gap SECONDS` turn it on.
+
+**It is OFF by default and must stay off until measured.** Nothing here has
+seen the distribution of within-file seam gaps, and CLAUDE.md forbids adding
+a heuristic for a miss rate that has not been measured.
+`scripts/edge_census.py` is that measurement, over stored notes with no video
+and nothing written: it splits every session edge into "at the video's edge"
+(only the cross-file join can close it) and "interior" (this one can), prints
+the seam-gap quantiles, prints why each candidate was refused however long
+the gap, and then rebuilds the hands at each candidate limit and reports what
+it did to the edge flags and to the clean count. `REJOIN_GAP_S` is a
+provisional 60s and should be set from that curve, with this section rewritten
+to cite it.
+
+What the synthetic tests pin (`tests/test_stitch.py`, 5 new): a five-second
+dropout with the money holding becomes one session and takes the edge flags
+from 4 to 2; a stack that ROSE across the dropout keeps the spans apart; a
+gap past the limit keeps them apart; FALLING stacks -- the hand in progress
+being bet, which is the case the rejoin exists for -- must never read as a
+refusal; and the join keeps the `table_session_id` the span already had, so a
+rejoin never mints a session id for a span that already existed.
+
+### 40.1 MEASURED, and the rejoin is ON (2026-12-15)
+
+`scripts/edge_census.py` over all 70 recordings' stored notes, no video
+decoded and nothing written:
+
+        as parsed   2,990 sessions   5,003 edge flags   3,758 clean  12,382 hands
+          rejoin 10s  2,557            4,253            3,807       11,952
+          rejoin 60s  2,356            3,884            3,847       11,759
+         rejoin 300s  2,352            3,877            3,848       11,758
+
+Section 40's claim is confirmed by the first line of the census rather than
+by the repair: of the session edges, only **214 sit at the video's first
+frame and 173 at its last**, against **2,776 interior starts and 2,817
+interior ends**. The flag is ~93% a within-file fragmentation fault. The
+cross-file join, run the same day over 34 captures, closes 24 seams of 170 --
+real, and two orders of magnitude smaller than this.
+
+`REJOIN_GAP_S` is 60s and `track` now applies it by default (`--no-rejoin`,
+`--rejoin-gap`). The curve picked it: 60 -> 300 buys four joins and one clean
+hand, 10 leaves two hundred joins unclaimed. Seam gaps run p25 7.4s, p50
+20.5s, p75 49.9s, p90 90.1s, so 60s sits just past the third quartile.
+
+Worth reading the two columns together rather than one: **1,119 edge flags go
+and only 89 more hands come out clean**, because the families overlap exactly
+as section 31 measured. The 623 hands that vanish are the point, not a loss --
+a join turns the tail half and the head half of one hand back into one
+record.
+
+**The next tranche is the roster, and it is bigger than what was just taken.**
+Of 2,558 seams, 1,279 are refused by `the roster does not corroborate` at any
+gap, against ~400 refused by the money. The money refusals are the honest
+ones -- a stack that ROSE proves a pot was paid off camera. The roster
+refusals are OCR of 30px text being scored as disagreement, and two shapes
+stand out in the cross-file log, which is the only one with the counts
+printed per seam: **`0 seats agree, 0 disagree`** (22 of 138 there), where
+neither side had a readable roster and absence of evidence is being counted
+as absence of agreement, and the **near-ties** (`3 agree, 3 disagree`), which
+`len(agree) <= len(differ)` refuses. Rung 3 of CLAUDE.md's identity ladder --
+edit distance with the confusion pairs cheap -- is the fix for the second,
+and it is measurable before it is built. Do NOT relax the `0/0` rule without
+that measurement: section 35 kept it deliberately.
+
+One incidental find in the same log: a seam listed under `NLHA|Pusple|17`.
+`tracker.canonicalise` is supposed to fold a mis-OCR'd pool back onto its
+neighbours and did not here, which splits one table into two TableIds and
+manufactures sessions and edge flags of its own. Unquantified; it appears
+twice in 170 lines.
+
+### 40.2 Applied to the corpus, and the prediction held (2026-12-15)
+
+`railbird rebuild ~/railbird-data/out --db out/railbird.db` at 6ed9b53, then
+`railbird load` on the same directory. Stored validity over the 70 artifacts:
+
+                      before    after   delta
+        hands         12,360   11,737    -623
+        clean (ok)     3,761    3,850     +89
+        partial        8,303    7,606    -697
+        invalid          296      281     -15
+        table sessions 2,966    2,332    -634
+
+**+89 clean is exactly what section 40.1 predicted**, and -634 sessions is
+exactly the 634 joins the 60s row promised. Sessions land 24 below the
+prediction because the cross-file stitch ran in the same rebuild, which the
+rejoin-only census did not model. `scripts/clean_census.py` over the same
+artifacts puts the two edge faults at 2,683 -> 2,075 and 1,988 -> 1,492, a
+drop of 1,104 against 1,119 predicted.
+
+The rebuild log did NOT show any of this: only the 24 cross-file joins print,
+and the 634 within-file ones were invisible. `StitchReport.within` and a line
+in `cmd_rebuild` fix that.
+
+**The edge fault is no longer the top of the list, and the next move is not
+more seam work.** Per `clean_census.py` on the rebuilt corpus, by hands
+carrying the fault / hands where it is the SOLE reason:
+
+        only one of two hole cards read        3,030 / 1,102
+        button not one seat on from before     2,432 /   994
+        hand begins before the observed span   2,075 /   408
+        board shows N cards, no street deals   1,452 /   346
+        hand ends after the observed span      1,492 /   332
+
+The hole-card read alone would clear 1,102 hands on its own -- more than this
+whole exercise bought. The 1,279 roster-refused seams of 40.1 are still real
+and still worth having, but they sit behind a fault whose sole-reason count is
+nearly three times the edge faults' combined.
+
+## 40. The pot caption jumps mid-street, and we were averaging across it (2026-12-15)
+
+The biggest single fault in the money check, and it was on the CAPTION's side
+of it rather than the seats'. One change, measured read-only over the stored
+notes of 70 recordings:
+
+| | before | after |
+|---|---|---|
+| clean hands whose preflop money reconciles | 909 / 2702 (33.6%) | **1067 / 2695 (39.6%)** |
+| all parsed hands with a pot target | 2105 / 7254 (29.0%) | **2479 / 7127 (34.8%)** |
+| streets somebody BET that reconcile | 39.0% | **72.4% (1727/2384)** |
+| streets nobody bet that reconcile | 82.6% | 83.1% (3471/4177) |
+| clean hands SHORT of the pot | 579, median 4.90 BB | 484, median 3.25 BB |
+
+### 40.1 The mechanism
+
+`frame.py` has said this, measured, since the caption was first read: GG's
+Total Pot leaves out chips sitting in FRONT of players until the street ends
+and they are swept in. The consequence nobody drew from it is that a street's
+caption is not one number. It JUMPS, by the whole street's betting, partway
+through the street -- at the sweep, which happens before the next board card
+lands, so the frames after it still show the same number of cards.
+
+Both targets were taking `plateau`, the median over the street's frames. On a
+long street with action that median is the POST-sweep value, which is a whole
+street too high. `preflop_span` took the flop street's median as the preflop
+pot, so the preflop target was a street too high whenever the flop got action;
+`_opening_caption` did the same on every later street.
+
+30.3's own symptom was the fingerprint and went unread for three sections: a
+street somebody BET reconciled 39% against 83% for a street nobody bet.
+Nothing is swept mid-street when nobody bets, so the plateau was right exactly
+where there was no jump to average across. The split was never about the bet
+being one more fall to measure.
+
+`_opening_pot` takes the street's SMALLEST corroborated caption -- what the
+middle held when the street opened -- with the two guards that keep a caption
+misread low from becoming the target: a second frame must agree within
+POT_SLACK, and it cannot sit below what the pot already held (the previous
+street's opening, or the money in at the deal).
+
+### 40.2 How it was found, and the five things it is not
+
+`scripts/overshoot_variants.py` (new, replay-only, no video and nothing
+written). The hands landing SHORT of the pot were the lead, and the shape of
+them refused every explanation on the seats' side before pointing here:
+
+- short by a median **51% of the pot**, flat across both target regimes;
+- **504 of 579 had every dealt seat read** (`Commitments.unread`);
+- the deal locator's trimmed money IS the shortfall on **0.5%**;
+- a seat that saw the flop and was charged nothing sits on 18% of
+  RECONCILING hands against 24% of short ones -- repair won 33, cost 203;
+- a seat first read once its chips were out (`late_open`): 19% short, 20%
+  reconciling, 20% over -- repair won 25, cost 201;
+- short hands' series are CLEANER than reconciling ones (a rise on 25%
+  against 43%) and hold more flop (median 119 frames against 98).
+
+Half a pot, reliably, on hands that look clean, is a STREET and not a misread
+digit. 40.1 is the only thing that produces that.
+
+### 40.3 Measured and rejected on the way, do not rebuild
+
+Two independent readings of a seat's money were added to `SeatCommitment` and
+kept for provenance, but NOTHING may be built on them: `chips` (the white
+"N BB" label bets.py reads on the felt, present on 22% of seats, and the MAX
+over the span so a later unread raise makes it too low) and `amount_live`
+(the commitment measured only while the plate was seen holding cards; plates
+go dark a frame early). As blanket ceilings they cost 76 and 120 reconciling
+hands to win 3 and 22. As a wider trigger for `_cap`, with the pot still
+choosing what goes back, 886 against 888 -- it finds nothing, and it was
+built, measured and reverted. Bounding `_cap`'s candidate LEVELS by them as
+well is worse again, 842. The whole result is in `_cap`'s docstring.
+
+### 40.4 What is left
+
+- **1144 clean hands still OVERSHOOT**, median 224.60 BB. Untouched by any
+  of this, and now the whole of the problem.
+- 333 flop-checked hands still short, median 3.50 BB.
+- 151 that ended PREFLOP, short by a median 50% share. They have no flop
+  street, so 40.1 cannot reach them: `_final_target`'s award caption is the
+  thing to look at.
+- The residual shortfall is smaller and more structured than it was: 23.3%
+  of short hands are short by exactly one big blind, up from 14.3%, which
+  points at the stack-ladder blind offset of 15 rather than at this.
+
+## 41. A gap is not a change: the button's settle test (2026-12-16)
+
+Section 38 localised blame on a step-0 pair; it did not repair a single read.
+`scripts/unexplained_census.py` then ran on the rebuilt corpus (70 artifacts,
+12,382 hands, 2,772 clean) and said what the reads are:
+
+    304 step-0 pairs with no other explanation
+    bucket                                             pairs  sole  local  median
+      the disc never settled after the deal              201   139     75     138
+      two deals in one record (it covers two hands)       55    39     29     164
+      the right seat WAS read as the disc, and outvoted   33    28     18     314
+      the right seat was never read as the disc at all    15    17     10     192
+
+Two thirds of the residue is one thing, and it is not the detector: the disc
+was read, and the record declined to believe it. `_hand` believes the post-deal
+span when one value SETTLES there -- `_stable_buttons`, one seat held for
+BUTTON_HOLD_S -- and `_stable_buttons` counts a run by exact equality, where
+`None` is a value like any other. So an unread frame breaks a run exactly as a
+different seat would. A disc read twenty times after the deal, every read the
+same seat, with a blank frame between each, never settles; the record falls
+back to the modal over the WHOLE record, the long pre-deal sweep outvotes the
+hand's own disc, and it reads one seat behind -- 877f78a's exact failure,
+surviving wherever the reads flicker.
+
+`_runs` steps over gaps already, and its docstring says why: "the button is
+occluded by the dealing animation at precisely the frame it moves, so treating
+a gap as a change invents the transitions being looked for." The settle test
+was never taught it.
+
+So the unanimous case is added BESIDE the settle, not in place of it: where
+every readable frame after the deal names ONE seat and there are BUTTON_HOLD_S
+worth of them, that seat is the hand's disc.
+
+### 41.1 Why unanimity and not a modal
+
+A plain modal over the post-deal span is not a new idea here -- it is 8e17081,
+measured and refuted (2 clean hands lost, 14 refusals added). It fails
+differently from this: a modal picks a winner between two candidate seats,
+which is a judgement about which read is wrong, and the span is exactly where
+the next hand's disc shows up when the deal is detected late. Unanimity cannot
+pick a winner. It fires only where the span holds no disagreement at all, and
+the `readable >= hold` floor -- unchanged, and the measured guard that is worth
+221 clean hands -- keeps the late-deal tail out, because a handful of frames
+is not two seconds of reads.
+
+Both cases are pinned in `test_the_disc_before_the_deal_is_the_last_hand_s_button`:
+a gappy unanimous span now reads the hand's own disc, and the same span with
+two seat-3 frames on the end still falls back. The first assertion fails
+against the previous tracker (checked, not assumed).
+
+### 41.2 Not measured yet, and what to run
+
+501 tests green; no footage in the container. Re-run from a /tmp clone on the
+Mac, no re-parse:
+
+    python scripts/clean_census.py      ~/railbird-data/out/*.notes.jsonl.gz
+    python scripts/unexplained_census.py ~/railbird-data/out/*.notes.jsonl.gz
+
+The numbers to beat: button audit 2,417 hands / 986 sole, clean 2,772 of
+12,382, and the 201-pair bucket above. A read that moves should SHRINK that
+bucket and the audit together; a read that got noisier shows up as the fault
+spreading into hands it never touched, which is how 8e17081 was caught.
+
+### 41.3 MEASURED, and it bought nothing: +2 clean hands
+
+71 artifacts, 12,382 hands. Clean 2,772 -> **2,774**. Button audit 2,417 ->
+2,415 hands, sole 986 -> 983. The bucket it was aimed at: 201 pairs -> 201.
+Nothing grew. (Two artifacts appeared in `out/` mid-run, one of them a
+truncated gzip from a different parser version, so ±2 is noise either way.)
+
+Two separate lessons, and the second is the useful one.
+
+**The census could not have measured it.** `unexplained_census.settles` was a
+copy of the tracker's settle test, so when the tracker's test changed the
+census went on asking the old question. A census that duplicates the rule it
+is measuring reports the rule, not the code. It now calls one helper that
+asks `_hand`'s current question.
+
+**The gap was not the reason the span fails to settle.** The repair was right
+about `_stable_buttons` -- an unread frame does break a run that a gap should
+not -- and that defect is real, pinned by a test, and worth keeping. It is
+simply not what these 201 pairs are made of, or the clean count would have
+moved. So the question "why was the post-deal span not kept" is now asked
+properly, per record, with four answers that want four different repairs:
+
+  - the disc was never read after the deal at all -> the detector
+  - one seat, too few readable frames -> the `readable >= hold` floor, which
+    is a measured guard worth 221 clean hands and does not move without a
+    replacement for what it protects
+  - several seats and too few frames -> both at once
+  - several seats read, no run of `hold` -> the vote, and the only one of the
+    four that a smarter read of the span can answer
+
+Run `scripts/unexplained_census.py` for that table before building anything
+else here. Guessing which of the four it is has now cost two attempts.
+
+### 41.4 What the 303 records are made of, and the floor that conflated two things
+
+The breakdown 41.3 asked for, per record whose post-deal span was not kept
+(72 artifacts, 309 unexplained pairs, 303 records):
+
+    one seat read, refused on frame count alone        69   median 4 readable
+    several seats AND fewer than 16 readable frames   144   median 10
+    several seats, 16+ readable, no run of 16          71   median 28
+    the disc never read after the deal at all          19
+
+Three quarters of it is the same shape: the disc was read a handful of times
+in a record of 139 frames. It was not contradicted and it did not flicker
+between seats -- it was simply rarely legible, and `readable >= hold` turned
+that into a refusal.
+
+That floor is a measured guard worth 221 clean hands and it is NOT being
+removed. But read what it protects against: "where the deal is detected late
+the TAIL is a handful of frames and can hold the NEXT hand's disc." That is a
+statement about how much record follows the deal. The code asked it of how
+often the disc was legible in that record, which is a different question, and
+a long hand whose disc is readable four times fails a test aimed at a
+three-frame tail.
+
+So the two are now asked separately: the post-deal SPAN must cover
+BUTTON_HOLD_S, which is the late-deal guard restated as what it means, and
+within it the reads must be unanimous with at least PRESENCE_MIN_FRAMES of
+them -- two agreeing and none disagreeing, the same floor presence uses. A
+single read is still a misread. The late-deal tail still falls back, and
+`test_the_disc_before_the_deal_is_the_last_hand_s_button` pins both.
+
+Targeted: the 69. Not touched: the 144 and the 71, where the span holds more
+than one candidate and choosing between them is a vote -- the thing 8e17081
+refuted. The rules can choose there without a vote (the disc advances one
+occupied seat, so exactly one seat is legal, and asking whether THAT seat was
+read is a prediction rather than a preference), but it borrows the audit's own
+rule to set a value the audit then confirms, so it is a separate change and a
+separate measurement, not this one.

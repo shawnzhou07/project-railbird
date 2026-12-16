@@ -31,23 +31,25 @@ TURN = FLOP + ["2s"]
 RIVER = TURN + ["9h"]
 
 
-def _seat(i, stack):
+def _seat(i, stack, cards=True):
     return SeatState(seat=i, anchor=(0.5, 0.9), name=f"p{i}", name_text="",
                      stack=stack, stack_text="", is_hero=False,
                      is_dealer=False, action=None, committed=None,
-                     has_cards=True)
+                     has_cards=cards)
 
 
-def _table(stacks, board=(), pot=None):
+def _table(stacks, board=(), pot=None, empty=()):
+    """`empty` are seats the frame shows holding no cards."""
     return TableState(slot=0, bbox=(0, 0, 100, 100), clipped=(),
                       title_text="", table=T, max_seats=9, layout="",
-                      seats=[_seat(i, v) for i, v in stacks.items()],
+                      seats=[_seat(i, v, i not in empty)
+                             for i, v in stacks.items()],
                       board=list(board), pot=pot)
 
 
-def _streets(rows):
+def _streets(rows, empty=()):
     """`rows` is a list of (board, {seat: stack}, pot) per frame."""
-    tables = [_table(st, board, pot) for board, st, pot in rows]
+    tables = [_table(st, board, pot, empty) for board, st, pot in rows]
     return C.reconstruct_streets(tables, list(range(1, len(tables) + 1)),
                                  fps=C.STACK_FPS)
 
@@ -645,3 +647,147 @@ def test_afq_terms_sum_to_the_decisions_the_replay_made():
     # Seat 3 checks, seat 4 bets, seat 3 folds: three decisions, three counts.
     assert total == 3, {s: f[s] for s in (3, 4)}
     print("AFq terms                ok (they add up to the turns walked)")
+
+
+# ----------------------------------------- the street's own repair ladder
+
+
+def _bet_flop(extra=None, pot_turn=15.0):
+    """Seats 3 and 4 each put 2.5 in on a flop that opened at 10 BB.
+
+    The turn's opening caption is 15, so the flop's money is 5 -- the two
+    bets and nothing else. `extra` adds one more seat's stack series.
+    """
+    rows = []
+    series = {3: [100.0, 100.0, 97.5, 97.5], 4: [80.0, 80.0, 80.0, 77.5]}
+    if extra:
+        series.update(extra)
+    for i in range(4):
+        rows.append((FLOP, {s: v[i] for s, v in series.items()}, 10.0))
+    rows.append((TURN, {s: v[-1] for s, v in series.items()}, pot_turn))
+    return rows
+
+
+def test_a_seat_the_frames_show_holding_no_cards_puts_no_money_in():
+    """An empty chair's plate collapsing is not a 200 BB bet.
+
+    `tracker` hands this channel frames and no ring, so every chair at the
+    table was in the sum and one seat standing up refused the whole street --
+    and `post.flags` then voids a street whose money comes from a seat the
+    presence channel says was gone. A plate read repeatedly WITHOUT cards
+    cannot have put chips in, whatever its stack text did.
+    """
+    flop = _streets(_bet_flop({7: [200.0, 200.0, 0.0, 0.0]}), empty=(7,))[0]
+    assert [s.seat for s in flop.seats] == [3, 4]
+    assert flop.trusted and abs(flop.gap) <= C.POT_SLACK
+
+
+def test_a_seat_in_for_more_than_the_street_pot_is_put_back():
+    """`_cap`'s rule, on a street: the caption bounds every seat in it.
+
+    Seat 4's plate falls to zero after it called 2.5, which is one buy-in
+    rather than one bet, and nothing postflop enforced the bound the preflop
+    round has enforced since the overshoot was found.
+    """
+    series = {3: [100.0, 100.0, 97.5, 97.5], 4: [80.0, 80.0, 77.5, 0.0]}
+    rows = [(FLOP, {s: v[i] for s, v in series.items()}, 10.0)
+            for i in range(4)]
+    rows.append((TURN, {3: 97.5, 4: 0.0}, 15.0))
+    flop = _streets(rows)[0]
+    assert flop.trusted and flop.capped_seats == [4]
+    assert abs((flop.amount(4) or 0.0) - 2.5) <= C.RUNG_TOL
+
+
+def test_a_street_whose_money_no_level_explains_is_still_refused():
+    """The cap is a bound, not a licence to subtract until it fits."""
+    series = {3: [100.0, 100.0, 97.5, 97.5], 4: [80.0, 80.0, 60.0, 40.0]}
+    rows = [(FLOP, {s: v[i] for s, v in series.items()}, 10.0)
+            for i in range(4)]
+    rows.append((TURN, {3: 97.5, 4: 40.0}, 15.0))
+    flop = _streets(rows)[0]
+    assert not flop.trusted and flop.capped_seats == []
+# ------------------------------------- the answers to a donk, the answers to
+# ------------------------------------- a check-raise, and the barrel
+
+
+def test_the_answer_to_a_donk_bet_is_its_own_question():
+    """Seat 3 acts first and bets into the preflop raiser, which is a donk;
+    seat 4, the aggressor, folds to it.
+
+    Not a slice of Fold to Bet: the bet came from a seat out of position that
+    did not have the betting lead, and it arrived in front of the continuation
+    bet seat 4 was about to make.
+    """
+    f = _flags({"flop": {3: [2.0]}}, aggressor=4, live={3: True, 4: "flop"})
+    assert f[3]["donk_f"] == 1, f[3]
+    assert f[4]["fold_donk_f"] == 1 and f[4]["fold_donk_f_opp"] == 1, f[4]
+    assert f[4]["call_donk_f"] == 0 and f[4]["raise_donk_f"] == 0, f[4]
+    # The donker was not the seat asked, so it is not in its own denominator.
+    assert f[3]["fold_donk_f_opp"] is None, f[3]["fold_donk_f_opp"]
+
+
+def test_calling_and_raising_a_donk_share_its_denominator():
+    f = _flags({"flop": {3: [2.0], 4: [2.0]}}, aggressor=4,
+               live={3: True, 4: True})
+    assert f[4]["fold_donk_f"] == 0 and f[4]["fold_donk_f_opp"] == 1, f[4]
+    assert f[4]["call_donk_f"] == 1 and f[4]["raise_donk_f"] == 0, f[4]
+
+    g = _flags({"flop": {3: [2.0, 6.0], 4: [6.0]}}, aggressor=4,
+               live={3: True, 4: True})
+    assert g[4]["raise_donk_f"] == 1 and g[4]["fold_donk_f"] == 0, g[4]
+    print("answers to a donk        ok (three answers, one denominator)")
+
+
+def test_a_bet_by_the_aggressor_asks_no_donk_question():
+    """The aggressor betting first is a continuation bet, so the seat facing
+    it is in the cbet denominator and not in the donk one."""
+    f = _flags({"flop": {3: [2.5], 4: [2.5]}}, aggressor=3,
+               live={3: True, 4: True})
+    assert f[4]["fold_cbet_f_opp"] == 1, f[4]
+    assert f[4]["fold_donk_f_opp"] is None, f[4]["fold_donk_f_opp"]
+
+
+def test_calling_or_reraising_a_check_raise_sits_beside_folding_to_it():
+    """Seat 4 bets 3, seat 3 (having checked) makes it 9, seat 4 calls."""
+    f = _flags({"flop": {3: [9.0], 4: [3.0, 9.0]}}, aggressor=None,
+               live={3: True, 4: True})
+    assert f[4]["fold_cr_f"] == 0 and f[4]["fold_cr_f_opp"] == 1, f[4]
+    assert f[4]["call_cr_f"] == 1 and f[4]["raise_cr_f"] == 0, f[4]
+
+    # And the reraise: seat 4 bets 3, seat 3 makes it 9, seat 4 makes it 27
+    # and seat 3 gives up -- so seat 3 is seen on the flop and no later.
+    g = _flags({"flop": {3: [9.0], 4: [3.0, 27.0]}}, aggressor=None,
+               live={3: "flop", 4: True})
+    assert g[4]["raise_cr_f"] == 1 and g[4]["call_cr_f"] == 0, g[4]
+    print("answers to a check-raise ok (fold, call and reraise together)")
+
+
+def test_betting_the_turn_having_bet_the_flop_is_a_barrel():
+    """Seat 3 cbets the flop and bets again on the turn: the double barrel.
+    Both halves come from the cbet columns of the two streets."""
+    f = _flags({"flop": {3: [2.0], 4: [2.0]}, "turn": {3: [5.0], 4: [5.0]}},
+               aggressor=3, live={3: True, 4: True})
+    assert f[3]["cbet_f"] == 1 and f[3]["cbet_t"] == 1, f[3]
+    assert f[3]["barrel_t"] == 1 and f[3]["barrel_t_opp"] == 1, f[3]
+    # The seat that only called has fired nothing, so it is asked nothing.
+    assert f[4]["barrel_t_opp"] is None, f[4]["barrel_t_opp"]
+
+
+def test_checking_back_the_turn_is_the_barrel_declined():
+    f = _flags({"flop": {3: [2.0], 4: [2.0]}, "turn": {}},
+               aggressor=3, live={3: True, 4: True})
+    assert f[3]["barrel_t"] == 0 and f[3]["barrel_t_opp"] == 1, f[3]
+
+
+def test_no_barrel_is_claimed_where_the_previous_street_was_not_read():
+    """The flop's money does not reconcile, so whether seat 3 fired it is
+    exactly what is unknown -- and the turn bet is not called a barrel."""
+    hand, agg = _hand({"flop": {3: [2.0], 4: [2.0]},
+                       "turn": {3: [5.0], 4: [5.0]}},
+                      aggressor=3, live={3: True, 4: True})
+    for c in hand.street_commitments:
+        if c.street == "flop":
+            c.trusted = False
+    f = post.flags(hand, stats.ring(hand), _Path(agg))
+    assert f[3]["barrel_t_opp"] is None, f[3]["barrel_t_opp"]
+    print("barrel                   ok (and withheld where the flop was not read)")

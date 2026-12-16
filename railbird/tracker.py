@@ -52,6 +52,29 @@ from .model import Hand, Occlusion, Seat, TableId, hand_id, table_session_id
 # not that brief.
 SESSION_GAP_S = 3.0
 
+# ...and how far apart two spans of one table may be, inside ONE recording,
+# and still be rejoined once the roster and the stacks corroborate
+# (stitch.continues_within). The counterpart to the line above: SESSION_GAP_S
+# says when to SPLIT on absence alone, this says how far the evidence may
+# reach to undo a split that absence alone cannot justify. A table blanked by
+# a dialog, a raised window or a retile comes back in seconds; a table
+# genuinely left and rejoined is gone for far longer, and the stack rule
+# refuses it anyway if a pot was paid while it was out of sight.
+#
+# MEASURED 2026-12-15 on all 70 recordings (`scripts/edge_census.py`, stored
+# notes only, docs/stats.md 40). 2,558 within-file seams. The curve is flat
+# past here and the choice is not delicate:
+#
+#       limit   joined/seams   sessions   edge flags   clean   hands
+#   as parsed        0/2558        2990         5003    3758   12382
+#         10s      433/2558        2557         4253    3807   11952
+#         60s      634/2558        2356         3884    3847   11759
+#        300s      638/2558        2352         3877    3848   11758
+#
+# 60 -> 300 buys four joins and one clean hand, so there is nothing above
+# this worth the exposure, and 10 leaves 200 joins on the table.
+REJOIN_GAP_S = 60.0
+
 # Two boundary signals this close together are one boundary, not two: the
 # button is occluded by the dealing animation at exactly the moment the board
 # clears, so the two signals routinely disagree by a frame.
@@ -1047,6 +1070,14 @@ def _audit_buttons(hands: list[Hand], dealt: list[bool] | None = None) -> None:
     two seats may have left -- so it is counted as satisfying nothing rather
     than as a contradiction in itself, and a hand with such a step on one side
     and a clean step on the other is left alone.
+
+    A step of ZERO names a PAIR rather than a hand: one of the two buttons is
+    wrong and the pair cannot say which. Blame is localised there the same way
+    -- by the OUTER neighbours -- and only where they distinguish the two: a
+    step of exactly one into or out of exactly one of the pair corroborates
+    that hand, since a misread in it would have broken that step as well, and
+    the partner alone is refused. Where both outer sides corroborate, or
+    neither does, both ends are refused, as they always were. docs/stats.md 38.
     """
     saw_deal = dealt if dealt is not None else [True] * len(hands)
 
@@ -1103,19 +1134,56 @@ def _audit_buttons(hands: list[Hand], dealt: list[bool] | None = None) -> None:
             return "contradict" if b_dealt else None
         return "neutral"
 
-    for n, h in enumerate(hands):
-        checks = [c for c in (step(hands[n - 1], h, saw_deal[n]) if n else None,
-                              step(h, hands[n + 1], saw_deal[n + 1])
-                              if n + 1 < len(hands) else None)
-                  if c is not None]
-        # A step of zero outranks any confirmation from the other side: the
-        # button cannot stay put between two real hands, so one of the pair is
-        # wrong whatever its far neighbour says. This is the commonest fault
-        # of the three -- 15 of 92 pairs -- and a rule that merely declined to
-        # confirm would let every one of them through, since each hand of such
-        # a pair is still confirmed on its outer side.
-        if "contradict" not in checks and (not checks or "confirm" in checks):
+    # What each adjacent pair says, once: rel[n] is the relation between hand
+    # n and hand n+1. Read twice below -- a hand's own two sides, and, for a
+    # contradiction, the OUTER side of each hand in it.
+    rel = [step(hands[n], hands[n + 1], saw_deal[n + 1])
+           for n in range(len(hands) - 1)]
+
+    flagged: set[int] = set()
+
+    # A step of zero says one of the two buttons is wrong -- the disc cannot
+    # stand still between two real hands -- but it does not say WHICH, and
+    # refusing both doubles the fault on every one of them. Blame is localised
+    # the same way it is everywhere else in this audit, by what the OUTER
+    # neighbours say: a hand whose other side steps by exactly one is
+    # corroborated by the chain it sits in, because a misread there would have
+    # broken that step too, so the error is in its partner. Where both ends
+    # are corroborated, or neither is, nothing distinguishes them and both are
+    # refused, as before.
+    #
+    # This is the half of "a step of zero outranks any confirmation from the
+    # other side" that was too strong. The claim behind it -- that each hand
+    # of such a pair is confirmed on its outer side, so a rule that merely
+    # declined to confirm would let every one of them through -- holds only
+    # when BOTH are; it was applied to the case where exactly one is, which is
+    # precisely the case the step is decidable in.
+    for n, r in enumerate(rel):
+        if r != "contradict":
             continue
+        earlier_ok = n - 1 >= 0 and rel[n - 1] == "confirm"
+        later_ok = n + 1 < len(rel) and rel[n + 1] == "confirm"
+        if earlier_ok and not later_ok:
+            flagged.add(n + 1)
+        elif later_ok and not earlier_ok:
+            flagged.add(n)
+        else:
+            flagged.update((n, n + 1))
+
+    # A hand every comparison available to it merely fails to corroborate --
+    # every step bigger than one -- is refused on its own account. A step of
+    # more than one is not wrong in itself (a player between the two seats may
+    # have left), so it confirms nothing rather than contradicting; a hand with
+    # such a step on one side and a clean step on the other is left alone.
+    for n in range(len(hands)):
+        checks = [c for c in ((rel[n - 1] if n else None),
+                              (rel[n] if n < len(rel) else None))
+                  if c is not None]
+        if checks and "confirm" not in checks and "contradict" not in checks:
+            flagged.add(n)
+
+    for n in sorted(flagged):
+        h = hands[n]
         h.occlusions.append(Occlusion(
             frame_start=h.frame_start, frame_end=h.frame_end,
             region="button",
@@ -1320,13 +1388,63 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
     # it did before any of this. Two settled values mean two hands in one
     # record, which the RECORD fault below reports; there is nothing to choose
     # between them here.
+    # A gap is not a change. `_stable_buttons` asks for `hold` CONSECUTIVE
+    # frames reading one seat, and an unread frame breaks that run exactly as
+    # a different seat would -- so a disc read thirty times, all of them the
+    # same seat, with a blank frame every few, never settles, and the record
+    # falls back to the modal over its stale pre-deal frames. `_runs` steps
+    # over gaps for this very reason ("the button is occluded by the dealing
+    # animation at precisely the frame it moves, so treating a gap as a change
+    # invents the transitions being looked for") and the settle test was not
+    # taught it.
+    #
+    # MEASURED (`scripts/unexplained_census.py`, 70 artifacts): of the 304
+    # step-0 pairs that nothing else explains, 201 -- two thirds, 139 hands
+    # whose only demoting fault is this one -- are a post-deal span that never
+    # settled. So the unanimous case is added BESIDE the settle, not in place
+    # of it: where every readable frame after the deal names one seat and
+    # there are BUTTON_HOLD_S worth of them, that seat is the hand's disc.
+    #
+    # It is deliberately unanimity rather than a modal over the span. A plain
+    # post-deal modal was measured and refuted (8e17081: 2 clean hands lost, 14
+    # refusals added), and it fails differently -- it picks a winner between
+    # two candidates, where this cannot be wrong unless the span holds no
+    # disagreement at all. The `readable >= hold` floor is what keeps the
+    # documented failure mode out: where the deal is detected late the tail is
+    # a handful of frames and can hold the NEXT hand's disc, and a handful does
+    # not reach two seconds of reads.
     from_deal = tables[deals[0]:] if deals else tables
     hold = _frames(BUTTON_HOLD_S, fps)
-    settled_buttons = {b for b in _stable_buttons(
-        [t.dealer_seat for t in from_deal], hold) if b is not None}
-    readable = sum(1 for t in from_deal if t.dealer_seat is not None)
+    reads = [t.dealer_seat for t in from_deal]
+    settled_buttons = {b for b in _stable_buttons(reads, hold) if b is not None}
+    unanimous = {r for r in reads if r is not None}
+    readable = sum(1 for r in reads if r is not None)
+    # A SPAN too short to vote on and a span the disc was rarely legible in
+    # are two different things, and `readable >= hold` was being asked of
+    # both. The guard it implements protects against exactly one of them:
+    # "where the deal is detected late the TAIL is a handful of frames and can
+    # hold the NEXT hand's disc". That is a statement about how much record
+    # follows the deal, not about how often the disc could be read in it.
+    #
+    # MEASURED (`scripts/unexplained_census.py`, 72 artifacts, 303 records
+    # whose post-deal span was not kept): 69 read ONE seat after the deal and
+    # were refused for frame count alone, at a median of 4 readable frames in
+    # a record whose median length is 139. The disc was not contradicted
+    # there; it was just rarely legible, and the fallback -- the modal over
+    # the whole record, pre-deal sweep included -- answers with the PREVIOUS
+    # hand's seat, which is the step-0 signature the audit then refuses.
+    #
+    # So the floor is asked of the span and the reads separately: the span
+    # must still cover BUTTON_HOLD_S, which keeps the late-deal tail out, and
+    # within it two reads agreeing and none disagreeing is the table (the same
+    # two-reads discipline as PRESENCE_MIN_FRAMES). A single read is still a
+    # misread.
+    span_covers_hold = len(from_deal) >= hold
     if len(settled_buttons) == 1 and readable >= hold:
         button_seat = next(iter(settled_buttons))
+    elif len(unanimous) == 1 and (readable >= hold or (
+            span_covers_hold and readable >= PRESENCE_MIN_FRAMES)):
+        button_seat = next(iter(unanimous))
     else:
         button_seat, _ = _modal([t.dealer_seat for t in tables])
     max_seats, _ = _modal([t.max_seats for t in tables if t.max_seats])
@@ -1996,15 +2114,31 @@ def _validity(hand: Hand, truncated_start: bool, truncated_end: bool,
 
 
 def track(states: list[FrameState], video_id: str, *,
-          fps: float = 1.0) -> tuple[list[TableSession], list[Hand]]:
+          fps: float = 1.0,
+          rejoin_gap_s: float | None = REJOIN_GAP_S
+          ) -> tuple[list[TableSession], list[Hand]]:
     """Frame states -> table sessions and hands.
 
     `fps` is the rate the states were SAMPLED at, not the video's own rate. It
     converts the wall-clock tolerances at the top of this module into frame
     counts; getting it wrong does not crash anything, it quietly fragments
     hands (see the note on SESSION_GAP_S).
+
+    `rejoin_gap_s` closes the seams SESSION_GAP_S opened where the window
+    detector merely lost a table for a few seconds and the roster and the
+    stacks say it carried on -- `stitch.rejoin_within`, which is the same
+    test the file-boundary join uses. `None` turns it off and leaves every
+    split exactly where `table_sessions` put it. It is ON, at REJOIN_GAP_S,
+    on the measurement in that constant's note: 634 of 2,558 within-file
+    seams close, 1,119 session-edge flags go with them and 89 more hands come
+    out clean.
     """
     sessions = table_sessions(states, video_id, fps=fps)
+    if rejoin_gap_s is not None:
+        # Imported here: stitch reads TableSession from this module, so at
+        # module scope this would be a cycle.
+        from .stitch import rejoin_within
+        sessions, _ = rejoin_within(sessions, fps=fps, max_gap_s=rejoin_gap_s)
     hands: list[Hand] = []
     for s in sessions:
         hands.extend(build_hands(s, fps=fps))

@@ -1166,3 +1166,77 @@ def test_rebuild_from_notes_replays_the_corpus_and_reloads_the_database():
     finally:
         for p in appmod.paths.out.glob(f"{vid}.*"):
             p.unlink()
+
+
+def test_the_fault_census_names_the_detector_and_lists_its_hands():
+    """Which fault costs the most hands, and then those hands.
+
+    The census existed only as `scripts/flag_census.py` over one recording's
+    notes file at a time, while the app said `partial` and nothing more.
+    Three things are pinned here: causes are collapsed to a KIND, so the seats
+    and counts that make a cause useful on one hand stop fragmenting the
+    count; a hand is counted once however many frames its fault spanned; and
+    `?fault=` lists exactly the hands behind a row.
+    """
+    from railbird.db.load import connect
+    from railbird.db.queries import fault_kind
+
+    _seed()
+    conn = connect(appmod.paths.db)
+    conn.executemany(
+        """INSERT INTO occlusions
+           (hand_id, frame_start, frame_end, region, breaks, cause, cost)
+           VALUES (?,?,?,?,?,?,?)""",
+        [# Same detector, different particulars: one kind, two hands.
+         ("hand000000000001", 10, 19, "hand", "identity",
+          "seats present but unreadable: 3, 5", "who sat where"),
+         ("hand000000000002", 20, 29, "hand", "identity",
+          "seats present but unreadable: 7", "who sat where"),
+         # Four hundred frames of one fault is still one hand.
+         ("hand000000000002", 20, 420, "actions", "actions",
+          "button seat never read", "the betting order"),
+         # Reported blocked and read anyway: no tag, and it rides on the
+         # clean hand without claiming to have cost it anything.
+         ("hand000000000000", 0, 9, "seat:4", None, "mouse over the plate",
+          None)])
+    conn.commit()
+    conn.close()
+
+    client = TestClient(appmod.app)
+    body = client.get(f"/api/sessions/{VIDEO}").json()
+    census = {(f["kind"], f["breaks"]): f["hands"] for f in body["faults"]}
+    assert census[("seats present but unreadable", "identity")] == 2
+    assert census[("button seat never read", "actions")] == 1
+    assert census[("mouse over the plate", "")] == 1
+    assert body["hands_with_faults"] == 3
+    # Worst first: that ordering is the whole point -- it says which detector
+    # to fix next.
+    assert body["faults"][0]["hands"] == 2
+    # The full words of one hand's detector survive the collapse, so a
+    # collapsed kind can still be read back as the detector wrote it.
+    assert body["faults"][0]["example"].startswith(
+        "seats present but unreadable: ")
+    assert body["faults"][0]["cost"] == "who sat where"
+
+    ids = lambda q: [h["hand_id"] for h in
+                     client.get(f"/api/sessions/{VIDEO}?{q}").json()["hands"]]
+    assert ids("fault=seats present but unreadable") == [
+        "hand000000000001", "hand000000000002"]
+    assert ids("fault=button seat never read") == ["hand000000000002"]
+    # The two filters are independent and compose.
+    assert ids("fault=button seat never read&validity=ok") == []
+    assert ids("fault=no such detector") == []
+    # A hand carries its own reasons, so the list says why without being
+    # opened. The untagged one is not a reason the hand was flagged.
+    hands = {h["hand_id"]: h for h in
+             client.get(f"/api/sessions/{VIDEO}").json()["hands"]}
+    assert [f["kind"] for f in hands["hand000000000000"]["faults"]] \
+        == ["mouse over the plate"]
+    assert all(f["breaks"] is None
+               for f in hands["hand000000000000"]["faults"])
+
+    assert fault_kind("the button settles in 2 places, so this is more than "
+                      "one hand in one record") \
+        == "the button settles in N places, so this is more than one hand in one record"
+    assert fault_kind(None) == "unknown"
+    print("fault census             ok (kinds collapse, per hand, filterable)")

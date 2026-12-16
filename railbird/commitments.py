@@ -106,6 +106,19 @@ POT_SLACK = 0.6
 # three bad reads, it is a record this channel has misunderstood.
 MAX_CAPPED = 2
 
+# BB. A stack read at or below this is an EMPTY plate rather than a short
+# stack: GG paints no chips for a seat that has stood up or been sat out,
+# and the smallest live stack at these stakes is orders of magnitude above
+# it. A real all-in leaves the seat with nothing too -- which is why what is
+# recorded off this is a candidate and not a verdict.
+BLANK = 0.05
+
+# How many frames into the span a seat's first stack read may land before
+# the fall measured from it is a fall from an unknown opening. Two is the
+# smallest number that tolerates the plate not being read on the very first
+# frame; past that the chips may already be out when the seat is first seen.
+LATE_OPEN = 2
+
 # Width of the spike filter. Measured against 5, which is worse: a 5-wide
 # window spans a genuine step and smooths away the fall being measured.
 SMOOTH_WIDTH = 3
@@ -154,7 +167,7 @@ TARGET_OPENS = ("the caption on the next street's first frame, less this "
 TARGET_LAST = ("the largest caption on this street, less its opening caption "
                "(no later street inflates it)")
 
-TARGET_FLOP = "caption on the first frame showing a flop"
+TARGET_FLOP = "the caption the flop street opened on"
 TARGET_FINAL = "the hand's largest caption (it ended preflop)"
 
 AGGRESSOR_SOLE = "sole"          # one seat alone on the top rung
@@ -317,6 +330,57 @@ def witnessed_checks(tables, frames) -> list[SeatCheck]:
     return out
 
 
+def chips_seen(tables) -> dict[int, tuple[float, int]]:
+    """Per seat, the largest chip label read in front of it, and how many.
+
+    The money channel measures a stack FALL. This is the same money read from
+    the other side -- the white "N BB" label bets.py reads off the felt beside
+    the seat -- and it shares no pixels with the stack text, so the two are
+    independent witnesses of one quantity.
+
+    It is the largest rather than the last because committed chips sit in
+    front of a seat until the street is swept, so any frame of the street can
+    carry the completed amount while a late frame may already be post-sweep
+    (frame.py, `centre_pile`). It includes any blind posted before the span
+    opened, which `amount` does not: as a CEILING on the stack fall that is
+    the safe direction.
+
+    Recorded, not yet acted on. Whether it is read often enough to be worth
+    capping a stack with is an empirical question and is being measured --
+    see scripts/overshoot_variants.py.
+    """
+    out: dict[int, tuple[float, int]] = {}
+    for t in tables:
+        for s in t.seats:
+            if s.committed is None:
+                continue
+            best, n = out.get(s.seat, (0.0, 0))
+            out[s.seat] = (max(best, s.committed), n + 1)
+    return out
+
+
+def last_live_frame(tables, frames) -> dict[int, int]:
+    """Per seat, the last frame it was READ holding cards.
+
+    The documented cause of the pot overshoot is a seat standing up or sitting
+    out mid-hand: its plate collapses to zero and the stack channel reads a
+    ~200 BB shove. The collapse happens after the cards are gone, so the last
+    frame the plate was seen lit bounds the frames in which this seat could
+    still have put chips in.
+
+    The LAST True rather than the first False on purpose: a plate judged dark
+    for one frame in the middle is a detector miss, and cutting there would
+    throw away real money. Only reads after the final sighting are in
+    question.
+    """
+    out: dict[int, int] = {}
+    for frame, t in zip(frames, tables):
+        for s in t.seats:
+            if s.has_cards:
+                out[s.seat] = frame
+    return out
+
+
 def _last(cards: list[bool]) -> int:
     """Index of the last True in a seat's has_cards reads."""
     return max(i for i, v in enumerate(cards) if v)
@@ -365,7 +429,8 @@ def preflop_span(tables, frames, start: int = 0, base: float = 0.0):
     for i, (frame, t) in enumerate(zip(frames[start:], tables[start:]),
                                    start=start):
         if t.board:
-            return pre_t, pre_f, _flop_target(tables, i), TARGET_FLOP
+            return (pre_t, pre_f, _flop_target(tables, i, base),
+                    TARGET_FLOP)
         pre_t.append(t)
         pre_f.append(frame)
     return (pre_t, pre_f,
@@ -391,14 +456,52 @@ def plateau(tables) -> float | None:
     return statistics.median(pots) if pots else None
 
 
-def _flop_target(tables, flop: int) -> float | None:
-    """The preflop pot: the flop street's own plateau."""
+def _flop_street(tables, flop: int) -> list:
+    """The frames showing this hand's flop, from the first one."""
     street = []
     for t in tables[flop:]:
         if len(t.board) > 3:
             break
         street.append(t)
-    return plateau(street)
+    return street
+
+
+def _flop_target(tables, flop: int, base: float = 0.0) -> float | None:
+    """The preflop pot: the caption the flop street OPENED on.
+
+    MEASURED, 70 recordings: this was the street's median, and that is the
+    single biggest thing that was wrong with the money check. 909 of 2702
+    clean hands reconciled against it; against the opening caption, 1011 --
+    117 hands won for 15 lost, and 2105 -> 2285 over everything parsed.
+
+    Why the median is wrong, in `frame.py`'s own words: GG's Total Pot
+    leaves out chips sitting in front of players until the street ends and
+    they are SWEPT in. So a flop street's caption grows by a whole street
+    partway through itself, while the board still reads three cards --
+    average across that and the preflop target is too high by the flop's
+    betting. The corpus showed it plainly once it was asked: hands checked
+    against a flop caption hold a median 119 frames of flop when they come
+    up short against 98 when they reconcile, and the shortfall is a median
+    51% of the pot, which is a street rather than a misread digit.
+
+    The street's caption never FALLS -- chips only arrive -- so its smallest
+    reading is what the middle held when the flop was dealt. Two guards
+    against a caption misread low, which is the only way this loses a hand:
+    the reading must be corroborated by a second frame within POT_SLACK, the
+    standard `_final_target` holds the award caption to, and it cannot sit
+    below what the pot already held at the deal.
+    """
+    return _opening_pot(_flop_street(tables, flop), base)
+
+
+def _opening_pot(tables, base: float = 0.0) -> float | None:
+    """The smallest corroborated caption on a street, at or above `base`."""
+    pots = sorted(t.pot for t in tables if t.pot is not None)
+    live = [v for v in pots if v >= base - POT_SLACK] or pots
+    for v in live:
+        if sum(1 for w in live if abs(w - v) <= POT_SLACK) > 1:
+            return v
+    return live[0] if live else None
 
 
 def _final_target(pots: list[float], base: float = 0.0,
@@ -519,6 +622,8 @@ def reconstruct(tables, frames, *, dealt_in, sb: float, bb: float,
         out.pre_deal_frames = start
         out.deal_frame = pre_f[start]
         out.pot_base = base
+        out.pre_deal_fall = _dropped(pre_t[:start + 1], pre_f[:start + 1],
+                                     dealt_in)
         pre_t, pre_f, target, source = preflop_span(tables, frames, start,
                                                     base)
     # The check witness is taken BEFORE decimation, unlike everything else
@@ -526,6 +631,11 @@ def reconstruct(tables, frames, *, dealt_in, sb: float, bb: float,
     # have no use for, and a pill painted for one second can fall in a frame
     # the stride drops. Nothing it reads needs the lower rate.
     out.checks = witnessed_checks(pre_t, pre_f)
+    # Both taken before decimation, for the same reason as the checks: they
+    # read what a frame SHOWED rather than measuring a fall across frames, so
+    # every frame is worth having.
+    chips = chips_seen(pre_t)
+    live = last_live_frame(pre_t, pre_f)
     # Decimate AFTER the span is found, so the pot target still comes from the
     # true first flop frame: that caption is a narrow window, unlike the stacks.
     stride = max(1, round(fps / STACK_FPS)) if fps > 0 else 1
@@ -542,17 +652,26 @@ def reconstruct(tables, frames, *, dealt_in, sb: float, bb: float,
         return out
 
     out.pot_target, out.pot_source = target, source
+    out.at_flop = _at_flop(tables, dealt_in)
+    out.flop_frames = sum(1 for t in tables if len(t.board) == 3)
+    out.board_max = max((len(t.board) for t in tables), default=0)
 
     spare: dict[int, SeatCommitment] = {}
     # Every level each seat was SEEN at, as a fall from its opening read.
     # `_cap` puts an impossible seat back to one of these, and the trajectory
     # alone is too narrow a list to do it from -- see `_cap`.
     seen: dict[int, list[float]] = {}
+    opens_by = pre_f[min(LATE_OPEN, len(pre_f) - 1)]
     for seat in sorted(dealt_in):
         raw = _series(pre_t, pre_f, seat)
+        if len(raw) < 2:
+            out.unread.append(seat)
+        elif raw[0][0] > opens_by:
+            out.late_open.append(seat)
         got = _commitment(seat, raw)
         if got is None:
             continue
+        _record_witnesses(got, raw, chips.get(seat), live.get(seat))
         out.seats.append(got)
         seen[seat] = _levels_seen([v for _, v in raw])
         # The same seat read with its opening frames dropped to the first
@@ -613,6 +732,37 @@ def reconstruct(tables, frames, *, dealt_in, sb: float, bb: float,
     return out
 
 
+def _at_flop(tables, dealt_in) -> list[int]:
+    """The dealt seats read holding cards on the first frame showing a board.
+
+    A constraint rather than a reading: by the rules, a seat that sees the
+    flop matched the last preflop level, so one of these with no commitment
+    is money this channel missed. See Commitments.at_flop.
+    """
+    for t in tables:
+        if t.board:
+            return sorted(s.seat for s in t.seats
+                          if s.has_cards and s.seat in set(dealt_in))
+    return []
+
+
+def _dropped(tables, frames, dealt_in) -> float:
+    """How much the dealt ring's stacks fell before the deal, summed.
+
+    Measured the same way a commitment is, so the two numbers are on one
+    scale: a seat's fall over these frames is what this hand would have
+    counted had the deal not been located here. It belongs to the hand
+    before -- unless the deal was located late, in which case it is this
+    hand's first action and the hand comes up short by it.
+    """
+    total = 0.0
+    for seat in sorted(dealt_in):
+        got = _commitment(seat, _series(tables, frames, seat))
+        if got is not None:
+            total += got.amount
+    return round(total, 4)
+
+
 def _corroborated(values: list[float]) -> int:
     """Index of the first stack read a later frame agrees with.
 
@@ -663,6 +813,37 @@ def _commitment(seat: int, raw: list[tuple[int, float]]
     return SeatCommitment(seat=seat, amount=amount, settled_frame=settled,
                           frames_read=len(raw), repaired=dirty,
                           steps=trajectory(pairs))
+
+
+def _record_witnesses(got: SeatCommitment, raw: list[tuple[int, float]],
+                      chips: tuple[float, int] | None,
+                      live: int | None) -> None:
+    """Attach the two independent readings of this seat's commitment.
+
+    Neither changes `amount`. They are recorded so the two candidate repairs
+    for the pot overshoot can be scored on footage already parsed, which is a
+    rebuild rather than a re-parse -- see SeatCommitment.chips and
+    SeatCommitment.amount_live.
+    """
+    if chips is not None:
+        got.chips, got.chips_reads = chips
+    values = [v for _, v in raw]
+    got.opening_read, got.last_read = values[0], values[-1]
+    floor = values[0] - got.amount
+    got.floor_support = sum(1 for v in values if abs(v - floor) <= RUNG_TOL)
+    blank = [i for i, (_, v) in enumerate(raw) if v <= BLANK]
+    got.blank_reads = len(blank)
+    if blank:
+        other = _commitment(got.seat, raw[:blank[0]])
+        got.amount_before_blank = other.amount if other is not None else 0.0
+    if live is None:
+        return
+    trimmed = [(f, v) for f, v in raw if f <= live]
+    got.live_reads = len(trimmed)
+    other = _commitment(got.seat, trimmed)
+    # None is "nothing measurable went in while this seat still held cards",
+    # which is 0.0 and not "unknown" -- the seat WAS watched, by construction.
+    got.amount_live = other.amount if other is not None else 0.0
 
 
 def _levels_seen(values: list[float], tol: float = RUNG_TOL) -> list[float]:
@@ -731,9 +912,23 @@ def _cap(out: Commitments, target: float, base: float,
     other combination would -- two explanations are no explanation -- which
     is the standard `_decimal_slip` and `_repair` are held to, and which gets
     stricter rather than looser as the candidate space grows.
+
+    MEASURED AND REVERTED 2026-12-15, so it is not tried a third time: the
+    pot is a weak ceiling -- whether a collapsed plate exceeds it is luck --
+    and the two witnesses on SeatCommitment (`chips`, `amount_live`) are
+    tighter. Flagging a seat that exceeds THEM, with the pot still choosing
+    what goes back, was built and scored over 70 recordings: 886 of 2624
+    clean hands reconcile against 888 without it. It finds nothing. Bounding
+    the candidate LEVELS by the witness as well is worse again, 842, because
+    a chip label is the maximum seen and a plate goes dark a frame early, so
+    either excludes the level the pot would have agreed with. Both witnesses
+    are also useless as blanket ceilings -- 3 hands won for 69 lost, and 17
+    for 113. See scripts/overshoot_variants.py, which measures all of it
+    off the stored notes in a few minutes.
     """
     room = target - base
     impossible = [s for s in out.seats if s.amount > room + POT_SLACK]
+    out.over_seats = [s.seat for s in impossible]
     if not impossible:
         return False, ""
     say = (f"seat {impossible[0].seat} is in for {impossible[0].amount:.2f} BB "
@@ -761,7 +956,9 @@ def _cap(out: Commitments, target: float, base: float,
         out.seats.append(SeatCommitment(
             seat=s.seat, amount=level, rung=s.rung,
             settled_frame=(kept[-1].frame if kept else s.settled_frame),
-            frames_read=s.frames_read, repaired=True, steps=kept))
+            frames_read=s.frames_read, repaired=True, steps=kept,
+            chips=s.chips, chips_reads=s.chips_reads,
+            amount_live=s.amount_live, live_reads=s.live_reads))
     out.seats.sort(key=lambda x: x.seat)
     out.capped_seat = impossible[0].seat
     out.capped_seats = [s.seat for s in impossible]
@@ -939,17 +1136,27 @@ def street_spans(tables, frames) -> list[tuple[str, list, list]]:
     return out
 
 
-def _opening_caption(tables) -> float | None:
+def _opening_caption(tables, floor: float = 0.0) -> float | None:
     """What the pot held when this street opened.
 
-    Exact where it is taken: the caption is read after the previous street was
-    swept into the pot, which is the same moment `preflop_span` takes its flop
-    target at -- and it then stands still for the whole street, so this is the
-    street's plateau rather than its first readable frame. One frame was one
-    OCR reading, and it bounded TWO streets: this one's money from below and
-    the previous one's from above.
+    The caption is exact just after the previous street was swept in, which
+    is where this street begins -- and then it does NOT stand still, which
+    is what this used to assume. GG leaves a seat's chips in front of it
+    until the street ends (frame.py, `centre_pile`), so the caption jumps by
+    the whole street's betting partway through the street, while the board
+    still reads the same number of cards. The plateau averages across that
+    jump.
+
+    That is the same fault `_flop_target` was measured and fixed for, and
+    the street channel's own symptom is its signature: a street somebody BET
+    reconciles 39% of the time against 83% for a street nobody bet
+    (docs/stats.md 30.3). Nothing is swept mid-street when nobody bets, so
+    the plateau was right exactly where there was no jump to average across.
+
+    So: the smallest corroborated reading, which is what the middle held
+    when the street opened, never below what the previous street opened on.
     """
-    return plateau(tables)
+    return _opening_pot(tables, floor)
 
 
 def reconstruct_streets(tables, frames, *, fps: float = STACK_FPS
@@ -979,10 +1186,15 @@ def reconstruct_streets(tables, frames, *, fps: float = STACK_FPS
     """
     spans = [x for x in street_spans(tables, frames) if x[0] != "preflop"]
     out: list[Commitments] = []
+    # A street cannot open on less than the one before it did: the pot only
+    # grows. Carried down the streets so one caption misread low cannot set
+    # a street's opening below the money already in the middle.
+    floor = 0.0
     for i, (street, st, sf) in enumerate(spans):
-        opening = _opening_caption(st)
+        opening = _opening_caption(st, floor)
+        floor = opening or floor
         if i + 1 < len(spans):
-            nxt = _opening_caption(spans[i + 1][1])
+            nxt = _opening_caption(spans[i + 1][1], floor)
             target, source = nxt, TARGET_OPENS
         else:
             # The last street observed: its own largest caption, which is the
@@ -991,7 +1203,7 @@ def reconstruct_streets(tables, frames, *, fps: float = STACK_FPS
             # readings is where a caption read 10x high wins outright.
             pots = [t.pot for t in st if t.pot is not None]
             target, source = _final_target(pots, opening or 0.0), TARGET_LAST
-        c = _street(st, sf, fps=fps)
+        c, seen, spare = _street(st, sf, fps=fps)
         c.street = street
         # Before any decimation, for the reason `reconstruct` states: the
         # badge is a transient and the stride is sized for stacks.
@@ -1008,27 +1220,68 @@ def reconstruct_streets(tables, frames, *, fps: float = STACK_FPS
             c.gap = c.pot_target - c.total
             c.trusted = abs(c.gap) <= POT_SLACK
             if not c.trusted:
-                c.note = (f"the {street} commitments miss the caption by "
-                          f"{c.gap:+.2f} BB; one seat's stack is misread and "
-                          f"which one is not knowable")
+                # The same repair ladder the preflop round has had since the
+                # overshoot was found, run over a street's own pot. It was
+                # missing here for no reason but scope, and the arithmetic it
+                # rests on is the street's rather than the hand's: a seat
+                # cannot be in for more than THIS street put in, and base is
+                # zero because a street opens with nobody owing anything.
+                # Measured per street, a street somebody bet reconciles 39% of
+                # the time against 83% for one nobody bet (docs/stats.md 30.3)
+                # -- a bet is one more fall to get right, and an unguarded
+                # fall is what `_cap` exists to put back.
+                capped, why = _cap(c, c.pot_target, 0.0, seen)
+                if capped:
+                    fixed = (f"seat {c.capped_seat} was in for more than the "
+                             f"{street} pot ever held; put back to a level it "
+                             f"was seen at, which the caption agrees with")
+                elif _repair(c, spare, c.pot_target, 0.0):
+                    fixed = (f"seat {c.opening_repaired}'s first stack read "
+                             f"on the {street} is uncorroborated and the "
+                             f"caption agrees with the reading that drops it")
+                else:
+                    fixed = ""
+                    c.note = why or (
+                        f"the {street} commitments miss the caption by "
+                        f"{c.gap:+.2f} BB; one seat's stack is misread and "
+                        f"which one is not knowable")
+                if fixed:
+                    c.gap = c.pot_target - c.total
+                    c.trusted = True
+                    c.note = f"{fixed}; {c.note}" if c.note else fixed
         else:
             c.note = "no pot caption bounding this street; nothing to check"
         out.append(c)
     return out
 
 
-def _street(tables, frames, *, fps: float) -> Commitments:
+def _street(tables, frames, *, fps: float
+            ) -> tuple[Commitments, dict[int, list[float]],
+                       dict[int, SeatCommitment]]:
     """One street's per-seat falls and trajectories, with no pot check.
 
-    Every seat with a stack read is included rather than a named ring: who
-    was still in is a question about cards, not about money, and the caller
-    knows the answer. A seat that put nothing in contributes nothing and is
-    left out the same way it is preflop.
+    A seat is included where the frames do not positively deny it a hand: a
+    plate read repeatedly WITHOUT cards and never with them is an empty chair
+    or a seat that folded earlier, and a fall read there is money that cannot
+    have gone in. That was the docstring's "the ring is whoever is still
+    here", which the caller never supplied -- `tracker` passes frames and
+    nothing else -- so every chair at the table was in the sum, and
+    `db/post.flags` then voids the whole street when money comes from a seat
+    the presence channel says was gone. A seat with NO card reads at all is
+    kept: nothing was observed either way, and dropping it would refuse real
+    money rather than impossible money.
+
+    Returns the commitments, the levels each seat was seen at and each seat's
+    spare reading with an uncorroborated opening dropped -- the two candidate
+    lists `_cap` and `_repair` work from. They are built here because they
+    come off the RAW series, which only this function has.
     """
     out = Commitments()
+    seen: dict[int, list[float]] = {}
+    spare: dict[int, SeatCommitment] = {}
     if len(tables) < 2:
         out.note = "fewer than two frames on this street; a stack cannot step"
-        return out
+        return out, seen, spare
     stride = max(1, round(fps / STACK_FPS)) if fps > 0 else 1
     if stride > 1 and len(tables) >= 2:
         keep = sorted(set(range(0, len(tables), stride)) | {len(tables) - 1})
@@ -1037,6 +1290,10 @@ def _street(tables, frames, *, fps: float) -> Commitments:
     seats = sorted({s.seat for t in tables for s in t.seats
                     if s.stack is not None})
     for seat in seats:
+        cards = [s.has_cards for t in tables for s in t.seats
+                 if s.seat == seat and s.has_cards is not None]
+        if cards and True not in cards:
+            continue                    # seen without cards, never with
         raw = _series(tables, frames, seat)
         if len(raw) < 2:
             continue
@@ -1054,4 +1311,11 @@ def _street(tables, frames, *, fps: float) -> Commitments:
             seat=seat, amount=amount,
             settled_frame=steps[-1].frame if steps else raw[-1][0],
             frames_read=len(raw), repaired=dirty, steps=steps))
-    return out
+        seen[seat] = _levels_seen(values)
+        k = _corroborated(values)
+        if k:
+            other = _commitment(seat, raw[k:])
+            if other is not None and abs(other.amount - amount) > RUNG_TOL:
+                other.repaired = True
+                spare[seat] = other
+    return out, seen, spare

@@ -611,3 +611,265 @@ def test_the_witness_rides_on_the_preflop_record():
                 {1: 100.0, 2: 99.0}], dealt_in=[1, 2], flop_pot=4.3)
     assert 1 in {w.seat for w in out.checks}
     assert 2 not in {w.seat for w in out.checks}
+
+
+# ------------------------------------------------- the two witnesses recorded
+
+def _wtable(rows, board=(), pot=None):
+    """`rows` is {seat: (stack, committed, has_cards)}."""
+    seats = []
+    for i, (stack, chips, lit) in rows.items():
+        s = _seat(i, stack, lit=lit)
+        s.committed = chips
+        seats.append(s)
+    return TableState(slot=0, bbox=(0, 0, 100, 100), clipped=(),
+                      title_text="", table=T, max_seats=9, layout="",
+                      seats=seats, board=list(board), pot=pot)
+
+
+def _wrun(rows, *, dealt_in, final_pot=None):
+    tables = [_wtable(r) for r in rows]
+    if final_pot is not None:
+        tables[-1] = _wtable(rows[-1], (), final_pot)
+    return C.reconstruct(tables, list(range(1, len(tables) + 1)),
+                         dealt_in=dealt_in, sb=T.sb, bb=T.bb, ante=T.ante)
+
+
+def test_the_chips_on_the_felt_are_recorded_beside_the_stack_fall():
+    rows = [{1: (100.0, None, True), 2: (100.0, None, True)},
+            {1: (97.0, 3.0, True), 2: (100.0, None, True)},
+            {1: (97.0, 3.0, True), 2: (97.0, 3.0, True)}]
+    got = _wrun(rows, dealt_in=[1, 2])
+    one = next(s for s in got.seats if s.seat == 1)
+    assert one.chips == 3.0 and one.chips_reads == 2
+
+
+def test_a_seat_whose_label_was_never_read_records_no_chips():
+    rows = [{1: (100.0, None, True)}] * 3
+    rows = [{1: (100.0, None, True)}, {1: (97.0, None, True)},
+            {1: (97.0, None, True)}]
+    got = _wrun(rows, dealt_in=[1])
+    assert next(s for s in got.seats if s.seat == 1).chips is None
+
+
+def test_a_plate_collapsing_after_the_cards_go_is_measured_both_ways():
+    # Seat 2 calls 3 BB, folds, then stands up: its plate reads zero for the
+    # rest of the hand, which the stack channel alone calls a 97 BB shove.
+    rows = [{1: (100.0, None, True), 2: (100.0, None, True)},
+            {1: (97.0, None, True), 2: (97.0, None, True)},
+            {1: (97.0, None, True), 2: (97.0, None, False)},
+            {1: (97.0, None, True), 2: (0.0, None, False)},
+            {1: (97.0, None, True), 2: (0.0, None, False)}]
+    got = _wrun(rows, dealt_in=[1, 2])
+    two = next(s for s in got.seats if s.seat == 2)
+    assert two.amount == pytest.approx(100.0)
+    assert two.amount_live == pytest.approx(3.0)
+
+
+def test_one_dark_frame_in_the_middle_does_not_cut_a_seat_short():
+    rows = [{1: (100.0, None, True)}, {1: (100.0, None, False)},
+            {1: (97.0, None, True)}, {1: (97.0, None, True)}]
+    got = _wrun(rows, dealt_in=[1])
+    one = next(s for s in got.seats if s.seat == 1)
+    assert one.amount_live == pytest.approx(one.amount)
+
+
+def test_a_plate_never_judged_leaves_the_live_reading_unknown():
+    tables = []
+    for stack in (100.0, 97.0, 97.0):
+        t = _wtable({1: (stack, None, True)})
+        t.seats[0].has_cards = None
+        tables.append(t)
+    got = C.reconstruct(tables, [1, 2, 3], dealt_in=[1],
+                        sb=T.sb, bb=T.bb, ante=T.ante)
+    assert next(s for s in got.seats if s.seat == 1).amount_live is None
+
+
+def test_the_witnesses_survive_a_seat_being_capped():
+    """The cap builds a replacement SeatCommitment. The two independent
+    readings of that seat must travel with it, or the repaired hands -- the
+    ones the overshoot work is about -- are exactly the ones with no
+    provenance on them."""
+    rows = [(DEAD3, (), {1: 99, 2: 200, 3: 79}),
+            (DEAD3, (), {1: 99, 2: 200, 3: 79}),
+            (DEAD3, (), {1: 99, 2: 197, 3: 76}),
+            (DEAD3, (), {1: 99, 2: 197, 3: 76}),
+            (DEAD3, (), {1: 99, 2: 5, 3: 76}),     # the stack misreads
+            (DEAD3, (), {1: 99, 2: 5, 3: 76}),
+            (8.1, FLOP, {1: 99, 2: 5, 3: 76})]
+    tables = [_table(st, board, pot) for pot, board, st in rows]
+    for i, t in enumerate(tables):
+        two = next(s for s in t.seats if s.seat == 2)
+        two.committed = 3.0
+        two.has_cards = i < 4           # stands up once the plate goes dark
+    out = C.reconstruct(tables, list(range(1, len(tables) + 1)),
+                        dealt_in=[1, 2, 3], sb=T.sb, bb=T.bb, ante=T.ante)
+    assert out.capped_seat == 2
+    two = next(s for s in out.seats if s.seat == 2)
+    assert two.chips == 3.0 and two.chips_reads == 6
+    assert two.amount_live == pytest.approx(3.0)
+
+
+def test_what_the_deal_locator_cut_off_is_recorded():
+    """The money trimmed with the pre-deal frames is the hand before's -- or
+    this hand's first action, if the deal was located a frame late. The two
+    look identical once trimmed, so the amount is written down either way."""
+    out = _frames(OVERLAP)
+    assert out.pre_deal_frames == 2
+    # Every seat's stack steps once between the record's start and the deal
+    # -- 100->99, 50->48, 80->79 -- and all 4 BB of it is the hand before's.
+    assert out.pre_deal_fall == pytest.approx(4.0)
+
+
+def test_the_seats_that_saw_the_flop_are_recorded():
+    """By the rules a seat that sees a flop matched the last preflop level,
+    so one of these with no commitment is money the channel missed, not a
+    seat that put nothing in."""
+    rows = [(2.1, (), {1: 100, 2: 100, 3: 100}),
+            (2.1, (), {1: 100, 2: 97, 3: 97}),
+            (8.1, FLOP, {1: 100, 2: 97, 3: 97})]
+    tables = [_table(st, board, pot) for pot, board, st in rows]
+    # Seat 1 folded preflop; its plate is dark by the time the flop lands.
+    next(s for s in tables[2].seats if s.seat == 1).has_cards = False
+    out = C.reconstruct(tables, [1, 2, 3], dealt_in=[1, 2, 3],
+                        sb=T.sb, bb=T.bb, ante=T.ante)
+    assert out.at_flop == [2, 3]
+
+
+def test_a_seat_first_read_once_its_chips_are_out_is_named():
+    """A fall is measured from a seat's FIRST read, so a seat first seen
+    after it acted shows no fall and is counted as having put nothing in.
+    Nothing else about such a hand looks wrong -- the seat was read plenty,
+    and its series is clean -- so the fact is recorded explicitly."""
+    rows = [{1: 100, 2: 100}, {1: 97, 2: 100}, {1: 97, 2: 100},
+            {1: 97, 2: 100}, {1: 97, 2: 100}]
+    tables = [_table(r) for r in rows]
+    # Seat 3 opened before anyone read its plate, and is first seen at 97.
+    for i, t in enumerate(tables):
+        if i >= 3:
+            t.seats.append(_seat(3, 97))
+    out = C.reconstruct(tables, list(range(1, 6)), dealt_in=[1, 2, 3],
+                        sb=T.sb, bb=T.bb, ante=T.ante)
+    assert out.late_open == [3]
+    assert out.unread == []
+    assert out.amount(3) is None
+
+
+def test_how_much_flop_the_record_holds_is_recorded():
+    """A hand checked against the caption on its first flop frame is checked
+    against a street the record may have joined late, and a record holding
+    one frame of flop is the shape that says so."""
+    rows = [(2.1, (), {1: 100, 2: 100}),
+            (2.1, (), {1: 97, 2: 97}),
+            (8.1, FLOP, {1: 97, 2: 97}),
+            (8.1, FLOP, {1: 97, 2: 97}),
+            (8.1, FLOP + ["2d"], {1: 97, 2: 97})]
+    out = C.reconstruct([_table(st, board, pot) for pot, board, st in rows],
+                        list(range(1, 6)), dealt_in=[1, 2],
+                        sb=T.sb, bb=T.bb, ante=T.ante)
+    assert out.flop_frames == 2
+    assert out.board_max == 4
+
+
+def test_the_preflop_pot_is_what_the_flop_street_opened_on():
+    """GG's Total Pot leaves out chips in front of players until the street
+    is swept, so a flop street's caption grows by a whole street partway
+    through itself while the board still reads three cards. Averaging across
+    that put the preflop target a street too high -- measured, the single
+    biggest fault in the money check: 909 of 2702 clean hands reconciled
+    against the median, 1011 against the opening caption."""
+    rows = [(2.1, (), {1: 100, 2: 100}),
+            (2.1, (), {1: 97, 2: 97}),
+            (8.1, FLOP, {1: 97, 2: 97}),
+            (8.1, FLOP, {1: 90, 2: 90}),
+            (22.1, FLOP, {1: 90, 2: 90}),      # the flop's bets are swept in
+            (22.1, FLOP, {1: 90, 2: 90}),
+            (22.1, FLOP, {1: 90, 2: 90})]
+    out = C.reconstruct([_table(st, board, pot) for pot, board, st in rows],
+                        list(range(1, 8)), dealt_in=[1, 2],
+                        sb=T.sb, bb=T.bb, ante=T.ante)
+    assert out.pot_target == pytest.approx(8.1)
+    assert out.trusted, out.note
+
+
+def test_a_caption_misread_low_is_not_the_streets_opening():
+    """The only way reading the opening rather than the median loses a hand.
+    A single low reading is not corroborated and does not become the
+    target, and one below what the pot held at the deal cannot either."""
+    rows = [(2.1, (), {1: 100, 2: 100}),
+            (2.1, (), {1: 97, 2: 97}),
+            (0.9, FLOP, {1: 97, 2: 97}),       # a caption misread low
+            (8.1, FLOP, {1: 97, 2: 97}),
+            (8.1, FLOP, {1: 97, 2: 97})]
+    out = C.reconstruct([_table(st, board, pot) for pot, board, st in rows],
+                        list(range(1, 6)), dealt_in=[1, 2],
+                        sb=T.sb, bb=T.bb, ante=T.ante)
+    assert out.pot_target == pytest.approx(8.1)
+
+
+def test_a_street_opens_on_its_smallest_caption_not_its_median():
+    """The same fault as the preflop target, on every later street. GG keeps
+    a seat's chips in front of it until the street ends, so the caption
+    jumps by the whole street's betting partway through the street while the
+    board reads the same cards. That is why a street somebody BET reconciles
+    39% of the time against 83% for one nobody bet."""
+    rows = [(8.1, FLOP, {1: 90, 2: 90}),
+            (8.1, FLOP, {1: 84, 2: 84}),
+            (20.1, FLOP, {1: 84, 2: 84}),      # the flop's bets are swept in
+            (20.1, FLOP, {1: 84, 2: 84}),
+            (20.1, FLOP, {1: 84, 2: 84}),
+            (20.1, FLOP + ["2d"], {1: 84, 2: 84}),
+            (20.1, FLOP + ["2d"], {1: 84, 2: 84})]
+    tables = [_table(st, board, pot) for pot, board, st in rows]
+    streets = C.reconstruct_streets(tables, list(range(1, 8)))
+    flop = next(c for c in streets if c.street == "flop")
+    assert flop.pot_base == pytest.approx(8.1)
+    assert flop.pot_target == pytest.approx(12.0)
+    assert flop.trusted, flop.note
+
+
+def test_an_empty_plate_is_not_a_short_stack():
+    """A seat that stands up has its plate collapse to nothing, and the fall
+    is read as a shove. What it actually put in is what it put in while it
+    still had chips in front of it, which is recorded separately -- a stack
+    read EMPTY is a thing a live seat's stack cannot be."""
+    rows = [{1: 100.0, 2: 200.0}, {1: 97.0, 2: 197.0}, {1: 97.0, 2: 197.0},
+            {1: 97.0, 2: 0.0}, {1: 97.0, 2: 0.0}, {1: 97.0, 2: 0.0}]
+    out = C.reconstruct([_table(r) for r in rows], list(range(1, 7)),
+                        dealt_in=[1, 2], sb=T.sb, bb=T.bb, ante=T.ante)
+    two = next(s for s in out.seats if s.seat == 2)
+    assert two.amount == pytest.approx(200.0)
+    assert two.blank_reads == 3
+    assert two.amount_before_blank == pytest.approx(3.0)
+    one = next(s for s in out.seats if s.seat == 1)
+    assert one.blank_reads == 0 and one.amount_before_blank is None
+
+
+def test_the_seats_the_pot_says_are_impossible_are_recorded_either_way():
+    """`capped_seats` names only the ones a repair succeeded on, so without
+    this there is no way to ask why an overshooting hand was refused."""
+    out = _frames([(DEAD3, (), {1: 99, 2: 200, 3: 79}),
+                   (DEAD3, (), {1: 99, 2: 200, 3: 79}),
+                   (DEAD3, (), {1: 99, 2: 5, 3: 76}),
+                   (DEAD3, (), {1: 99, 2: 5, 3: 76}),
+                   (8.1, FLOP, {1: 99, 2: 5, 3: 76})])
+    assert not out.trusted
+    assert out.capped_seats == []
+    assert out.over_seats == [2]
+
+
+def test_the_shape_of_the_series_behind_an_amount_is_recorded():
+    """`monotone` keeps a running minimum and discards everything above it,
+    so one read low enough to survive the spike filter sets the floor and
+    throws away every genuine value after it. A floor two reads support,
+    with later reads far above it, is that -- and it is indistinguishable
+    from a real fall once only the amount is kept."""
+    rows = [{1: 200.0}, {1: 200.0}, {1: 3.0}, {1: 3.0},
+            {1: 197.0}, {1: 197.0}, {1: 197.0}]
+    out = C.reconstruct([_table(r) for r in rows], list(range(1, 8)),
+                        dealt_in=[1], sb=T.sb, bb=T.bb, ante=T.ante)
+    one = next(s for s in out.seats if s.seat == 1)
+    assert one.amount == pytest.approx(197.0)      # the floor won
+    assert one.opening_read == pytest.approx(200.0)
+    assert one.last_read == pytest.approx(197.0)
+    assert one.floor_support == 2                  # and only two reads back it

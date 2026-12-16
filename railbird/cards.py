@@ -118,6 +118,12 @@ PARTNER_MAX_DY = 0.14          # fraction of window height, corner above face
 # an opponent's hole card. Measured over 414 cards where both were detected,
 # the offset is tight: dx +0.0319 (sd 0.0038), dy +0.0720 (sd 0.0035).
 CORNER_TO_FACE = (0.0319, 0.0720)
+# How far a projected face may sit from a face that was actually read before
+# the two count as the same card. The offset above is tight (sd 0.0038/0.0035),
+# so four standard deviations is generous -- and it has to be well under the
+# 0.050 that separates the hero's two cards, or one card's face claims its
+# neighbour's corner. It did: see the dedupe in read_cards.
+CORNER_FACE_TOL = 0.015
 
 # --- Suit colour ------------------------------------------------------------
 SUIT_RANGES = {
@@ -392,8 +398,15 @@ def read_cards(frame: np.ndarray, window: TableWindow,
     # in practice the hero's own two cards, clipped by their seat plate.
     for members, (x, y, w, h) in _group_tens(corners):
         cx, cy = (x + w / 2) / ww, (y + h / 2) / wh
-        # the big glyph of the same card sits below the corner, same column
-        if any(abs(c[0] - cx) < 0.045 and -0.01 < c[1] - cy < 0.09 for c in claimed):
+        # Where this corner's OWN face would be. The test has to be against
+        # that projected point, not against the raw corner: a corner sits
+        # 0.0319 left of its face while the hero's two cards are only
+        # 0.050-0.058 apart, so asking for any face within 0.045 to the right
+        # let the LEFT card's face claim the RIGHT card's corner, and the hand
+        # came back holding one card in every frame.
+        fx, fy = cx + CORNER_TO_FACE[0], cy + CORNER_TO_FACE[1]
+        if any(abs(c[0] - fx) < CORNER_FACE_TOL and abs(c[1] - fy) < CORNER_FACE_TOL
+               for c in claimed):
             continue
         if len(members) == 2:
             rank, conf = "T", 1.0
@@ -408,8 +421,7 @@ def read_cards(frame: np.ndarray, window: TableWindow,
         # found the other way; `box` stays on the pixels actually read.
         cards.append(
             Card(rank=rank, suit=suit, confidence=conf,
-                 rel=(round(cx + CORNER_TO_FACE[0], 4),
-                      round(cy + CORNER_TO_FACE[1], 4)),
+                 rel=(round(fx, 4), round(fy, 4)),
                  box=(wx + x, wy + y, w, h))
         )
     # Order matters: the board is flop-flop-flop-turn-river, left to right.

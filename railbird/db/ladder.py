@@ -160,6 +160,10 @@ FLAGS = ("rfi", "rfi_opp",
          "p_3bet_ip", "p_3bet_ip_opp",
          "p_3bet_oop", "p_3bet_oop_opp",
          "p_3bet_steal", "p_3bet_steal_opp",
+         # What a limper did when the pot got raised behind it: fold, call or
+         # raise, three answers sharing limp_fold_opp. See `_limp_answers`.
+         "limp_fold", "limp_fold_opp",
+         "limp_call", "limp_raise",
          # Amounts rather than flags, which is why they are not 1/0: the
          # trajectory already holds what every rung was TO, so the sizing
          # family is arithmetic over it and needs nothing else.
@@ -186,6 +190,8 @@ PATH_ONLY = ("p_4bet", "p_4bet_opp", "fold_3bet", "fold_3bet_opp",
              "p_3bet_ip", "p_3bet_ip_opp",
              "p_3bet_oop", "p_3bet_oop_opp",
              "p_3bet_steal", "p_3bet_steal_opp",
+             "limp_fold", "limp_fold_opp",
+             "limp_call", "limp_raise",
              "open_size", "p_3bet_size", "p_3bet_mult",
              "af_p_agg", "af_p_call", "af_p_check", "af_p_fold")
 
@@ -562,6 +568,8 @@ def _from_path(out: dict[int, dict], order: list[int],
         if d.raises_standing == 1 and steal_by is not None and d.seat != steal_by:
             _mark(row, "p_3bet_steal", d.kind == paths.RAISE)
 
+    _limp_answers(out, path, (sb_seat, bb_seat))
+
     # What the rungs were TO. Pure arithmetic over the trajectory: no new
     # gate, no new attribution, and the only family in the battery that is
     # an amount rather than a rate.
@@ -588,6 +596,50 @@ def _from_path(out: dict[int, dict], order: list[int],
     # Steal success: the stealer took it down there and then. Everyone else
     # folding is the only outcome that counts, which the replay knows exactly.
     _mark(out[steal_by], "steal_success", path.live == [steal_by])
+
+
+def _limp_answers(out: dict[int, dict], path: paths.Path,
+                  blinds: tuple[int, int]) -> None:
+    """Limp-fold, limp-call and limp-raise: what a limper did when it got
+    raised behind.
+
+    A limp on its own says little -- most limps are never punished and the
+    seat is never asked a second question. What separates a passive player
+    from a trapper is the answer to the raise, and that answer is a decision
+    the replay already walked: the seat's first turn was a CALL with no raise
+    standing (which is what a limp IS, open-limp and over-limp alike), and a
+    later turn of the same seat faced a raise.
+
+    Fold, call and raise share `limp_fold_opp`: three answers to one question,
+    summing to the opportunity. Only the FIRST such turn is scored, because a
+    limper raised, calling, and then facing a 4bet has been asked twice and the
+    second question is Fold to 3Bet's shape, not this one.
+
+    The blinds are excluded, as they are from `isolate` and `over_limp`: their
+    chips are posted rather than limped in, and a blind calling a raise out of
+    dead money is `fold_pf_raise` and the defend pair.
+
+    One undercount is inherited and not papered over: two stack falls by one
+    seat between samples merge into a single level, so a limp that later
+    called a raise can read as an open and vanish from this denominator. That
+    is the same loss `_rfi` carries (`paths` docstring), and it biases toward
+    too FEW opportunities rather than toward a wrong answer.
+    """
+    for seat in {d.seat for d in path.decisions}:
+        if seat in blinds:
+            continue
+        mine = path.by_seat(seat)
+        if not mine or mine[0].kind != paths.CALL:
+            continue
+        if mine[0].raises_standing != 0:
+            continue                     # called a raise: not a limp
+        later = next((d for d in mine[1:] if d.raises_standing >= 1), None)
+        if later is None:
+            continue                     # the limp was never raised
+        row = out[seat]
+        _mark(row, "limp_fold", later.kind == paths.FOLD)
+        row["limp_call"] = int(later.kind == paths.CALL)
+        row["limp_raise"] = int(later.kind == paths.RAISE)
 
 
 def _in_position(order: list[int], seat: int, other: int) -> bool:

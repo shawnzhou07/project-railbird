@@ -321,3 +321,12 @@ details.prov[open] > summary::before { content:'▾ '; }
 details.prov > summary:hover { color:var(--ink) }
 details.prov .note { max-width:72ch }
 details.prov .grid td { padding:.35rem .5rem; font-size:.8rem }
+/* The fault census: the row whose hands are being listed below, and the
+   per-hand reasons in the hand list, which are prose and so need to wrap
+   narrow rather than push the table wide. */
+.grid tbody tr.sel { background:var(--panel-2); box-shadow:inset 2px 0 0 var(--accent) }
+.grid td.why { max-width:28ch; font-size:.82rem; line-height:1.35 }
+.linkish {
+  background:none; border:0; padding:0; color:var(--accent);
+  font:inherit; cursor:pointer; text-decoration:underline;
+}

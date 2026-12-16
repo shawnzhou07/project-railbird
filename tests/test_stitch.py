@@ -7,6 +7,7 @@ tightest seam in 23 files is 29 minutes), so these are the only evidence that
 the rule behaves.
 """
 
+import dataclasses
 import datetime as dt
 import sys
 from pathlib import Path
@@ -15,8 +16,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from railbird.frame import FrameState, SeatState, TableState
 from railbird.model import TableId
-from railbird.stitch import Recording, capture_groups, continues, stitch
-from railbird.tracker import build_hands, table_sessions
+import pytest
+
+from railbird.stitch import (REJOIN_GAP_S, Recording, capture_groups,
+                             continues, rejoin_within, stitch)
+from railbird.tracker import build_hands, table_sessions, track
 
 T = TableId("NLHA", "Purple", "08", 0.25, 0.50, 0.10, bracket_n=9)
 NAMES = {1: "Fish_Slayer88", 2: "DuzyAleWariat", 3: "nitreg", 4: "callbot"}
@@ -251,3 +255,97 @@ if __name__ == "__main__":
                 print(f"FAIL {name}")
                 traceback.print_exc()
     raise SystemExit(1 if failed else 0)
+
+
+# --- the within-recording seam: a table the DETECTOR lost -------------------
+#
+# Different case from everything above: one file, no stop and restart, and a
+# table that simply stops being detected for a few seconds because something
+# was drawn over it. `tracker.SESSION_GAP_S` splits the span after three
+# seconds of absence, which flags both halves at the seam.
+
+def _dropout_states(rows_a, rows_b, *, blank_frames, fps=8.0):
+    """One recording in which the table vanishes between two runs of frames."""
+    states = _states(rows_a, fps=fps)
+    blank = [FrameState(frame_index=len(states) + i, width=100, height=100,
+                        t_ms=int((len(states) + i) / fps * 1000), tables=[])
+             for i in range(1, blank_frames + 1)]
+    tail = _states(rows_b, fps=fps)
+    offset = len(states) + blank_frames
+    tail = [dataclasses.replace(s, frame_index=s.frame_index + offset,
+                                t_ms=int((s.frame_index + offset) / fps * 1000))
+            for s in tail]
+    return states + blank + tail
+
+
+def _dropout(rows_a, rows_b, *, blank_frames, fps=8.0, video_id="aaaa"):
+    """...split the way `table_sessions` splits it, with no rejoin."""
+    return table_sessions(_dropout_states(rows_a, rows_b,
+                                          blank_frames=blank_frames, fps=fps),
+                          video_id, fps=fps)
+
+
+def test_a_short_dropout_with_the_money_holding_is_one_session():
+    """Three seconds of a dialog over the table is not a new table session."""
+    spans = _dropout(_hand_rows(FULL), _hand_rows(FULL), blank_frames=40)
+    assert len(spans) == 2, "the tracker should have split it"
+    joined, report = rejoin_within(spans, fps=8.0)
+    assert len(joined) == 1
+    assert len(report.seams) == 1
+    assert report.seams[0].gap_s == pytest.approx(41 / 8.0)
+    # The join keeps the id the span already had, so nothing downstream sees
+    # a session appear or disappear.
+    assert joined[0].table_session_id == spans[0].table_session_id
+    assert len(joined[0].observations) == sum(len(s.observations)
+                                              for s in spans)
+
+
+def test_a_stack_that_rose_across_a_dropout_keeps_the_spans_apart():
+    """A pot was paid while the table was hidden, so a hand was played."""
+    after = {**FULL, 2: 70.0}
+    spans = _dropout(_hand_rows(FULL), _hand_rows(after), blank_frames=40)
+    joined, report = rejoin_within(spans, fps=8.0)
+    assert len(joined) == 2
+    assert not report.seams
+    assert "HIGHER after the seam" in report.refused[0]
+
+
+def test_a_long_dropout_is_a_table_that_was_left():
+    """Past REJOIN_GAP_S the stacks cannot tell 'not played' from 'not watched'."""
+    spans = _dropout(_hand_rows(FULL), _hand_rows(FULL),
+                     blank_frames=int(8 * (REJOIN_GAP_S + 10)))
+    joined, report = rejoin_within(spans, fps=8.0)
+    assert len(joined) == 2
+    assert "past the" in report.refused[0]
+
+
+def test_falling_stacks_across_a_dropout_are_the_case_the_rejoin_is_for():
+    """The hand in progress being bet. Must never read as a refusal."""
+    after = {**FULL, 2: 44.0, 3: 44.0}
+    spans = _dropout(_hand_rows(FULL), _hand_rows(after), blank_frames=40)
+    joined, report = rejoin_within(spans, fps=8.0)
+    assert len(joined) == 1, report.refused
+
+
+def test_the_rejoin_removes_the_edge_flags_the_split_created():
+    """The point of the exercise: two edges become none."""
+    spans = _dropout(_hand_rows(FULL), _hand_rows(FULL), blank_frames=40)
+
+    def edges(sessions):
+        return sum(1 for s in sessions for h in build_hands(s, fps=8.0)
+                   for o in h.occlusions
+                   if o.cost and "observed span" in o.cost)
+
+    before = edges(spans)
+    after = edges(rejoin_within(spans, fps=8.0)[0])
+    assert before == 4, before
+    assert after == 2, after
+
+
+def test_the_rejoin_is_on_by_default_in_track():
+    """Measured at 60s on 70 recordings; it must not quietly default off."""
+    assert REJOIN_GAP_S == 60.0
+    states = _dropout_states(_hand_rows(FULL), _hand_rows(FULL),
+                             blank_frames=40)
+    assert len(track(states, "aaaa", fps=8.0)[0]) == 1
+    assert len(track(states, "aaaa", fps=8.0, rejoin_gap_s=None)[0]) == 2

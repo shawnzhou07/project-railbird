@@ -492,3 +492,45 @@ def test_a_walk_has_no_trajectory_to_replay_so_afq_is_absent_there():
     assert f[BB]["af_p_agg"] is None and f[UTG]["af_p_fold"] is None
     assert f[BB]["path_read"] == 0, f[BB]["path_read"]
     print("AFq preflop              ok (limp witnessed, a walk is not scored)")
+
+
+def test_what_a_limper_did_when_the_pot_was_raised_behind_it():
+    """UTG limps, CO raises to 4, UTG folds.
+
+    The limp on its own says little -- most limps are never punished and the
+    seat is never asked again. The answer to the raise is the read, and it is
+    a decision the replay already walked.
+    """
+    f = _flags(_hand({UTG: [1.0], CO: [4.0]}))
+    assert (f[UTG]["limp_fold"], f[UTG]["limp_fold_opp"]) == (1, 1)
+    assert (f[UTG]["limp_call"], f[UTG]["limp_raise"]) == (0, 0)
+    # The raiser limped nothing, so it is asked nothing.
+    assert f[CO]["limp_fold_opp"] is None
+
+
+def test_the_limp_call_and_the_limp_reraise_share_that_denominator():
+    f = _flags(_hand({UTG: [1.0, 4.0], CO: [4.0]}))
+    assert (f[UTG]["limp_fold"], f[UTG]["limp_fold_opp"]) == (0, 1)
+    assert (f[UTG]["limp_call"], f[UTG]["limp_raise"]) == (1, 0)
+
+    g = _flags(_hand({UTG: [1.0, 12.0], CO: [4.0]}))
+    assert (g[UTG]["limp_raise"], g[UTG]["limp_fold"]) == (1, 0)
+    assert g[UTG]["limp_fold_opp"] == 1
+
+
+def test_a_limp_nobody_raised_asks_no_second_question():
+    """UTG limps, MP limps behind, and the blinds see a flop. Neither limper
+    was ever asked, so neither is in the denominator -- counting an unasked
+    limp as a limp-call would read every passive table as a trapping one."""
+    f = _flags(_hand({UTG: [1.0], MP: [1.0], BB: [1.0]}))
+    assert f[UTG]["limp_fold_opp"] is None, f[UTG]["limp_fold_opp"]
+    assert f[MP]["limp_fold_opp"] is None, f[MP]["limp_fold_opp"]
+
+
+def test_a_blind_is_not_a_limper_even_though_its_chips_are_in():
+    """SB completing and BB checking are posted money, not a limp. UTG raises
+    to 3 and the blinds answer -- which is the defend pair, not this."""
+    f = _flags(_hand({UTG: [3.0], SB: [3.0], BB: [3.0]}))
+    assert f[SB]["limp_fold_opp"] is None, f[SB]["limp_fold_opp"]
+    assert f[BB]["limp_fold_opp"] is None, f[BB]["limp_fold_opp"]
+    assert f[BB]["defend_bb_opp"] == 1

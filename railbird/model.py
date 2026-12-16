@@ -246,6 +246,45 @@ class SeatCommitment:
     # has a single step. Empty on a record parsed before the trajectory was
     # kept, which is why every reader of it falls back to the totals.
     steps: list[Step] = field(default_factory=list)
+    # --- diagnostics, recorded and not acted on (see commitments.reconstruct)
+    # The largest chip amount read on the felt in FRONT of this seat during
+    # the span, and how many frames gave one. An independent reading of the
+    # same quantity `amount` estimates: bets.py reads the white "N BB" label
+    # beside the seat, which shares no pixels with the stack text. Unlike
+    # `amount` it includes any blind this seat posted before the span opened.
+    # None means the label was never read, which is not "the seat bet
+    # nothing".
+    chips: float | None = None
+    chips_reads: int = 0
+    # Reads at or below BLANK -- an empty plate, not a short stack -- and
+    # the commitment measured over the reads BEFORE the first of them. A
+    # seat that stands up has its plate collapse to nothing and the fall is
+    # read as a shove; what it actually put in is what it put in while it
+    # still had chips in front of it. Distinct from `amount_live`, which
+    # cuts at the plate going dark and was measured to cost more hands than
+    # it wins when applied to every seat: this one applies only to a seat
+    # whose stack was read EMPTY, which is a thing a stack cannot be while
+    # the seat is still playing.
+    blank_reads: int = 0
+    amount_before_blank: float | None = None
+    # The shape of the raw series `amount` came out of: the first read, the
+    # last one, and how many reads agree with the FLOOR -- the lowest value
+    # the monotone walk settled on, which is `opening_read - amount`.
+    # `monotone` keeps a running minimum and discards everything above it,
+    # so one read low enough to survive the spike filter sets the floor and
+    # throws away every genuine value after it. A floor one or two reads
+    # support, with later reads far above it, is that; a floor dozens of
+    # reads support is a stack that really fell.
+    opening_read: float | None = None
+    last_read: float | None = None
+    floor_support: int = 0
+    # `amount` recomputed over the reads up to the last frame this seat was
+    # SEEN holding cards. A seat that stands up or sits out mid-hand has its
+    # plate collapse to zero, which the stack channel reads as a shove, and
+    # the collapse happens after the cards are gone. None when the plate was
+    # never judged, so there is nothing to cut at.
+    amount_live: float | None = None
+    live_reads: int = 0
 
 
 @dataclass
@@ -335,6 +374,49 @@ class Commitments:
     # is the first of them, kept because one is the common case.
     capped_seat: int | None = None
     capped_seats: list[int] = field(default_factory=list)
+    # Dealt seats the money channel could not measure at all: fewer than two
+    # stack reads inside the span, so no fall could be seen whatever they
+    # did. Distinct from a seat read repeatedly and seen to put nothing in,
+    # which is a fact about the hand rather than a hole in the reading, and
+    # distinct again from a seat with no SeatCommitment -- most seats fold
+    # preflop having committed nothing, and that is not a miss.
+    unread: list[int] = field(default_factory=list)
+    # How much every dealt seat's stack fell BEFORE the located deal, summed.
+    # That money is attributed to the hand before, which is the whole point
+    # of locating the deal -- but a deal located one frame late takes this
+    # hand's first action with it, and the hand then comes up short by
+    # exactly that. Recorded so the two cases can be told apart.
+    pre_deal_fall: float = 0.0
+    # Seats read still holding cards on the first frame that shows a board.
+    # Not a reading of the money: it is a constraint ON it. A seat that sees
+    # the flop has matched the last preflop level by the rules of the game,
+    # whatever its stack was read to do, so a seat in here with no
+    # commitment is money the channel missed rather than money nobody put
+    # in. Empty on a hand that never reached a flop.
+    at_flop: list[int] = field(default_factory=list)
+    # Dealt seats whose FIRST stack read lands well after the span opens.
+    # The fall is measured from a seat's first read, so a seat first read
+    # once its chips are already out shows no fall at all: it is counted as
+    # having put nothing in, its series is clean, and `unread` does not name
+    # it because it was read plenty -- just late. The hand is then short by
+    # that seat's whole commitment, and nothing else about it looks wrong.
+    late_open: list[int] = field(default_factory=list)
+    # Seats in for more than the pot ever held, recorded whether or not
+    # `_cap` managed to put them back. `capped_seats` names only the ones a
+    # repair succeeded on, so without this there is no way to ask why the
+    # overshooting hands were refused.
+    over_seats: list[int] = field(default_factory=list)
+    # How many frames of this record show a three-card board, and the most
+    # board cards it ever showed. A hand checked against "the caption on the
+    # first frame showing a flop" is checked against a street this record
+    # may have joined LATE: if the flop's betting was already swept when the
+    # first flop frame was read, that caption holds flop money as well as
+    # preflop money, the target is too high by a whole street, and the hand
+    # comes up short by about the size of the pot it is being checked
+    # against. A record that holds only a frame or two of flop is the shape
+    # that says so.
+    flop_frames: int = 0
+    board_max: int = 0
     gap: float | None = None      # pot_target - (pot_base or dead) - total
     trusted: bool = False
     raises: int = 0               # voluntary rungs above one big blind
