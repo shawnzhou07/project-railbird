@@ -4281,3 +4281,29 @@ Open, in order of what the census says is left: the 215 multi-candidate
 records (hostile to any vote), the 57 two-deal records (a boundary problem,
 not a button one), 22 records where the disc was never read after the deal at
 all (a detector problem).
+
+### 41.8 Why 41.4 bought nothing: it was aimed at three records
+
+The last census run (e6b030a, i.e. WITH the split floor, same frozen 70) says
+what the A/B could not. The one-seat family -- records refused although the
+disc was never contradicted -- fell from ~78 of 303 to 60 of 291, and in all
+but THREE of those 60 the post-deal SPAN itself is under sixteen frames,
+mostly one to twelve. So the leg that refuses them is "the span covers two
+seconds", not "two reads agree", and the rarely-legible disc the change was
+built for is three records out of three hundred.
+
+That is the whole explanation of 41.6's null result, and it also says where
+this fault actually lives. A record whose span after the deal is four frames
+long is a record that is almost entirely PRE-deal: the cards go out at its
+very end. That is a boundary sitting too early, not a button misread, and the
+same reading applies to the 55 two-deal pairs from the other direction. The
+residue of the button audit is mostly boundary-shaped.
+
+What remains that is genuinely about the disc: 70 records where it was read
+in two to six different seats after the deal and never held one for sixteen
+frames, and 20 where it was never read after the deal at all. The first is
+hostile to a vote (41.6), the second is a detector question.
+
+So the button audit is done as a rules problem. The next move on it is either
+`hand_boundaries` -- which belongs with the ingest work, not here -- or the
+disc detector in `seats.py`.
