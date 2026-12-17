@@ -55,15 +55,27 @@ def hands(path: Path):
 
 
 def replayed(path, fps=8.0):
-    """Hands as the checkout's own tracker builds them, in artifact shape."""
+    """Hands as the checkout's own tracker builds them, in artifact shape.
+
+    Through `track`, not `table_sessions` + `build_hands`, and that is the
+    whole of the difference between this census and the database: `track`
+    also runs `stitch.rejoin_within`, the within-recording rejoin, which
+    closes the seams `SESSION_GAP_S` opens where the window detector merely
+    lost a table for a few seconds. Without it every such seam stays open and
+    both edge records keep their begins-before / ends-after fault, so this
+    script reported FEWER clean hands than the same code produces on a
+    rebuild -- 3,991 against 6,912 on one corpus. The before-and-after
+    comparisons it was used for are unaffected, since both sides were
+    measured the same way, but the absolute level was wrong.
+    """
     from railbird.replay import load as load_notes
-    from railbird.tracker import build_hands, table_sessions
+    from railbird.tracker import track
 
     states, report = load_notes(str(path))
     print(report.summary())
-    for session in table_sessions(states, video_id="census", fps=fps):
-        for hand in build_hands(session, fps=fps):
-            yield hand.to_dict()
+    _, hands = track(states, video_id="census", fps=fps)
+    for hand in hands:
+        yield hand.to_dict()
 
 
 def main(args, fps=8.0):
