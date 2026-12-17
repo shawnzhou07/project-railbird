@@ -4307,3 +4307,93 @@ hostile to a vote (41.6), the second is a detector question.
 So the button audit is done as a rules problem. The next move on it is either
 `hand_boundaries` -- which belongs with the ingest work, not here -- or the
 disc detector in `seats.py`.
+
+## 42. A stack that grows is a hand that ended (2026-12-17)
+
+The money channel refuses about a third of flag-free hands for summing to
+MORE than the pot caption. Nine measurement rounds went at it from the seats'
+side and every one of them failed; this one came from the records' side and
+is the biggest single gain on clean hands in the thread: **3,257 -> 3,991**,
+measured by `clean_census.py` replaying the same 74 artifacts with and
+without the change.
+
+### 42.1 What it is
+
+`tracker.hand_boundaries` had four signals -- the button, the board, the
+lit-seat count and the pot -- and none of them reads the STACKS. A seat's
+stack can only FALL while a hand is being played: chips leave it for the
+middle and nothing comes back until a pot is awarded. So a stack seen to grow,
+and hold the higher value, is a hand that has just ended.
+
+Every way a stack can grow is a between-hands event, which is what makes it
+safe to believe as a boundary: a pot won, a top-up (GG will not allow one
+mid-hand), or a different player taking the chair. None can happen while
+cards are out, so a boundary at a rise cannot land inside a hand.
+
+`_risen` believes a rise the way the board clearing is believed, because the
+failure mode is the same -- a misread pops straight back. The higher value
+must be corroborated by a later read, nothing inside `STACK_HOLD_S` may fall
+back to the level it came from, and reads are compared to the running MINIMUM
+rather than to the neighbouring frame. `RISE_TOL = 0.02` keeps the big-stack
+case honest: 100 BB read as 101 is a damaged glyph, not a pot. An unread
+frame is left as a gap and stepped over rather than carried forward, unlike
+the board and the lit count -- those are carried because a missing reading
+there reads as a positive statement (empty felt, nobody holding cards) and a
+stack has no such default.
+
+### 42.2 What pointed at it
+
+The strongest discriminator found in nine rounds. Overshooting hands carry a
+rise in some seat's series on 77% of hands against 40% of the hands that
+reconcile and 23% of those that come up short; they have three or more seats
+paying on 69% against 26%; and they hold a median 68 frames of their own flop
+against 107.
+
+Note the argument that is NOT load-bearing, having been stated wrongly once:
+"two seats grew, so two pots were awarded, so two hands" is false. A split
+pot grows two stacks in one award. The signal rests only on the rule in 42.1.
+
+### 42.3 Trimming the MONEY at the rise: measured and refused
+
+The obvious repair is to charge a seat only what it had committed before its
+own stack grew (`SeatCommitment.amount_before_rise`). Scored over 72
+recordings it wins 6 flag-free hands and costs 229; applied only to a seat the
+pot already calls impossible, 3 against 54. Both reconcile fewer hands than
+reading the fall as it stands. **Do not rebuild it.** The arithmetic says why:
+the pot target is read over the same frames, so trimming the seats while the
+target still spans both hands leaves the hand SHORT instead of over. The
+record has to be cut, not the money.
+
+### 42.4 Where the cut goes, and the placement that was reverted
+
+At the rise, the ended hand loses the frames showing its pot being awarded.
+That costs something real and it is recorded rather than hidden: "players
+still holding cards with no showdown" goes from 1.1% of hands to 10.4%. For a
+hand that never saw a flop, the award caption is also the only reading of the
+pot it ever gets (`commitments._final_target`).
+
+Returning the CORROBORATING read instead was built to fix that, measured, and
+REVERTED (685b7f2, undone in 3f86715). It made the fault it aimed at WORSE,
+10.4% -> 13.5%, and cost 117 clean hands (3,991 -> 3,874). The reason rules
+out the whole family of placements taken from the stack series: a plate goes
+unread for long stretches, so "one read later" is not one frame later, and
+the boundary lands past the NEXT DEAL -- the record then holds its own hand's
+end plus the next hand's deal, which is the same fault from the other side.
+One event early, or two events late, with no read in between.
+
+If the ended hand is to keep its award, the fix belongs in where a candidate
+SLIDES to. The empty-felt rule walks a candidate BACKWARD to the sweep before
+it, which is right for a button read recognised late and wrong for a pot
+award, since an award already sits at the sweep. That is a change to the
+placement rule, not to which read the candidate is taken from.
+
+### 42.5 Method, which cost an almost-revert
+
+**Measure a tracker change against its own PARENT over the same files.** The
+first reading of this change compared 3,835 clean against the 3,850 from the
+last corpus rebuild and called it a regression. It was not a comparison: a
+`railbird ingest` was running on the same machine throughout, and the corpus
+gained artifacts and thousands of hands between the two measurements. Against
+its own parent on the same glob the change wins by 578, and over a frozen
+copy of the corpus -- the only way to A/B while an ingest is writing -- by
+734.
