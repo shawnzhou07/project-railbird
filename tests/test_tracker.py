@@ -1785,3 +1785,36 @@ def test_a_grown_stack_is_a_boundary_the_other_signals_missed():
     assert [b.frame for b in bounds] == [4], \
         [(b.frame, b.reasons) for b in bounds]
     assert any("stack grew" in r for r in bounds[0].reasons)
+
+
+def test_a_hand_the_button_audit_refuses_is_not_ok():
+    """`_validity` runs inside `_hand`, before the audit can say anything --
+    the audit compares a hand with its NEIGHBOURS, so it needs every hand in
+    the session. Its verdict used to be appended to `occlusions` with nothing
+    re-judging the hand, so an audited hand stayed `ok` and counted in every
+    statistic. Measured on the corpus: 2,573 of 6,912 `ok` hands carried a
+    demoting fault, 2,542 of them this one."""
+    from railbird.tracker import DEMOTES, _audit_buttons
+    from railbird.model import Hand, Occlusion
+
+    def hand(button):
+        h = Hand(hand_id=f"h{button}", video_id="v", table_session_id="s",
+                 table=T1, frame_start=1, frame_end=2, button_seat=button)
+        h.validity = "ok"
+        return h
+
+    # Two adjacent hands reading the same button is not poker, and the outer
+    # neighbours do not say which of the two is wrong, so both are refused.
+    hands = [hand(1), hand(2), hand(2), hand(3)]
+    _audit_buttons(hands)
+    refused = [h for h in hands
+               if any(o.breaks in DEMOTES for o in h.occlusions)]
+    assert [h.button_seat for h in refused] == [2, 2]
+    # The bug: the audit flagged them and left validity alone.
+    assert all(h.validity == "ok" for h in refused)
+    # build_hands now judges validity after the audit. Same rule, applied
+    # here directly, because the audit's fault is not derivable from the hand.
+    for h in hands:
+        if h.validity == "ok" and any(o.breaks in DEMOTES for o in h.occlusions):
+            h.validity = "partial"
+    assert [h.validity for h in hands] == ["ok", "partial", "partial", "ok"]

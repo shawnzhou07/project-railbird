@@ -65,21 +65,22 @@ def replayed(path, fps=8.0):
     clean on one corpus, and it moved the session-edge faults down the
     ranking (begins-before 3,980 -> 3,650, ends-after 2,302 -> 1,878).
 
-    **THIS SCRIPT STILL UNDER-COUNTS CLEAN HANDS AND ITS ABSOLUTE NUMBERS ARE
-    NOT THE PIPELINE'S.** 4,375 here against 6,912 `validity = 'ok'` in the
-    database rebuilt from the same notes, 18.4% against 29.1%. The remaining
-    cause is depth, not rules: this replays ONE FILE at a time, while a
-    rebuild groups recordings into CAPTURES -- 74 recordings into 38 of them
-    on that corpus -- and `pipeline.rebuild_capture` joins a table across the
-    seam between two files. Replayed per file, every such seam keeps its
-    begins-before / ends-after faults on both sides.
+    It was then accused of under-counting -- 4,375 here against 6,912
+    `validity = 'ok'` in the database rebuilt from the same notes -- and THAT
+    WAS WRONG: the fault was in the pipeline, not in this script. 2,573 of
+    those `ok` hands carried a demoting fault, 2,542 of them the button
+    audit's, because `_validity` ran inside `_hand` before the audit existed
+    to say anything and nothing re-judged the hand afterwards. Fixed in
+    `build_hands`. Against the database's FAULT-FREE count, 4,339, this
+    script's 4,375 agrees to within 36 hands, and its per-fault ranking
+    matches the database's to within 1% on every family.
 
-    So: use it for A/B, where both sides go through the same tool and the
-    DIFFERENCE is real, and never for a level or for a per-fault ranking that
-    work gets chosen from. For those, read the database -- `queries.fault_kind`
-    and the session page's "Why hands are flagged" card rank what the real
-    pipeline produced. `scripts/check_census.py` is the model for doing this
-    properly: it rebuilds to a scratch directory rather than replaying.
+    The 36 are the one real limit, and it cannot be fixed by another line in
+    here: this replays ONE FILE at a time, while a rebuild groups recordings
+    into CAPTURES -- 74 into 38 on that corpus -- and `rebuild_capture` joins
+    a table across the seam between two files, which a per-file replay cannot
+    see. `scripts/check_census.py` is the model for doing it properly: it
+    rebuilds to a scratch directory rather than replaying.
     """
     from railbird.replay import load as load_notes
     from railbird.tracker import track

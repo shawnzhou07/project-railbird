@@ -1148,6 +1148,23 @@ def build_hands(session: TableSession, *,
     # own frames cannot show the pot being paid out -- the chips arrive after
     # the sweep, in the record that follows. See railbird/pots.py.
     pots_mod.attribute(hands)
+    # Judge validity LAST. `_validity` runs inside `_hand`, which is before
+    # the button audit exists to say anything: the audit compares a hand with
+    # its NEIGHBOURS, so it cannot run until every hand in the session is
+    # built. Its verdict was then appended to `occlusions` and nothing
+    # re-judged the hand, so a hand the audit refused stayed `ok` and counted
+    # in every statistic -- MEASURED on the corpus: 2,573 of 6,912 `ok` hands
+    # carry a demoting fault, 2,542 of them the button's. That is the whole
+    # of the gap between `validity = 'ok'` (6,912) and "no fault at all"
+    # (4,339), and the rule the user decided on 2026-12-12 is the latter.
+    #
+    # One pass over the finished occlusions rather than a second call to
+    # `_validity`, because the audit's fault is not derivable from the hand:
+    # it is a statement about the hand's neighbours.
+    for hand in hands:
+        if hand.validity == "ok" and any(o.breaks in DEMOTES
+                                         for o in hand.occlusions):
+            hand.validity = "partial"
     return hands
 
 
