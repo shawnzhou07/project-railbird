@@ -284,6 +284,19 @@ class Census:
         # MORE video, they are thinly-read long records and not short ones.
         self.width = collections.defaultdict(list)
         self.density = collections.defaultdict(list)
+        # Frames this hand's SESSION read the table twice, as a share of the
+        # session. A frame index is one sampled frame of the video, so one
+        # table cannot be read twice in it -- unless two WINDOWS were filed
+        # under the same table. `table_sessions` groups observations by
+        # `TableId.key()` over the whole video, so two windows whose titles
+        # are misread to the same identity interleave into one session, and
+        # the seats then alternate between two tables' stacks. That would
+        # charge several seats most of a stack inside a short record against
+        # a small pot, which is this population exactly -- and it predicts
+        # the DENSE reading the span block measured (4.2 frames per read on
+        # overshooting hands against 6.8 on reconciling ones), which nothing
+        # else here explains.
+        self.twice = collections.defaultdict(list)
 
     # ---- saving and merging ----------------------------------------
     #
@@ -332,7 +345,7 @@ class Census:
                             target[self._key(key)] += n
         return self
 
-    def add(self, c, nxt=None, recording="?", hand=None):
+    def add(self, c, nxt=None, recording="?", hand=None, doubled=None):
         """Tally one hand's commitments. `nxt` is the next record's, if any."""
         self.hands += 1
         base = c.dead if c.pot_base is None else c.pot_base
@@ -366,6 +379,8 @@ class Census:
         self.marks[landed]["hands"] += 1
         self.rooms[landed].append(room)
         self.by_recording[recording][landed] += 1
+        if doubled is not None:
+            self.twice[landed].append(doubled)
         if hand is not None:
             width = hand.frame_end - hand.frame_start
             reads = max((x.frames_read for x in c.seats), default=0)
@@ -652,6 +667,16 @@ class Census:
                 print(f"    {k:12} {len(g):5} hands  median span "
                       f"{g[len(g) // 2]:5}  deciles {w}")
                 print(f"    {'':12} {'':5}        per read   deciles {d}")
+        print("  share of the session's frames that read the table TWICE "
+              "(two windows filed as one table), by outcome:")
+        for k in LANDED:
+            g = sorted(self.twice[k])
+            if len(g) >= 10:
+                print(f"    {k:12} {len(g):5} hands  median "
+                      f"{g[len(g) // 2]:.3f}  any at all "
+                      f"{100 * sum(1 for v in g if v > 0) / len(g):5.1f}%"
+                      f"  deciles " + " ".join(
+                          f"{g[len(g) * i // 10]:.2f}" for i in range(1, 10)))
         print("  seats seen to GROW and hold it, by how the hand landed:")
         for k in LANDED:
             row = self.rose[k]
@@ -697,15 +722,24 @@ def walk(paths, fps):
             print(f"{path}: no frames", file=sys.stderr)
             continue
         video_id = os.path.basename(path).split(".")[0]
-        _, built = track(states, video_id, fps=fps)
+        sessions, built = track(states, video_id, fps=fps)
+        # Per session: what share of its frames it read the table in more
+        # than once. See Census.twice.
+        doubled = {}
+        for ts in sessions:
+            seen = collections.Counter(o.frame for o in ts.observations)
+            doubled[ts.table_session_id] = (
+                sum(1 for n in seen.values() if n > 1) / len(seen)
+                if seen else 0.0)
         for i, hand in enumerate(built):
             c = hand.commitments
             if c is None or c.pot_target is None or not c.seats:
                 continue
             nxt = built[i + 1].commitments if i + 1 < len(built) else None
-            every.add(c, nxt, video_id, hand)
+            twice = doubled.get(hand.table_session_id)
+            every.add(c, nxt, video_id, hand, twice)
             if hand.validity == "ok":
-                clean.add(c, nxt, video_id, hand)
+                clean.add(c, nxt, video_id, hand, twice)
         clean.recordings += 1
         every.recordings += 1
         # To stderr and flushed, so a run stopped at a time limit still says
