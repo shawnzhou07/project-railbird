@@ -404,6 +404,7 @@ def table_sessions(states: list[FrameState], video_id: str,
     sessions: list[TableSession] = []
     for obs in by_key.values():
         obs.sort(key=lambda o: o.frame)
+        obs = _one_per_frame(obs)
         run: list[Observation] = []
         for o in obs:
             if run and o.frame - run[-1].frame > gap:
@@ -414,6 +415,51 @@ def table_sessions(states: list[FrameState], video_id: str,
             sessions.append(_session(run, video_id))
     sessions.sort(key=lambda s: (s.frame_start, s.table.key()))
     return sessions
+
+
+def _one_per_frame(obs: list[Observation]) -> list[Observation]:
+    """One reading per frame: the same table can be drawn in two windows.
+
+    GG lets a table be open twice -- a second window on the same table, or a
+    window left behind when the table was reopened elsewhere -- and
+    `table_sessions` groups by the table's identity, so both windows' readings
+    of one frame land in one session with the SAME frame index.
+
+    That is not a harmless duplicate. `build_hands` cuts a group wherever an
+    observation's frame is a boundary, and it tested every observation, so the
+    second reading of a boundary frame opened a SECOND group: a one-frame
+    phantom hand whose frame_start is the real hand's. `hand_id` is
+    (video, table session, frame_start), so the two collided, and the loader's
+    `INSERT OR REPLACE INTO hands` silently kept one row while BOTH hands'
+    occlusion rows piled under its id -- which is how a hand with no fault of
+    its own came back `ok` carrying its twin's.
+
+    MEASURED on the corpus 2026-12-17: 357 of 23,773 hands, all in one
+    recording, every pair sharing a frame_start, every pair one real hand and
+    one of a single frame, and all 35 of the `ok` hands carrying a demoting
+    fault were such a pair.
+
+    Which reading to keep is decided by what the window shows, not by its slot:
+    a window cut off at the capture edge loses plates and cards (docs/capture.md),
+    so an unclipped reading wins, then the one that read more stacks, more
+    seats, and a pot.
+    """
+    out: list[Observation] = []
+    for o in obs:
+        if out and out[-1].frame == o.frame:
+            if _read_more(o) > _read_more(out[-1]):
+                out[-1] = o
+            continue
+        out.append(o)
+    return out
+
+
+def _read_more(o: Observation) -> tuple:
+    t = o.table
+    return (not t.clipped,
+            sum(1 for s in t.seats if s.stack is not None),
+            len(t.seats),
+            t.pot is not None)
 
 
 def _session(run: list[Observation], video_id: str) -> TableSession:

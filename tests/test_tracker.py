@@ -1818,3 +1818,48 @@ def test_a_hand_the_button_audit_refuses_is_not_ok():
         if h.validity == "ok" and any(o.breaks in DEMOTES for o in h.occlusions):
             h.validity = "partial"
     assert [h.validity for h in hands] == ["ok", "partial", "partial", "ok"]
+
+
+def test_a_table_drawn_in_two_windows_is_one_hand_not_two():
+    """Two windows on one table share a frame index, and that collided ids.
+
+    `table_sessions` groups by the table's identity, so a table open in two
+    windows put two readings of every frame into one session. `build_hands`
+    cut on every observation whose frame was a boundary, so the second reading
+    of a boundary frame opened a one-frame phantom hand starting where the real
+    one starts -- and `hand_id` is (video, session, frame_start), so the two
+    hands got the same id. 357 of 23,773 hands on the corpus.
+    """
+    import dataclasses as dc
+
+    def states(windows: int):
+        out = []
+        for f in range(1, 41):
+            t = _table(T1, board=FLOP if f % 20 >= 10 else [], pot=3.0,
+                       dealer=1 if f < 21 else 2,
+                       seats=[_seat(1, "aa", 100.0, lit=True),
+                              _seat(2, "bb", 100.0, lit=True)])
+            tables = [t]
+            if windows == 2:
+                # The second window is cut off at the capture edge, so it is
+                # the worse reading of the two and must lose.
+                tables.append(dc.replace(t, slot=1, clipped=("right",),
+                                         seats=[], pot=None))
+            out.append(FrameState(frame_index=f, width=100, height=100,
+                                  tables=tables))
+        return out
+
+    def hands(windows):
+        return [h for s in table_sessions(states(windows), "v")
+                for h in build_hands(s)]
+
+    one, two = hands(1), hands(2)
+    # The second window changes nothing: same hands, same spans, no phantom.
+    assert len(one) > 1
+    assert ([(h.frame_start, h.frame_end) for h in two]
+            == [(h.frame_start, h.frame_end) for h in one])
+    assert len({h.hand_id for h in two}) == len(two)
+    # The unclipped window is the one kept.
+    for s in table_sessions(states(2), "v"):
+        assert [o.table.slot for o in s.observations] == [0] * len(s.observations)
+    print("two windows, one table   ok (one hand, one id)")

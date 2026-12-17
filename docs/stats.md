@@ -4467,3 +4467,58 @@ in place of its stack would produce, and `SeatCommitment.chips` cannot test it
 chips were read at" measuring 0.2% is a statement about the label's read rate
 and not about the hypothesis. Deciding it needs the frames, which means
 evidence crops or a re-parse rather than a replay.
+
+## 44. One table, two windows: 357 hands sharing an id (2026-12-17)
+
+Found while chasing two anomalies that turned out to be one bug. After the
+validity fix (section 43's round), the corpus loaded `23,773 hands` and the
+`hands` table held `23,416` — 357 short, the same number twice — and 35 hands
+were still `validity = 'ok'` while carrying a demoting fault.
+
+**Both are one cause.** GG lets a table be open in two windows at once, and
+`table_sessions` groups observations by the TABLE's identity, so both windows'
+readings of one frame land in the same session **with the same frame index**.
+`build_hands` cut a group wherever an observation's frame was a boundary and
+tested every observation, so the second reading of a boundary frame opened a
+second group: a one-frame phantom hand whose `frame_start` is the real hand's.
+`hand_id` is `sha1(video_id, table_session_id, frame_start)` — so the phantom
+and the real hand got the SAME id.
+
+Downstream, `db/load.py` upserts `hands` on that primary key and inserts
+`occlusions` rows plainly, so one row survived with whichever validity loaded
+last while BOTH hands' faults piled under its id. That is how a hand with
+nothing wrong with it came back `ok` carrying its twin's `incomplete record`.
+
+Measured on the corpus before the fix:
+
+    duplicated ids            357   (of 23,773 hands)
+    extra rows                357
+    all in one recording      ce5375402ccd65cd
+    pairs sharing frame_start 357 of 357
+    pairs with one one-frame hand  357 of 357
+    pairs with consecutive hand_no 357 of 357
+    the 35 `ok`-with-a-fault hands that are such a pair:  35 of 35
+
+So every duplicate had the predicted shape, and the 35 are a strict subset.
+
+**Fixed in `tracker._one_per_frame`:** one reading per frame per session. Which
+reading survives is decided by what the window shows and not by its slot — a
+window cut off at the capture edge loses plates and cards (docs/capture.md), so
+an unclipped reading wins, then the one that read more stacks, more seats, and
+a pot. A synthetic test draws one table in two windows across a boundary and
+asserts the hands and their spans are identical to the one-window parse, with
+unique ids; it fails against the parent.
+
+**`load_hands` now returns the number of ROWS written** rather than the records
+offered. Counting the records reported a total the table does not hold, with
+nothing to say where the difference went — the loader could not have surfaced
+this, and now it would.
+
+Two things this does NOT say. It is not the "two windows filled one table
+session" hypothesis the overshoot census tested and found flat zero (section
+43): that asked whether a session's spans came from two windows and was
+measured per hand, which is blind to two readings of the same frame. And the
+duplicate readings were doubling the per-frame series feeding the money and
+action channels on that recording — `actions sampled at 34 frames over 25` is
+its signature — so anything measured on `ce5375402ccd65cd` before this fix is
+suspect, and that recording is recent (the `new4` batch).
