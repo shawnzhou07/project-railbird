@@ -4397,3 +4397,73 @@ gained artifacts and thousands of hands between the two measurements. Against
 its own parent on the same glob the change wins by 578, and over a frozen
 copy of the corpus -- the only way to A/B while an ingest is writing -- by
 734.
+
+## 43. What the overshoot is not, after eleven rounds (2026-12-17)
+
+Section 42's boundary work bought 734 clean hands and did NOT move the money.
+Measured over a frozen copy of the corpus, 74 artifacts: 1,149 of 3,284
+flag-free hands with a pot target reconcile (35.0%) and **1,557 still
+overshoot, at a median 245.20 BB**. It remains the top block on every preflop
+statistic. This section is the list of what it is not, so none of it is
+measured a second time.
+
+### 43.1 The shape, which every candidate has to fit
+
+- three or more seats paying on 59% of them, against 23% of the hands that
+  reconcile;
+- each impossible seat charged a median 78% of its opening stack (the floor
+  sits at 0.22 of the opening read, and the bottom four deciles are under
+  0.08 -- bet-sized, not stack-sized);
+- against a median 3.90 BB of room in the pot;
+- in a record spanning a median 165 frames against 316, with a similar NUMBER
+  of readings (about 40 either way);
+- holding a median 70 frames of its own flop against 105;
+- checked against the award caption, not the flop's, on 76% against 56%;
+- containing a stack seen to grow and hold on 63%, against 29%.
+
+Several players each losing four fifths of a stack inside twenty seconds, for
+a pot worth four big blinds, is not poker and not one misread digit.
+
+### 43.2 Refuted this round, with numbers
+
+- **A target with no room in it.** Real but small: 9.4% of overshooting hands
+  against 1.7% of reconciling ones. The award caption standing in the next
+  record's pre-deal frames is not the repair either -- `pre_deal_pots` is only
+  recorded where a deal was located, 68% of these have no deal caption, so the
+  test fired on 4 of 140 and reconciled none.
+- **The whole ring read one chair along.** 0 of 1,557 hands have every
+  impossible seat sitting on its neighbour's stack in the same direction. The
+  per-seat figures invite the opposite conclusion and must not be trusted: the
+  floor is the next seat's opening stack on 4.4% and the previous seat's on
+  4.6% against 10.7% for ANY other seat, but the median hand has three paying
+  seats, so both "others" ARE the neighbours.
+- **A few bad recordings.** The top 3 of 37 hold 30% of it and the top 10 hold
+  54%; every recording has some. The per-recording table is bimodal -- one
+  band at 70-95% over with 3-15% reconciling, another at 14-35% over with
+  50-82% -- and the bad band is not the small recordings (two of the largest,
+  540 and 449 hands, sit at 78.0% and 74.4%).
+- **Trimming the money at a stack rise.** 4 wins against 204 costs; 0 against
+  56 when applied only to seats the pot calls impossible. See 42.3.
+- **Thinly-read long records.** Inverted: these are the SHORT records, 165
+  frames against 316, read once per 4.2 frames against 6.8. The thin-reading
+  tail is not where the overshoot lives -- its top decile is 14.5 frames per
+  read against 14.2 for hands that reconcile. Capture sparseness is not the
+  explanation.
+- **Two windows filed under one table.** The density gap made this the only
+  candidate that PREDICTED a doubled reading rate rather than merely
+  coexisting with it, and it is flat zero: no outcome has a single hand whose
+  session read its table twice in one frame, verified a second time straight
+  off the notes over the three worst recordings. The density is not a doubling
+  at all -- the read COUNT is about 40 either way and it is the span that
+  halves.
+
+### 43.3 Where it has to go next
+
+Every lead the stored notes can answer is now spent. What is left is a
+question about pixels: for roughly half the impossible seats the floor is
+bet-sized rather than stack-sized, which is what reading a seat's CHIPS label
+in place of its stack would produce, and `SeatCommitment.chips` cannot test it
+-- the label is read on only 19% of seats, so "the floor is what this seat's
+chips were read at" measuring 0.2% is a statement about the label's read rate
+and not about the hypothesis. Deciding it needs the frames, which means
+evidence crops or a re-parse rather than a replay.
