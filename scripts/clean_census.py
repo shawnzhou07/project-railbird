@@ -57,16 +57,29 @@ def hands(path: Path):
 def replayed(path, fps=8.0):
     """Hands as the checkout's own tracker builds them, in artifact shape.
 
-    Through `track`, not `table_sessions` + `build_hands`, and that is the
-    whole of the difference between this census and the database: `track`
-    also runs `stitch.rejoin_within`, the within-recording rejoin, which
-    closes the seams `SESSION_GAP_S` opens where the window detector merely
-    lost a table for a few seconds. Without it every such seam stays open and
-    both edge records keep their begins-before / ends-after fault, so this
-    script reported FEWER clean hands than the same code produces on a
-    rebuild -- 3,991 against 6,912 on one corpus. The before-and-after
-    comparisons it was used for are unaffected, since both sides were
-    measured the same way, but the absolute level was wrong.
+    Through `track`, not `table_sessions` + `build_hands`. `track` also runs
+    `stitch.rejoin_within`, the within-recording rejoin, which closes the
+    seams `SESSION_GAP_S` opens where the window detector merely lost a table
+    for a few seconds. Without it every such seam stays open and both edge
+    records keep their begins-before / ends-after fault. Worth 3,991 -> 4,375
+    clean on one corpus, and it moved the session-edge faults down the
+    ranking (begins-before 3,980 -> 3,650, ends-after 2,302 -> 1,878).
+
+    **THIS SCRIPT STILL UNDER-COUNTS CLEAN HANDS AND ITS ABSOLUTE NUMBERS ARE
+    NOT THE PIPELINE'S.** 4,375 here against 6,912 `validity = 'ok'` in the
+    database rebuilt from the same notes, 18.4% against 29.1%. The remaining
+    cause is depth, not rules: this replays ONE FILE at a time, while a
+    rebuild groups recordings into CAPTURES -- 74 recordings into 38 of them
+    on that corpus -- and `pipeline.rebuild_capture` joins a table across the
+    seam between two files. Replayed per file, every such seam keeps its
+    begins-before / ends-after faults on both sides.
+
+    So: use it for A/B, where both sides go through the same tool and the
+    DIFFERENCE is real, and never for a level or for a per-fault ranking that
+    work gets chosen from. For those, read the database -- `queries.fault_kind`
+    and the session page's "Why hands are flagged" card rank what the real
+    pipeline produced. `scripts/check_census.py` is the model for doing this
+    properly: it rebuilds to a scratch directory rather than replaying.
     """
     from railbird.replay import load as load_notes
     from railbird.tracker import track
