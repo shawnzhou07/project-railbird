@@ -271,6 +271,19 @@ class Census:
         # every seat's next-hand money at once -- the shape of the 35% of
         # overshooting hands with three or more impossible seats.
         self.rose = collections.defaultdict(collections.Counter)
+        # How WIDE the record is against how often the table was actually
+        # read inside it. A frame index counts SAMPLED frames at the table,
+        # so a window that goes unread for long stretches gives a record
+        # spanning minutes of play out of a handful of readings. The money
+        # is a seat's FIRST read minus its last, so a record covering
+        # several hands charges this one every seat's whole decline across
+        # all of them -- which is the shape of these hands: many seats
+        # paying, each charged most of its stack, against a pot caption
+        # worth a few big blinds. Overshooting hands hold LESS flop than
+        # reconciling ones (70 frames against 105), so if they also span
+        # MORE video, they are thinly-read long records and not short ones.
+        self.width = collections.defaultdict(list)
+        self.density = collections.defaultdict(list)
 
     # ---- saving and merging ----------------------------------------
     #
@@ -319,7 +332,7 @@ class Census:
                             target[self._key(key)] += n
         return self
 
-    def add(self, c, nxt=None, recording="?"):
+    def add(self, c, nxt=None, recording="?", hand=None):
         """Tally one hand's commitments. `nxt` is the next record's, if any."""
         self.hands += 1
         base = c.dead if c.pot_base is None else c.pot_base
@@ -353,6 +366,12 @@ class Census:
         self.marks[landed]["hands"] += 1
         self.rooms[landed].append(room)
         self.by_recording[recording][landed] += 1
+        if hand is not None:
+            width = hand.frame_end - hand.frame_start
+            reads = max((x.frames_read for x in c.seats), default=0)
+            self.width[landed].append(width)
+            if reads:
+                self.density[landed].append(width / reads)
         risen = [x for x in c.seats if x.rise_frame is not None]
         self.rose[landed][min(len(risen), 3)] += 1
         if len(risen) > 1:
@@ -623,6 +642,16 @@ class Census:
             if n:
                 print(f"    {k:12} " + "  ".join(
                     f"{name} {100 * v / n:.0f}%" for name, v in row.items()))
+        print("  frames the record SPANS, and frames per stack read inside "
+              "it, by outcome:")
+        for k in LANDED:
+            w = _deciles(self.width[k], "{:.0f}")
+            d = _deciles(self.density[k], "{:.1f}")
+            g = sorted(self.width[k])
+            if w:
+                print(f"    {k:12} {len(g):5} hands  median span "
+                      f"{g[len(g) // 2]:5}  deciles {w}")
+                print(f"    {'':12} {'':5}        per read   deciles {d}")
         print("  seats seen to GROW and hold it, by how the hand landed:")
         for k in LANDED:
             row = self.rose[k]
@@ -674,9 +703,9 @@ def walk(paths, fps):
             if c is None or c.pot_target is None or not c.seats:
                 continue
             nxt = built[i + 1].commitments if i + 1 < len(built) else None
-            every.add(c, nxt, video_id)
+            every.add(c, nxt, video_id, hand)
             if hand.validity == "ok":
-                clean.add(c, nxt, video_id)
+                clean.add(c, nxt, video_id, hand)
         clean.recordings += 1
         every.recordings += 1
         # To stderr and flushed, so a run stopped at a time limit still says
