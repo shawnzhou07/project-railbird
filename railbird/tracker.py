@@ -581,17 +581,20 @@ def _risen(series: list[float | None], hold: int) -> list[int]:
     100 BB stack read as 101 is a damaged glyph, and a pot worth winning is
     a larger share of a stack than that.
 
-    The index returned is the CORROBORATING read, not the rise itself, and
-    that placement was measured. A record runs sweep to sweep, so the hand
-    that just ended owns the frames showing its pot being AWARDED: that
-    caption is the only reading of the pot a hand which never saw a flop
-    ever gets (`commitments._final_target`), and a record cut before its own
-    showdown reads as a hand that never ended. Cutting at the rise did
-    exactly that -- over 73 artifacts, "players still holding cards with no
-    showdown" went from 1.1% of hands to 10.0%, and the clean count rose
-    anyway (3257 -> 3835), so the signal was right and the placement was one
-    event early. One read later the award has been seen and the next deal
-    has not happened.
+    The index is the rise itself, and the one alternative was MEASURED AND
+    REVERTED (685b7f2, undone here). Returning the CORROBORATING read
+    instead was meant to leave the ended hand the frames showing its pot
+    being awarded, which cutting at the rise takes away -- "players still
+    holding cards with no showdown" is 1.1% of hands without this signal and
+    10.4% with it. One read later made that WORSE, 13.5%, and cost 117 clean
+    hands (3991 -> 3874, 74 artifacts, both sides over a frozen copy of the
+    corpus). The reason is the cadence: a plate often goes unread for a long
+    stretch, so "one read later" is not one frame later, and the boundary
+    lands past the next deal -- a record then holds the end of its own hand
+    plus the deal of the next, which is the same fault from the other side.
+    The placement is not a tuning knob; if the ended hand is to keep its
+    award the fix belongs in where the candidate SLIDES to, not in which
+    read it is taken from.
     """
     out: list[int] = []
     floor: float | None = None
@@ -602,13 +605,10 @@ def _risen(series: list[float | None], hold: int) -> list[int]:
             floor = v
             continue
         if v > floor * (1 + RISE_TOL) and v > floor + STACK_TOL:
-            window = [(j, w) for j, w
-                      in enumerate(series[i + 1:i + 1 + hold], start=i + 1)
-                      if w is not None]
-            agrees = [j for j, w in window
-                      if abs(w - v) <= max(STACK_TOL, v * RISE_TOL)]
-            if agrees and not any(w <= floor + STACK_TOL for _, w in window):
-                out.append(agrees[0])
+            after = [w for w in series[i + 1:i + 1 + hold] if w is not None]
+            if (any(abs(w - v) <= max(STACK_TOL, v * RISE_TOL) for w in after)
+                    and not any(w <= floor + STACK_TOL for w in after)):
+                out.append(i)
                 floor = v
                 continue
         floor = min(floor, v)
