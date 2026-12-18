@@ -666,12 +666,6 @@ def position_label(p: int) -> str:
 # correctness one: splitting into nine buckets divides the rows by nine, so
 # most cells sit under their `min_n` and are greyed out. That is the same
 # rule every other number on the page obeys.
-POSITION_NOTE = (
-    "Over the hands whose button was corroborated by the hand before or after "
-    "it at the same table; a hand that contradicts its neighbour gets no "
-    "position and is counted below as unpositioned. Each bucket holds roughly "
-    "a ninth of the rows, so expect most cells to be greyed out for sample.")
-
 
 def tabs() -> list[dict]:
     """The battery, grouped the way PT4 groups it: one tab per street."""
@@ -1191,7 +1185,7 @@ def _battery(conn: sqlite3.Connection, subject: str, args: list,
         out_tabs.append({
             "key": t["key"], "label": t["label"],
             "note": t.get("note", ""),
-            "stats": [it.read(row) for it in t["stats"]],
+            "stats": [_served(it.read(row)) for it in t["stats"]],
             "blocked": [{"label": lbl, "reason": why} for lbl, why in t["blocked"]],
         })
     return {
@@ -1202,8 +1196,25 @@ def _battery(conn: sqlite3.Connection, subject: str, args: list,
         "tabs": out_tabs,
         "positions": _positions(conn, subject, args, max_seats,
                                 [it for it in items if it.kind == "rate"]),
-        "position_note": POSITION_NOTE,
     }
+
+
+def _served(stat: dict) -> dict:
+    """One statistic as the web app receives it: without its prose.
+
+    Every Rate, Count, Mean and Ratio in this module carries a `note` saying
+    how it is derived and what it refuses. That is the record of why the
+    number can be trusted and it stays here, but it came to ~96,000
+    characters over 149 rows, which is the whole payload of the stats page
+    several times over and had nowhere honest to go on screen.
+    docs/writing.md is explicit: explanation lives in docs/, not in the UI.
+
+    What a reader actually needs to judge a number travels with it anyway --
+    `k`, `n`, `min_n`, `readable` and `unobserved`. The tab-level note and
+    the `blocked` reasons are kept, because they are one sentence each and
+    say what a whole tab is over.
+    """
+    return {k: v for k, v in stat.items() if k != "note"}
 
 
 def _positions(conn: sqlite3.Connection, subject: str, args: list,
@@ -1215,7 +1226,7 @@ def _positions(conn: sqlite3.Connection, subject: str, args: list,
     changes meaning with position, which is the whole reason to split.
 
     Rows with no position are not dropped silently -- a hand whose button
-    could not be corroborated yields NULL here (see POSITION_NOTE), and how
+    could not be corroborated yields NULL here (see the comment above), and how
     many were set aside that way is reported alongside the buckets. It is the
     one number that says how much of this split's sample the button cost.
     """
@@ -1236,12 +1247,11 @@ def _positions(conn: sqlite3.Connection, subject: str, args: list,
     # not know about, and hiding it would hide the bug.
     order += sorted(p for p in by_pos if p is not None and p not in POSITION_SEQUENCE)
     return {
-        "note": POSITION_NOTE,
         "stats": [{"key": it.key, "label": it.label, "min_n": it.min_n}
                   for it in rates],
         "buckets": [{"position": p, "label": position_label(p),
                      "dealt": by_pos[p]["dealt"],
-                     "stats": [it.read(by_pos[p]) for it in rates]}
+                     "stats": [_served(it.read(by_pos[p])) for it in rates]}
                     for p in order],
         "unpositioned": (by_pos[None]["dealt"] if None in by_pos else 0),
     }

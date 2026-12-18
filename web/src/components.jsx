@@ -243,8 +243,11 @@ export function value(stat) {
 }
 
 // The sample caveat, as a tooltip rather than a line of prose under every
-// number. Says the same thing the old sub-lines said, for the stats where it
-// applies.
+// number.
+//
+// `note` here is only ever a hint written in `lib/pt4.js`, where our name
+// for a stat differs from PT4's. The server no longer sends each stat's
+// derivation (db/battery._served); it is in docs/stats.md.
 function tip(stat, note) {
   const bits = []
   if (note) bits.push(note)
@@ -289,7 +292,7 @@ export function PairGrid({ title, rows, by }) {
       <table className="pt4"><tbody>
         {rows.map((r) => {
           const s = r.key ? by[r.key] : null
-          const note = s ? [r.hint, s.note].filter(Boolean).join('\n\n') : null
+          const note = s ? r.hint : null
           return <Pair key={r.label} label={r.label} stat={s} note={note}
             why={r.key && !s ? 'This build of the server does not report it.' : r.why} />
         })}
@@ -322,7 +325,7 @@ function Matrix({ rows, by, positions }) {
           const i = r.key == null ? undefined : index.get(r.key)
           return (
             <tr key={r.label} className={s ? undefined : 'absent'}>
-              <th title={s ? tip(s, s.note) : `Not computed. ${r.why || ''}`}>{r.label}</th>
+              <th title={s ? tip(s) : `Not computed. ${r.why || ''}`}>{r.label}</th>
               <td className="num total">
                 {s ? <Val stat={s} /> : <span className="dim">—</span>}</td>
               {groups.map((g) => (
@@ -400,7 +403,7 @@ function Notes({ stats, tabSpec }) {
           <table className="pt4"><tbody>
             {counts.map((s) => (
               <tr key={s.key}>
-                <th title={s.note}>{s.label}</th>
+                <th>{s.label}</th>
                 <td className="num"><Val stat={s} /></td>
               </tr>
             ))}
@@ -497,7 +500,7 @@ function Header({ stats, by, subject }) {
         const s = h.key ? by[h.key] : null
         return (
           <span key={h.label} className="item"
-            title={s ? tip(s, s.note) : `Not computed. ${h.why || ''}`}>
+            title={s ? tip(s) : `Not computed. ${h.why || ''}`}>
             <em>{h.label}</em>
             {s ? <Val stat={s} /> : <span className="dim">—</span>}
           </span>

@@ -21,6 +21,8 @@ import os
 import re
 import shutil
 import sqlite3
+import subprocess
+from html import escape
 from pathlib import Path
 
 from fastapi import (FastAPI, File, Form, HTTPException, Request,
@@ -695,7 +697,62 @@ padding:3rem;max-width:40rem;margin:auto}code{background:#1a1d25;padding:
 <p>Then reload. For development with hot reload, run
 <code>npm run dev</code> in <code>web/</code> and open the port it prints —
 it proxies the API to this server.</p>
-<p>The API is up regardless: <a href="/api/sessions">/api/sessions</a>.</p>"""
+<p>The API is up regardless: <a href="/api/sessions">/api/sessions</a>.</p>
+<p>After that first install the server rebuilds the page itself whenever
+<code>web/src</code> changes, so a pull needs no second step.</p>"""
+
+BUILD_FAILED = """<!doctype html><title>railbird</title>
+<style>body{background:#12141a;color:#e6e9ef;font:15px/1.6 system-ui;
+padding:3rem;max-width:48rem;margin:auto}code{background:#1a1d25}
+pre{background:#1a1d25;padding:1rem;border-radius:6px;overflow:auto}</style>
+<h1>railbird</h1><p>The page is out of date and rebuilding it failed.</p>"""
+
+
+# Files a change to which means the bundle in web/dist is out of date.
+SOURCE_GLOBS = ("src/**/*", "index.html", "package.json", "vite.config.js")
+
+
+def _newest_source() -> float:
+    newest = 0.0
+    for pattern in SOURCE_GLOBS:
+        for f in (ROOT / "web").glob(pattern):
+            if f.is_file():
+                newest = max(newest, f.stat().st_mtime)
+    return newest
+
+
+def ensure_build() -> str | None:
+    """Rebuild web/dist when it is older than web/src. Returns an error, or None.
+
+    `web/dist` is gitignored, so a `git pull` moves the source and leaves the
+    served bundle exactly where it was. There is nothing on screen to say so,
+    and the page then looks like the one from several commits ago -- which has
+    now twice been read as the current page and reviewed as if it were. A
+    stale front end is not something a person should have to notice.
+
+    Only when `web/node_modules` is already there: a first `npm install` takes
+    minutes and is the one step that genuinely belongs to setting the repo up,
+    so a clean checkout still gets the instructions page below rather than a
+    silent multi-minute hang. The build itself is about a second and runs only
+    when a source file is actually newer.
+    """
+    web = ROOT / "web"
+    if not (web / "node_modules").is_dir() or not (web / "package.json").is_file():
+        return None
+    index = DIST / "index.html"
+    if index.is_file() and index.stat().st_mtime >= _newest_source():
+        return None
+    npm = shutil.which("npm")
+    if npm is None:
+        return "npm is not on PATH, so web/ could not be rebuilt."
+    try:
+        done = subprocess.run([npm, "run", "build"], cwd=web, timeout=300,
+                              capture_output=True, text=True)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return f"npm run build failed: {exc}"
+    if done.returncode != 0:
+        return "npm run build failed:\n" + (done.stderr or done.stdout)[-2000:]
+    return None
 
 
 @app.get("/{full_path:path}", response_class=HTMLResponse)
@@ -708,6 +765,13 @@ def spa(full_path: str):
     """
     if full_path.startswith("api/"):
         raise HTTPException(404, "no such endpoint")
+    # Only on a page request. An asset request is for a file the page it
+    # came from already named, and the build it came from has just run.
+    if not full_path or not (DIST / full_path).is_file():
+        failed = ensure_build()
+        if failed:
+            return HTMLResponse(BUILD_FAILED + f"<pre><code>{escape(failed)}"
+                                "</code></pre>", status_code=500)
     if DIST.is_dir():
         candidate = (DIST / full_path).resolve() if full_path else None
         if candidate and candidate.is_file() and \
