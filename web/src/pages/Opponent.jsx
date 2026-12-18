@@ -58,12 +58,11 @@ export default function Opponent() {
           {!!p.dealt_unknown && (
             <tr><th>Excluded as unknowable</th>
               <td>{p.dealt_unknown} <span className="dim">clean hands whose deal
-                was never observed, so "dealt in" cannot be told from "folded
-                before the first frame"</span></td></tr>
+                was never observed</span></td></tr>
           )}
         </tbody></table>
-        <p className="note">Clean hands only, with the denominator beside
-        each rate. {p.flagged} flagged hand(s) excluded.</p>
+        <p className="note">Clean hands only. {p.flagged} flagged
+        hand(s) excluded.</p>
       </section>
 
       <section className="card">
@@ -87,9 +86,7 @@ export default function Opponent() {
             {stats.excluded.not_dealt} where this seat was not dealt in or the
             deal was never observed, and{' '}
             {stats.excluded.other_table_size} at a table size other than{' '}
-            {stats.table_size_label}. Counted, never dropped — occlusion clusters
-            by table and seat, so unstated exclusions bias exactly the figures
-            these are for.</p>
+            {stats.table_size_label}.</p>
         )}
       </section>
 

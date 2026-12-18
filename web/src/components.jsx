@@ -195,16 +195,17 @@ export function StatCell({ stat }) {
 // band, a positional matrix preflop and a dense three-column grid postflop.
 // The mapping of our stats onto that layout is `lib/pt4.js`.
 //
-// The page this replaces printed every stat as a row with its whole
-// provenance note underneath it, which came to several thousand words of
-// prose around the numbers and made the numbers themselves hard to find.
-// None of that text is gone -- each one is the tooltip on its own label, and
-// the page-level notes are in the "How these numbers are made" disclosure at
-// the bottom of every tab. What changed is that it is no longer in the way.
+// Every stat's definition is the tooltip on its own label; the page-level
+// provenance is the "How these numbers are made" disclosure at the foot of
+// each tab. Neither is printed beside the numbers.
 // ---------------------------------------------------------------------
 
-// One value, in PT4's shape: `24 (26/123)` -- the rate with no percent sign,
-// then the counts behind it.
+// One value, in PT4's shape: `24% (26/123)` -- the rate, then the counts
+// behind it.
+//
+// PT4 itself drops the percent sign to save a character. These cells are
+// wider than PT4's, and a column holding `0.85`, `+30.3` and `33` side by
+// side needs the sign to say which is which.
 //
 // The counts are not decoration. Every number here is a sample proportion
 // over hundreds of hands, where VPIP needs ~800 opportunities to be worth
@@ -227,13 +228,15 @@ export function value(stat) {
       dim: !stat.readable,
     }
   }
+  // AF is a ratio of counts, routinely above 1, and a percent sign on it
+  // would read as a bug.
   if (stat.kind === 'ratio') {
     if (!stat.n) return { main: '—', sub: '(0)', dim: true }
     return { main: stat.value.toFixed(2), sub: `(${stat.k}/${stat.n})`, dim: !stat.readable }
   }
   if (!stat.n) return { main: '—', sub: '(0/0)', dim: true }
   return {
-    main: String(Math.round(stat.value)),
+    main: `${Math.round(stat.value)}%`,
     sub: `(${stat.k}/${stat.n})`,
     dim: !stat.readable,
   }
@@ -360,28 +363,24 @@ function columns(rows, n) {
   return out
 }
 
-// Everything the page used to say in prose, in one disclosure per tab.
-// Closed by default: it is provenance, read once, and it was drowning the
-// numbers it was there to qualify.
+// Provenance, folded away: what the numbers are over and what they exclude.
+//
+// The per-stat definitions that used to be listed here are gone. They are
+// still the `title` tooltip on each label, which is where a definition is
+// wanted -- beside the number -- rather than as a second copy of the page in
+// prose at the foot of it.
 function Notes({ stats, tabSpec }) {
   const counts = tabSpec ? tabSpec.stats.filter((s) => s.kind === 'count') : []
   return (
     <details className="prov">
       <summary>How these numbers are made</summary>
-      {!!tabSpec && !!tabSpec.note && <p className="note">{tabSpec.note}</p>}
       <p className="note">Beside each rate is <code>made /
       opportunities</code>. A value greys out below the sample it would need
       for a ±{Math.round(100 * stats.half_width)} point 95% interval.</p>
-      <p className="note"><strong>Lower bounds.</strong> {stats.caveat}</p>
-      <p className="note"><strong>Position.</strong> {stats.position_note}
-        {!!stats.positions.unpositioned && (
-          <> {stats.positions.unpositioned} seat-hand(s) carry no position and
-          are absent from the split.</>
-        )}</p>
-      <p className="note"><strong>Position columns.</strong> Seats off the
-      button over the ring actually dealt. The two seats inside the cutoff are
-      middle position, anything further out early.</p>
-      <p className="note">{stats.size_note}</p>
+      {!!tabSpec && !!tabSpec.note && <p className="note">{tabSpec.note}</p>}
+      <p className="note">{stats.caveat}</p>
+      <p className="note">Position columns are seats off the button over the
+      ring actually dealt. {stats.size_note}</p>
       {!!tabSpec && !!tabSpec.blocked.length && (
         <>
           <h4 className="blocked-h">Not computed ({tabSpec.blocked.length})</h4>
@@ -403,19 +402,6 @@ function Notes({ stats, tabSpec }) {
               <tr key={s.key}>
                 <th title={s.note}>{s.label}</th>
                 <td className="num"><Val stat={s} /></td>
-              </tr>
-            ))}
-          </tbody></table>
-        </>
-      )}
-      {!!tabSpec && (
-        <>
-          <h4 className="blocked-h">What each one means</h4>
-          <table className="grid"><tbody>
-            {tabSpec.stats.map((s) => (
-              <tr key={s.key}>
-                <td><strong>{s.label}</strong></td>
-                <td className="dim">{s.note}</td>
               </tr>
             ))}
           </tbody></table>
@@ -535,8 +521,8 @@ function Tools({ stats, by, spec }) {
       </div>
 
       <h3 className="pt4-band">Showdown and money</h3>
-      <div className="pt4-grid three">
-        {columns(pick(by, PT4.SHOWDOWN), 3).map((rows, i) => (
+      <div className="pt4-grid four">
+        {columns(pick(by, PT4.SHOWDOWN), 4).map((rows, i) => (
           <PairGrid key={i} rows={rows} by={by} />
         ))}
       </div>
@@ -564,8 +550,8 @@ function Leftovers({ stats, by }) {
   return (
     <>
       <h3 className="pt4-band">Everything else this build reports</h3>
-      <div className="pt4-grid three">
-        {columns(pick(by, rest), 3).map((rows, i) => (
+      <div className="pt4-grid four">
+        {columns(pick(by, rest), 4).map((rows, i) => (
           <PairGrid key={i} rows={rows} by={by} />
         ))}
       </div>
@@ -580,8 +566,8 @@ function Preflop({ stats, by, spec }) {
       <Matrix rows={PT4.PREFLOP_ROWS} by={by} positions={stats.positions} />
 
       <h3 className="pt4-band">The rest of the preflop battery</h3>
-      <div className="pt4-grid three">
-        {columns(pick(by, PT4.PREFLOP_EXTRA), 3).map((rows, i) => (
+      <div className="pt4-grid four">
+        {columns(pick(by, PT4.PREFLOP_EXTRA), 4).map((rows, i) => (
           <PairGrid key={i} rows={rows} by={by} />
         ))}
       </div>
@@ -604,8 +590,8 @@ function Street({ street, stats, by, spec }) {
       ) : null}
 
       <h3 className="pt4-band">{label}</h3>
-      <div className="pt4-grid three">
-        {columns(pick(by, PT4.streetKeys(by, street)), 3).map((rows, i) => (
+      <div className="pt4-grid four">
+        {columns(pick(by, PT4.streetKeys(by, street)), 4).map((rows, i) => (
           <PairGrid key={i} rows={rows} by={by} />
         ))}
       </div>

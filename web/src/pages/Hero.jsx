@@ -63,9 +63,8 @@ export default function Hero() {
             : ''}.</p>
         ) : <Battery stats={stats} tab={tab} onTab={setTab} subject="me" />}
 
-        {/* In a disclosure: read once, and it was standing between the
-            reader and the numbers. Not dropped -- a rate quoted without its
-            exclusions is biased exactly where occlusion clusters. */}
+        {/* In a disclosure: read once. Not dropped -- a rate quoted
+            without its exclusions is biased where occlusion clusters. */}
         <details className="prov">
           <summary>What is excluded</summary>
           <p className="note"><strong>Where my seat was not found.</strong>{' '}

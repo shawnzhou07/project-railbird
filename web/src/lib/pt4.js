@@ -65,12 +65,24 @@ export const PREFLOP_ROWS = [
 // under the matrix on the Preflop tab so nothing is lost by adopting the
 // layout.
 export const PREFLOP_EXTRA = [
-  'limp', 'over_limp', 'isolate', 'cold_call', 'call_3bet', 'fold_pf',
-  'fold_rfi', 'fold_pf_raise', 'fold_squeeze', 'defend_bb', 'defend_sb',
+  'limp', 'over_limp', 'isolate', 'cold_call', 'call_3bet',
+  'fold_rfi', 'fold_squeeze', 'defend_bb', 'defend_sb',
   'steal_att', 'steal_success', 'fold_bb_steal', 'fold_sb_steal',
   'p_3bet_ip', 'p_3bet_oop', 'p_3bet_steal', 'af_p', 'afq_p',
   'open_size', 'p_3bet_size', 'p_3bet_mult',
 ]
+
+// Dropped on purpose, and the only keys that are. Neither is on the PT4
+// popup and each has a better twin already on the page:
+//
+//   fold_pf        read off presence, so it cannot tell a fold from a
+//                  disconnect, and it only scores hands that reached a flop.
+//   fold_pf_raise  the two blinds folding to any open. Fold BB/SB to Steal
+//                  is the PT4 version, and Defend BB/SB is its complement.
+//
+// Listed here rather than merely left out of the layout so that `placed()`
+// counts them and the Tools tab does not re-surface them as leftovers.
+export const HIDDEN = ['fold_pf', 'fold_pf_raise']
 
 // PT4's three postflop columns, exactly as the popup orders them.
 export const POSTFLOP = [
@@ -171,7 +183,7 @@ export const SHOWDOWN = ['won_hand', 'saw_showdown', 'wtsd', 'won_sd',
 // else", so a stat added to `db/battery.py` can never silently disappear
 // from the page for want of an entry here.
 export function placed() {
-  const keys = new Set([...SHOWDOWN, ...PREFLOP_EXTRA])
+  const keys = new Set([...SHOWDOWN, ...PREFLOP_EXTRA, ...HIDDEN])
   for (const r of PREFLOP_ROWS) if (r.key) keys.add(r.key)
   for (const c of POSTFLOP) for (const r of c.rows) if (r.key) keys.add(r.key)
   for (const h of HEADER) if (h.key) keys.add(h.key)

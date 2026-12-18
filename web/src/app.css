@@ -275,14 +275,14 @@ table.grid.pos { font-size:.84rem }
 .pt4-v b.hit { color:#e8ebf2 }
 .pt4-v i { font-style:normal; color:var(--dim); font-size:.86em; margin-left:.3em }
 
-table.pt4 { width:100%; border-collapse:collapse; font-size:.82rem;
+table.pt4 { width:100%; border-collapse:collapse; font-size:.8rem;
   font-variant-numeric:tabular-nums }
 table.pt4 th {
-  text-align:left; font-weight:500; color:var(--ink); padding:.22rem .5rem;
-  white-space:nowrap; text-transform:none; letter-spacing:0; font-size:.82rem;
+  text-align:left; font-weight:500; color:var(--ink); padding:.14rem .4rem;
+  white-space:nowrap; text-transform:none; letter-spacing:0; font-size:.8rem;
   border:0; cursor:help;
 }
-table.pt4 td { padding:.22rem .5rem; border:0; white-space:nowrap }
+table.pt4 td { padding:.14rem .4rem; border:0; white-space:nowrap }
 table.pt4 tbody tr:nth-child(odd) { background:#13151a }
 table.pt4 tbody tr:hover { background:#1e2129 }
 table.pt4 tr.absent th, table.pt4 tr.absent td { color:#6b7183 }
@@ -292,7 +292,7 @@ table.pt4.matrix thead th {
   color:var(--dim); font-size:.72rem; text-transform:uppercase;
   letter-spacing:.06em; border-bottom:1px solid var(--line); cursor:default;
 }
-table.pt4.matrix th:first-child { width:17rem }
+table.pt4.matrix th:first-child { width:14rem }
 table.pt4.matrix .total { border-right:1px solid var(--line) }
 
 /* The band headings PT4 puts over each block. */
@@ -302,13 +302,20 @@ table.pt4.matrix .total { border-right:1px solid var(--line) }
   padding:.18rem .55rem; margin:.9rem 0 .25rem; border-radius:3px;
 }
 
-.pt4-grid { display:grid; gap:.1rem 1.4rem; align-items:start }
+.pt4-grid { display:grid; gap:.1rem 1.1rem; align-items:start }
 .pt4-grid.three { grid-template-columns:repeat(3, minmax(0,1fr)) }
+/* Four columns where the rows are a plain list rather than PT4's own three
+   named postflop blocks. The chunking is done in JS, so the count here and
+   the count passed to `columns()` have to stay equal. */
+.pt4-grid.four { grid-template-columns:repeat(4, minmax(0,1fr)) }
 .pt4-col h4 { margin:.3rem 0 .15rem; font-size:.76rem; font-weight:600;
   color:var(--dim); text-transform:uppercase; letter-spacing:.06em;
   text-align:center; background:#20232b; padding:.15rem; border-radius:3px }
 
-@media (max-width: 900px) { .pt4-grid.three { grid-template-columns:1fr } }
+@media (max-width: 1250px) { .pt4-grid.four { grid-template-columns:repeat(2, minmax(0,1fr)) } }
+@media (max-width: 900px) {
+  .pt4-grid.three, .pt4-grid.four { grid-template-columns:1fr }
+}
 
 /* Provenance, folded away. It is read once; the numbers are read every
    time. */
