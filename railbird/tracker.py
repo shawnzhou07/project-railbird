@@ -1587,6 +1587,99 @@ def post_deal_button(tables: list[TableState], fps: float
     return None, why, readable, settled
 
 
+# How long an OCR'd name must be before two seat numbers carrying it are read
+# as one seat counted twice. GG usernames are unique at a table, so two seats
+# of one hand showing the SAME full name is a statement the table cannot make
+# -- but a SCRAP of a plate can collide honestly. Measured on the corpus, the
+# short duplicates are "87", "nncc", "Qp-t": fragments two different players
+# can both be cut down to. Five characters is above every such scrap seen and
+# below every real username.
+FOLD_MIN_NAME = 5
+
+
+def _fold_renumbered_seats(tables: list[TableState]) -> dict[int, int]:
+    """Seat numbers that are one seat read twice -> the number to keep.
+
+    THE REASON THIS EXISTS. `frame.assign_seat_indices` snaps an anchor to its
+    calibrated chair, and a seat number then names a chair. Where the snap
+    fails the frame RANKS the anchors it read instead, so a plate that goes
+    unread shifts the number of every seat after it, and one player comes back
+    under two numbers in one hand. MEASURED on six recordings: of the 12,390
+    window reads that fell back to ranking, 11,984 were windows CLIPPED at the
+    capture edge, where the recovered extents are short and every anchor is
+    squashed off the ring -- so the snap could not have worked there and the
+    fallback was always going to run.
+
+    The damage is not cosmetic. `registry._compatible` reads two seats in one
+    HAND as two people absolutely, however alike their names, so a shifted
+    frame splits a regular into several players for good: measured
+    2026-12-18, one opponent held six player ids sharing 47 hands, and 27% of
+    hands carried one name at two seat numbers.
+
+    THE TEST IS CO-OCCURRENCE, not similarity. A renumbered seat and its
+    original are never read in the same frame -- the whole point is that the
+    number moved -- whereas two players really sitting at one table are read
+    together in every frame that reads them both. So two numbers are folded
+    only where they share a full name AND no frame ever shows them both.
+
+    Fixing the numbering itself is the better repair and was tried first:
+    re-deriving each seat's number from its anchor, over a session and then
+    over one window geometry at a time. Both FAILED on the footage, because a
+    clipped window's extents jitter frame to frame and its anchors jitter with
+    them -- a 41-hand recording of at most 9 seats came back as 33 hands of up
+    to 17. The extents are what is broken; until the window detector recovers
+    them at the capture edge, geometry cannot say which chair a plate is in,
+    and this reads the name instead.
+    """
+    names: dict[int, str] = {}
+    for t in tables:
+        for s in t.seats:
+            names.setdefault(s.seat, "")
+    for seat in names:
+        name, _ = _modal([s.name for t in tables for s in t.seats
+                          if s.seat == seat])
+        names[seat] = name or ""
+
+    by_name: dict[str, list[int]] = collections.defaultdict(list)
+    for seat, name in names.items():
+        if len(name) >= FOLD_MIN_NAME:
+            by_name[name].append(seat)
+
+    # Side by side in ONE frame, asked of the NAME and not of the numbers. The
+    # numbers co-occur by construction -- a shift renames a seat to a number
+    # its neighbour was using, so both numbers are present in the shifted
+    # frame, just not both carrying this name. Reading the pair of numbers as
+    # evidence therefore vetoed every fold it was meant to allow.
+    together: set[tuple[str, int, int]] = set()
+    for t in tables:
+        seen: dict[str, list[int]] = collections.defaultdict(list)
+        for st in t.seats:
+            if st.name:
+                seen[st.name].append(st.seat)
+        for name, seats in seen.items():
+            seats = sorted(set(seats))
+            for i, a in enumerate(seats):
+                for b in seats[i + 1:]:
+                    together.add((name, a, b))
+
+    counts = collections.Counter(s.seat for t in tables for s in t.seats)
+    fold: dict[int, int] = {}
+    for name, seats in by_name.items():
+        if len(seats) < 2:
+            continue
+        seats = sorted(seats)
+        if any((name, a, b) in together
+               for i, a in enumerate(seats) for b in seats[i + 1:]):
+            continue        # read side by side: two players, not one renamed
+        # Keep the number seen in the most frames: it is the reading the rest
+        # of the hand agrees with, and the one the other frames shifted off.
+        keep = max(seats, key=lambda x: (counts[x], -x))
+        for seat in seats:
+            if seat != keep:
+                fold[seat] = keep
+    return fold
+
+
 def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
           truncated_end: bool, fps: float = 1.0, hero_seated: bool = True) -> Hand:
     start, end = g[0].frame, g[-1].frame
@@ -1655,6 +1748,7 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
     # win available on OCR noise (CLAUDE.md, identity ladder rung 1). The seat
     # number is a WITHIN-session anchor only and is discarded once identities
     # resolve; it says where someone sat, not who they are.
+    fold = _fold_renumbered_seats(tables)
     per_seat: dict[int, list] = collections.defaultdict(list)
     # Gate B: the board length standing at the frame each read came from. The
     # reads were already being gathered and the board was already beside them;
@@ -1665,8 +1759,9 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
         if shown in (1, 2):
             shown = 0          # no street deals one or two; this is a misread
         for s in t.seats:
-            per_seat[s.seat].append(s)
-            per_seat_board[s.seat].append(shown)
+            seat = fold.get(s.seat, s.seat)
+            per_seat[seat].append(s)
+            per_seat_board[seat].append(shown)
 
     hero = _hero_seat(per_seat)
 

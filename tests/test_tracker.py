@@ -1863,3 +1863,60 @@ def test_a_table_drawn_in_two_windows_is_one_hand_not_two():
     for s in table_sessions(states(2), "v"):
         assert [o.table.slot for o in s.observations] == [0] * len(s.observations)
     print("two windows, one table   ok (one hand, one id)")
+
+
+def _ranked(names):
+    """One frame of a table, numbered the way a clipped window numbers it.
+
+    By RANK over the plates the frame actually read, which is what
+    `frame.assign_seat_indices` falls back to when the anchors will not snap
+    to the calibrated ring.
+    """
+    return _table(T1, pot=3.0, dealer=0, seats=[
+        SeatState(seat=rank, anchor=(0.5, 0.9), name=n, name_text=n,
+                  stack=None, stack_text="", is_hero=False, is_dealer=False,
+                  action=None, has_cards=True)
+        for rank, n in enumerate(names)])
+
+
+def test_a_plate_that_goes_unread_does_not_deal_a_player_in_twice():
+    """One missed plate shifts every seat number after it, and the player who
+    moved used to come back as two seats of one hand.
+
+    `registry._compatible` reads two seats in one hand as two people
+    absolutely, so that split a regular into several player ids for good: on
+    the corpus one opponent held six, sharing 47 hands.
+    """
+    # The shifted frames are the MAJORITY, which is the case that survives
+    # per-seat voting: where they are the minority the modal read absorbs
+    # them, and where they are not, both numbers settle on the same name.
+    rows = [_ranked(["Alice99", "Bobcat77", "Carlsson"])] * 4
+    rows += [_ranked(["Alice99", "Carlsson"])] * 8      # Bobcat's plate unread
+    hand = build_hands(table_sessions(_states(rows), "vid")[0])[0]
+    names = sorted(s.name_raw for s in hand.seats)
+    assert names.count("Carlsson") == 1, hand.seats
+    assert len({s.seat for s in hand.seats}) == len(hand.seats), hand.seats
+
+
+def test_two_seats_read_side_by_side_are_two_players():
+    """The fold reads CO-OCCURRENCE, not similarity. Two numbers that carry
+    one name in the SAME frame were drawn side by side, so they are two
+    players whatever the name says -- only a number that MOVED is folded.
+    """
+    rows = [_ranked(["Alice99", "Twinned1", "Twinned1"])] * 8
+    hand = build_hands(table_sessions(_states(rows), "vid")[0])[0]
+    assert len(hand.seats) == 3, hand.seats
+    assert sum(1 for s in hand.seats if s.name_raw == "Twinned1") == 2, hand.seats
+
+
+def test_a_scrap_of_a_plate_is_not_a_name_two_seats_can_share():
+    """Two players really can be cut down to the same two characters, so a
+    short read is never evidence that one seat was counted twice.
+    """
+    rows = [_ranked(["Alice99", "Bobcat77", "ic"])] * 4
+    rows += [_ranked(["Alice99", "ic"])] * 6        # Bobcat's plate unread
+    hand = build_hands(table_sessions(_states(rows), "vid")[0])[0]
+    # Both numbers settle on "ic" and the two are never read together, which
+    # is the shape the fold is for -- but two characters is not a username, so
+    # the pair is left standing.
+    assert sum(1 for s in hand.seats if s.name_raw == "ic") == 2, hand.seats
