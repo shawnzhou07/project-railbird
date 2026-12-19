@@ -1597,8 +1597,12 @@ def post_deal_button(tables: list[TableState], fps: float
 FOLD_MIN_NAME = 5
 
 
-def _fold_renumbered_seats(tables: list[TableState]) -> dict[int, int]:
-    """Seat numbers that are one seat read twice -> the number to keep.
+def _fold_renumbered_seats(
+        tables: list[TableState]) -> tuple[dict[int, int], set[int]]:
+    """Which seat numbers are one seat read twice, and which names are bled.
+
+    Returns (fold, bled): the numbers to merge away and the number they merge
+    into, and the numbers whose NAME cannot be used at all.
 
     THE REASON THIS EXISTS. `frame.assign_seat_indices` snaps an anchor to its
     calibrated chair, and a seat number then names a chair. Where the snap
@@ -1664,20 +1668,31 @@ def _fold_renumbered_seats(tables: list[TableState]) -> dict[int, int]:
 
     counts = collections.Counter(s.seat for t in tables for s in t.seats)
     fold: dict[int, int] = {}
+    bled: set[int] = set()
     for name, seats in by_name.items():
         if len(seats) < 2:
             continue
         seats = sorted(seats)
         if any((name, a, b) in together
                for i, a in enumerate(seats) for b in seats[i + 1:]):
-            continue        # read side by side: two players, not one renamed
+            # Read SIDE BY SIDE, so these are two plates and not one seat
+            # counted twice -- and two plates at one table cannot carry one
+            # username, so the name is wrong on at least one of them. Which
+            # one is not knowable: MEASURED 2026-12-19, a 9-max hand read
+            # "aQp-thevagos" at three consecutive seats whose stacks were
+            # 199.8, 273.7 and 103.0, three real players with the name bled
+            # across them. So the name is REFUSED at all of them, the way a
+            # card read in two places is refused rather than resolved in the
+            # board's favour. The seats stay; only the name goes.
+            bled.update(seats)
+            continue
         # Keep the number seen in the most frames: it is the reading the rest
         # of the hand agrees with, and the one the other frames shifted off.
         keep = max(seats, key=lambda x: (counts[x], -x))
         for seat in seats:
             if seat != keep:
                 fold[seat] = keep
-    return fold
+    return fold, bled
 
 
 def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
@@ -1748,7 +1763,7 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
     # win available on OCR noise (CLAUDE.md, identity ladder rung 1). The seat
     # number is a WITHIN-session anchor only and is discarded once identities
     # resolve; it says where someone sat, not who they are.
-    fold = _fold_renumbered_seats(tables)
+    fold, bled = _fold_renumbered_seats(tables)
     per_seat: dict[int, list] = collections.defaultdict(list)
     # Gate B: the board length standing at the frame each read came from. The
     # reads were already being gathered and the board was already beside them;
@@ -1897,6 +1912,15 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
         clean = [r for r in reads
                  if r.action is None and r.action_class is None]
         name, agree = _modal([r.name for r in (clean or reads)])
+        if idx in bled:
+            # The same username read at this seat AND at another seat of the
+            # same table in the same frame. One of those plates is not this
+            # player and nothing says which, so this hand contributes no name
+            # here. `registry.observe` skips a seat with no name, which is the
+            # point: a bled read that reached resolution became a second
+            # identity for a real opponent, and then two seats of one hand
+            # vetoed ever putting the two back together.
+            name, agree = None, None
         # The starting stack is the one worth recording, since everything
         # after it is mid-action -- but read it from the opening run rather
         # than from whichever frame happened to be first.

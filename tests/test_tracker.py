@@ -1898,15 +1898,25 @@ def test_a_plate_that_goes_unread_does_not_deal_a_player_in_twice():
     assert len({s.seat for s in hand.seats}) == len(hand.seats), hand.seats
 
 
-def test_two_seats_read_side_by_side_are_two_players():
-    """The fold reads CO-OCCURRENCE, not similarity. Two numbers that carry
-    one name in the SAME frame were drawn side by side, so they are two
-    players whatever the name says -- only a number that MOVED is folded.
+def test_two_seats_read_side_by_side_keep_their_seats_and_lose_the_name():
+    """The fold reads CO-OCCURRENCE, not similarity. Two numbers carrying one
+    name in the SAME frame were drawn side by side, so they are two plates and
+    not one seat counted twice -- only a number that MOVED is folded.
+
+    But two plates at one table cannot carry one username, so the name is
+    wrong on at least one of them and nothing says which. Measured 2026-12-19,
+    a 9-max hand read "aQp-thevagos" at three consecutive seats whose stacks
+    were 199.8, 273.7 and 103.0. So both seats stand and neither keeps the
+    name: a bled read that reaches resolution becomes a second identity for a
+    real opponent, and two seats of one hand then veto putting them back
+    together for good.
     """
     rows = [_ranked(["Alice99", "Twinned1", "Twinned1"])] * 8
     hand = build_hands(table_sessions(_states(rows), "vid")[0])[0]
     assert len(hand.seats) == 3, hand.seats
-    assert sum(1 for s in hand.seats if s.name_raw == "Twinned1") == 2, hand.seats
+    assert sum(1 for s in hand.seats if s.name_raw == "Twinned1") == 0, hand.seats
+    assert [s.name_raw for s in hand.seats].count(None) == 2, hand.seats
+    assert sum(1 for s in hand.seats if s.name_raw == "Alice99") == 1, hand.seats
 
 
 def test_a_scrap_of_a_plate_is_not_a_name_two_seats_can_share():
