@@ -53,12 +53,10 @@ export const PREFLOP_ROWS = [
   { label: '4Bet+ After Raising', key: 'p_4bet' },
   { label: 'Fold to 4Bet After 3Bet', key: 'fold_4bet' },
   { label: 'Squeeze', key: 'squeeze' },
-  {
-    label: 'Limp & Call Raise',
-    key: null,
-    why: 'Limped, then called a raise behind. Both halves are in the '
-      + 'commitment trajectory; the pair is not stored as one flag yet.',
-  },
+  // Our `limp_call` is this stat: the seat's first preflop turn is a call
+  // with no raise standing, and a later turn facing a raise is a call too
+  // (ladder.py). PT4's name is kept because this is PT4's layout.
+  { label: 'Limp & Call Raise', key: 'limp_call' },
 ]
 
 // The rest of our preflop battery, which PT4 keeps on other screens. Shown
@@ -92,11 +90,15 @@ export const POSTFLOP = [
       { label: 'CBet Flop', key: 'cbet_flop' },
       { label: 'Fold to CBet', key: 'fold_cbet_flop' },
       { label: 'Call CBet', key: 'call_cbet_flop' },
-      { label: 'CBet in 3Bet+ Pot', key: null, why: THREE_BET_POT() },
-      { label: 'Fold to CBet in 3Bet+ Pot', key: null, why: THREE_BET_POT() },
-      { label: 'Call CBet in 3Bet+ Pot', key: null, why: THREE_BET_POT() },
+      { label: 'CBet in 3Bet+ Pot', key: 'cbet_flop_3b', hint: THREE_BET_POT() },
+      { label: 'Fold to CBet in 3Bet+ Pot', key: 'fold_cbet_flop_3b', hint: THREE_BET_POT() },
+      { label: 'Call CBet in 3Bet+ Pot', key: 'call_cbet_flop_3b', hint: THREE_BET_POT() },
       { label: 'Raise CBet', key: 'raise_cbet_flop' },
-      { label: 'Fold to Raise After CBet', key: 'fold_raise_flop' },
+      // WIDER than PT4's: ours is folding to a raise from anybody on the
+      // street, PT4's is folding to the raise of this seat's own cbet.
+      { label: 'Fold to Raise After CBet', key: 'fold_raise_flop',
+        hint: 'Wider than PT4\u2019s: this is folding to a raise from anyone '
+          + 'on the flop, not only to a raise of this seat\u2019s own cbet.' },
     ],
   },
   {
@@ -130,21 +132,16 @@ export const POSTFLOP = [
 ]
 
 function THREE_BET_POT() {
-  return 'The same cbet stat with the pot shape as a condition. Pot shape is '
-    + 'already computed per hand (railbird/db/potshape.py); it is not yet '
-    + 'joined onto the per-seat postflop flags.'
+  return 'The same cbet stat with the pot\u2019s preflop shape as a '
+    + 'condition. Read the unobserved count on this row carefully: a hand '
+    + 'whose shape IS known and was a small pot scores 0 of 0, while a hand '
+    + 'with no shape at all \u2014 the money did not reconcile, or the button '
+    + 'was not corroborated \u2014 is counted unobserved. Unobserved here '
+    + 'means we could not tell which pot this was, not that the street went '
+    + 'unread.'
 }
 
-function VS_DONK() {
-  return 'The answer to somebody else’s donk bet. We record the donk '
-    + 'itself and the generic fold/call/raise to a bet on the street, but not '
-    + 'which of those bets was a donk.'
-}
 
-function VS_CR() {
-  return 'The answer to somebody else’s check-raise. Fold to Check Raise '
-    + 'is recorded; the call and the re-raise are not yet separated out.'
-}
 
 function FLOAT_SHIFT() {
   return 'PT4 names the float after the street whose bet was called; this is '
