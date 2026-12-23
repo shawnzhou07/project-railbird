@@ -1276,6 +1276,58 @@ def _battery(conn: sqlite3.Connection, subject: str, args: list,
         "tabs": out_tabs,
         "positions": _positions(conn, subject, args, max_seats,
                                 [it for it in items if it.kind == "rate"]),
+        "positions_vs": _positions_vs(conn, subject, args, max_seats,
+                                      [it for it in items
+                                       if it.key in VS_OPENER]),
+    }
+
+
+# The stats PT4 asks a second time grouped by the OPENER's position rather
+# than the subject's own. Only the 3bet: it is the one decision of ours whose
+# opponent is named by the replay, and PT4's popup asks for no other.
+VS_OPENER = ("p_3bet",)
+
+
+def _positions_vs(conn: sqlite3.Connection, subject: str, args: list,
+                  max_seats: int, rates: list) -> dict:
+    """PT4's 3Bet VS Position: the same 3bets, grouped by who OPENED.
+
+    The subject's own position says what it was willing to 3bet with; the
+    opener's says who it was willing to do it to, and the two read
+    differently -- 3betting a button open is the ordinary play and 3betting
+    an early open is not. Same numerator and same denominator as 3Bet BY
+    Position, so the two rows sum to the same total.
+
+    `p_3bet_vs` is written by db/ladder with the opportunity itself, so this
+    needs no join and no second gate: every seat-hand that has a 3bet
+    opportunity and a corroborated button has it. A row with NULL there had
+    no opportunity to group.
+    """
+    if not rates:
+        return {"stats": [], "buckets": [], "unpositioned": 0}
+    select = ",".join(it.select() for it in rates)
+    rows = conn.execute(f"""
+        SELECT s.p_3bet_vs AS position, COUNT(*) AS dealt, {select}
+          FROM hand_player_stats s
+          JOIN hands h ON h.hand_id = s.hand_id
+          JOIN table_sessions ts ON ts.table_session_id = h.table_session_id
+          LEFT JOIN hand_shape sh ON sh.hand_id = s.hand_id
+         WHERE {subject} AND h.validity = 'ok'
+           AND s.vpip_opp = 1 AND ts.max_seats = ?
+         GROUP BY s.p_3bet_vs""", (*args, max_seats)).fetchall()
+
+    by_pos = {r["position"]: r for r in rows}
+    order = [p for p in POSITION_SEQUENCE if p in by_pos]
+    order += sorted(p for p in by_pos
+                    if p is not None and p not in POSITION_SEQUENCE)
+    return {
+        "stats": [{"key": it.key, "label": it.label, "min_n": it.min_n}
+                  for it in rates],
+        "buckets": [{"position": p, "label": position_label(p),
+                     "dealt": by_pos[p]["dealt"],
+                     "stats": [_served(it.read(by_pos[p])) for it in rates]}
+                    for p in order],
+        "unpositioned": (by_pos[None]["dealt"] if None in by_pos else 0),
     }
 
 

@@ -4617,3 +4617,33 @@ worse than none, because both look authoritative.
 (section 38, `lib/pt4.POS_GROUPS`); the browser already knows the mapping, so
 the click sends the bucket list and the server filters `s.position IN (...)`
 rather than learning the grouping a second time.
+
+## 48. 3Bet VS Position: the same 3bets, grouped by who opened (2026-12-23)
+
+The last empty row of PT4's preflop matrix. 3Bet BY Position says what a
+player was willing to 3bet WITH; 3Bet VS Position says who it was willing to
+do it TO, and the two read differently -- 3betting a button open is the
+ordinary play, 3betting an early open is not.
+
+It needed no new read. `db/ladder._three_bet` already names the opener -- the
+opportunity itself rests on naming it -- so the opener's position is written
+onto every seat-hand of that opportunity as `p_3bet_vs`, a DIMENSION beside
+`position` and not a statistic. Both readings fill it: the replay
+(`_from_path`, off `path.raisers[0]`) and the final-totals fallback
+(`_legacy`). `db/stats.rows` passes its own seat->position map down rather
+than letting ladder.py re-derive it, so the blind pinning stays written in one
+place.
+
+`battery._positions_vs` is the second split, over the 3bet alone -- it is the
+one decision of ours whose opponent the replay names, and the popup asks for
+no other. Same numerator and denominator as the BY row, so the two Total cells
+agree and the buckets of each sum to the same n; a test pins that.
+
+On the page, a row in `web/src/lib/pt4.js` marked `vs: true` reads its cells
+from `positions_vs` (`components.jsx` `Matrix`). Those cells are not
+click-through to the hands behind them: the drill-down filters on `position`,
+which for this row would name the wrong seat.
+
+New column, so it fills on the next load. Nothing in it is gated beyond what
+3Bet% already is -- a seat-hand with a 3bet opportunity has a corroborated
+button, which is what gives it a position to record.

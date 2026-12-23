@@ -295,6 +295,11 @@ CREATE TABLE IF NOT EXISTS hand_player_stats (
     -- it. See railbird/db/ladder.py.
     rfi             INTEGER,  rfi_opp         INTEGER,
     p_3bet          INTEGER,  p_3bet_opp      INTEGER,
+    -- A DIMENSION and not a statistic, like `position` above: the OPENER's
+    -- position on a seat-hand that faced an open, in the same encoding.
+    -- PT4's 3Bet VS Position is the 3bet rate grouped by this column instead
+    -- of by the 3bettor's own seat. See railbird/db/ladder._three_bet.
+    p_3bet_vs       INTEGER,
     -- The open was placed by whose stack moved first rather than by a rule
     -- (11 right in 13, measured). 1 on every seat-hand whose flags above rest
     -- on it, so the page can say how much of the rate it is holding up.

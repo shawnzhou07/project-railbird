@@ -42,13 +42,10 @@ export const PREFLOP_ROWS = [
   { label: 'PFR', key: 'pfr' },
   { label: 'Raise First In', key: 'rfi' },
   { label: '3Bet BY Position', key: 'p_3bet' },
-  {
-    label: '3Bet VS Position',
-    key: null,
-    why: 'Splits the same 3bets by the OPENER’s position rather than the '
-      + '3bettor’s. The replay names the opener, so this is a grouping we '
-      + 'do not yet store, not a read we cannot make.',
-  },
+  // Grouped by the OPENER's position, not the 3bettor's -- see `vs` in
+  // components.jsx Matrix. Same k and n as the row above, so the two
+  // Total cells agree.
+  { label: '3Bet VS Position', key: 'p_3bet', vs: true },
   { label: 'Fold to 3Bet After Raising', key: 'fold_3bet' },
   { label: '4Bet+ After Raising', key: 'p_4bet' },
   { label: 'Fold to 4Bet After 3Bet', key: 'fold_4bet' },

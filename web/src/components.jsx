@@ -325,8 +325,15 @@ export function PairGrid({ title, rows, by }) {
 // full-ring groups. `pt4.POS_GROUPS` is the mapping and `pt4.groupCell` sums
 // a column -- as COUNTS, never as a mean of percentages, which would not be
 // a rate of anything. The raw per-seat split is still one disclosure away.
-function Matrix({ rows, by, positions }) {
+//
+// A row marked `vs` is grouped by the OPPONENT's position instead -- PT4's
+// 3Bet VS Position -- and reads its cells from a second split the server
+// sends alongside. Same numerator and denominator, so its Total matches the
+// BY row above it.
+function Matrix({ rows, by, positions, positionsVs }) {
   const index = new Map(positions.stats.map((s, i) => [s.key, i]))
+  const vs = positionsVs || { stats: [], buckets: [] }
+  const indexVs = new Map(vs.stats.map((s, i) => [s.key, i]))
   const groups = PT4.POS_GROUPS.filter((g) =>
     positions.buckets.some((b) => b.position != null && g.test(b.position)))
   return (
@@ -339,7 +346,9 @@ function Matrix({ rows, by, positions }) {
       <tbody>
         {rows.map((r) => {
           const s = r.key ? by[r.key] : null
-          const i = r.key == null ? undefined : index.get(r.key)
+          const split = r.vs ? vs : positions
+          const i = r.key == null ? undefined
+            : (r.vs ? indexVs : index).get(r.key)
           return (
             <tr key={r.label} className={s ? undefined : 'absent'}>
               <th title={s ? tip(s) : `Not computed. ${r.why || ''}`}>{r.label}</th>
@@ -348,9 +357,10 @@ function Matrix({ rows, by, positions }) {
               {groups.map((g) => (
                 <td key={g.key} className="num">
                   {i === undefined ? <span className="dim">—</span>
-                    : <Val stat={cellStat(positions, g, i)}
-                      pick={{ key: r.key, label: `${r.label}, ${g.label}`,
-                        position: buckets(positions, g) }} />}
+                    : <Val stat={cellStat(split, g, i)}
+                      pick={r.vs ? undefined
+                        : { key: r.key, label: `${r.label}, ${g.label}`,
+                          position: buckets(positions, g) }} />}
                 </td>
               ))}
             </tr>
@@ -603,7 +613,8 @@ function Tools({ stats, by, spec }) {
   return (
     <>
       <h3 className="pt4-band">Preflop</h3>
-      <Matrix rows={PT4.PREFLOP_ROWS} by={by} positions={stats.positions} />
+      <Matrix rows={PT4.PREFLOP_ROWS} by={by} positions={stats.positions}
+        positionsVs={stats.positions_vs} />
 
       <div className="pt4-grid three">
         {PT4.POSTFLOP.map((c) => (
@@ -654,7 +665,8 @@ function Preflop({ stats, by, spec }) {
   return (
     <>
       <h3 className="pt4-band">Preflop</h3>
-      <Matrix rows={PT4.PREFLOP_ROWS} by={by} positions={stats.positions} />
+      <Matrix rows={PT4.PREFLOP_ROWS} by={by} positions={stats.positions}
+        positionsVs={stats.positions_vs} />
 
       <h3 className="pt4-band">The rest of the preflop battery</h3>
       <div className="pt4-grid four">
