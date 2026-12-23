@@ -4800,3 +4800,52 @@ third time a measurement has been made against a copied rule in this
 project (`tracker.post_deal_button`, twice). `street_spans` now takes an
 optional `stops` list and the census asks the real walk. One rule, one
 place -- do not copy it into a script again.
+
+## 51. The slow load is name matching, not the loader (2026-12-23)
+
+Loading the corpus after the section 50 rebuild was killed twice at a 2-hour
+cap, against about 13 minutes before. Profiled on three artifacts rather than
+guessed at:
+
+```
+  cmd_load 3.512s -> pipeline.relink 3.041 -> registry.resolve 2.885
+    builtins.max        153,780 calls   1.753 cumulative
+    registry.similarity 101,877 calls   1.677
+    difflib.ratio        74,583 calls   1.168
+    find_longest_match  187,634 calls   0.518 tottime  <- largest leaf
+  db/load.py:load_hands  0.456s of 3.512   _load_hand 0.449 over 374 hands
+```
+
+**The loader is not the cost. Identity resolution is.** Three facts settle
+what it is and is not:
+
+1. **It is not any change made today.** Same three artifacts, same
+   interpreter: cc5c143 1.51s, its parent 0078527 1.48s, 703ee67 1.52s. The
+   blank board read and the other threads' new stat columns cost nothing
+   here.
+2. **It is superlinear in PLAYERS, not hands.** files/hands/players/seconds:
+   3/816/243/3.56, 6/1856/505/13.24, 12/3222/690/35.55, 24/4705/947/70.62,
+   48/6581/1040/115.04. Between the 6- and 12-file runs the players rise 37%
+   and the time 169%; hands per second falls from 229 to 57.
+3. On that curve the full 2,177-player corpus is 8-20 minutes, which matches
+   the 13-minute load that worked. **So the 2-hour runs are not explained by
+   the curve** and something further bites above ~1,000 players.
+
+### What was done about it
+`resolve`'s greedy pass asked `ratio()` of every distinct name of every
+group. `_at_least` already had difflib's two exact upper bounds for
+`_reconcile`'s verdict question, but the greedy pass needs a SCORE and so
+could not use it. `best_similarity` is that question with a floor: every
+caller compares the score against a threshold it can never fall below, so a
+pair the bounds rule out needs no number, only a small one. The bounds are
+`real_quick_ratio`/`quick_ratio` -- exact, not approximate -- and a test
+asserts the bounded answer equals a plain max over every pair, or is under
+the threshold on both sides.
+
+Measured on a synthetic 5,400-observation corpus in the cloud container, 897
+players out both ways: **71.4s -> 53-57s**. That container is noisy and
+few-cored, so read it as "about a quarter off", not as a figure. It does not
+touch the superlinearity, which is `_reconcile`'s group scan.
+
+The test for the next attempt is the curve above, not a full load: the
+48-file point takes two minutes and shows any improvement immediately.

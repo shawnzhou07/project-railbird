@@ -463,3 +463,22 @@ def test_the_cheap_name_bounds_never_drop_a_real_match():
             for threshold in (0.3, MERGE_THRESHOLD, 0.75, 0.9, 1.0):
                 assert _at_least(a.casefold(), b.casefold(), threshold) == \
                     (exact >= threshold), (a, b, threshold, exact)
+
+
+def test_the_bounded_best_score_agrees_with_a_plain_max():
+    import railbird.registry as R
+    """`best_similarity` skips pairs two exact upper bounds rule out, so it
+    must either return the same number as taking a max over every pair, or a
+    number that is also under the threshold -- which every caller compares
+    against and so cannot act on."""
+    random.seed(7)
+    alpha = "abcdefgh_0123XYZ"
+    names = ["".join(random.choice(alpha) for _ in range(random.randint(4, 14)))
+             for _ in range(120)]
+    t = R.MERGE_THRESHOLD
+    for _ in range(300):
+        one = random.choice(names)
+        against = random.sample(names, random.randint(1, 6))
+        fast = R.best_similarity(one, against, t)
+        slow = max(R.similarity(one, g) for g in against)
+        assert fast == slow or (fast < t and slow < t), (one, against)
