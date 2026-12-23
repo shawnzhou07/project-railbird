@@ -4783,3 +4783,20 @@ money. A street is read only where its commitments reconcile against the
 DIFFERENCE of two pot captions, and two hands' chips in one span do not.
 A real board regression (4 cards then 3) still stops the walk; a test pins
 both halves.
+
+### 50.1 The census was reporting the old rule
+
+A/B of cc5c143 against its parent over the 74 recordings, `board went back`:
+flop 8 -> 1, turn 74 -> 2, river 142 -> 67, **224 -> 70**. Netting out
+`everyone else folded`, the genuine street losses fell on every street:
+flop 196 -> 189, turn 204 -> 135, river 191 -> 128, **591 -> 452**.
+`seats never read` rose by 15 on the turn and river: streets that used to
+die at the stitch now survive far enough to be judged on their seat reads,
+and some fail there. Reclassification, and paid for many times over.
+
+The `WHERE street_spans STOPS` block did not move at all, because
+`scripts/street_gap_census.py` carried its OWN COPY of the walk. This is the
+third time a measurement has been made against a copied rule in this
+project (`tracker.post_deal_button`, twice). `street_spans` now takes an
+optional `stops` list and the census asks the real walk. One rule, one
+place -- do not copy it into a script again.

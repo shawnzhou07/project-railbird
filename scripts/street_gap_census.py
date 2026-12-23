@@ -41,6 +41,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from railbird import commitments as cm                       # noqa: E402
 from railbird.db import post                                 # noqa: E402
 
 STREETS = ("flop", "turn", "river")
@@ -51,38 +52,19 @@ def _by_frame(session) -> dict[int, object]:
     return {o.frame: o.table for o in session.observations}
 
 
-def _flicker(c, boards: list[int]) -> None:
+def _flicker(c, tables, frames) -> None:
     """Where `street_spans` stops, and what stopped it.
 
-    It walks the board lengths and breaks the moment a street it has already
-    seen comes round again. 1 and 2 cards are skipped as unreadable, but ZERO
-    is `preflop`, so a single frame whose board read came back empty ends
-    every street after it. This counts how long the backwards run actually
-    lasts, which is what says whether a flicker can be told from a real
-    second hand inside the record.
+    Asked of the real walk rather than of a copy of it: this block used to
+    reimplement the rule here, and so kept reporting what the OLD rule would
+    have done after the rule changed.
     """
-    seen: list[str] = []
-    cur = None
-    for i, n in enumerate(boards):
-        street = {0: "preflop", 3: "flop", 4: "turn", 5: "river"}.get(n)
-        if street is None:
-            continue
-        if street != cur:
-            if street in seen:
-                c["breaks"] += 1
-                c[f"break: back to {'nothing' if n == 0 else n}"] += 1
-                run = 0
-                for m in boards[i:]:
-                    if m != n:
-                        break
-                    run += 1
-                c[f"break: run of {run if run < 4 else '4+'}"] += 1
-                c["break: board returns higher"] += int(
-                    any(m > n for m in boards[i + run:]))
-                c["break: frames lost"] += len(boards) - i
-                return
-            seen.append(street)
-            cur = street
+    stops: list[dict] = []
+    cm.street_spans(tables, frames, stops)
+    for st in stops:
+        c["breaks"] += 1
+        n = st["cards"]
+        c[f"break: back to {'nothing' if n == 0 else n}"] += 1
 
 
 def main(argv: list[str]) -> int:
@@ -103,11 +85,12 @@ def main(argv: list[str]) -> int:
             if h.validity != "ok":
                 continue
             seen = tables.get(h.table_session_id, {})
-            boards = [len(t.board) for fr, t in sorted(seen.items())
-                      if h.frame_start <= fr <= h.frame_end]
-            if not boards:
+            span = [(fr, t) for fr, t in sorted(seen.items())
+                    if h.frame_start <= fr <= h.frame_end]
+            if not span:
                 continue
-            _flicker(c, boards)
+            boards = [len(t.board) for _fr, t in span]
+            _flicker(c, [t for _fr, t in span], [fr for fr, _t in span])
             for street in STREETS:
                 n = NEED[street]
                 played = any(getattr(s, post.SAW[street]) is True
