@@ -97,6 +97,7 @@ FLAGS = tuple(
                          ("fold_bet", ""), ("fold_bet", "_opp"),
                          ("call_bet", ""), ("raise_bet", ""),
                          ("fold_raise", ""), ("fold_raise", "_opp"),
+                         ("fold_raise_cbet", ""), ("fold_raise_cbet", "_opp"),
                          ("fold_cr", ""), ("fold_cr", "_opp"),
                          ("call_cr", ""), ("raise_cr", ""),
                          ("bet", ""), ("bet", "_opp"))
@@ -104,7 +105,7 @@ FLAGS = tuple(
           for k in ("agg", "call", "check", "fold")
 ) + tuple(f"bet_size_{letter}" for letter in LETTERS.values()
 ) + tuple(f"{name}_{letter}{suffix}" for letter in ("t", "r")
-          for name in ("float", "probe", "dcbet", "barrel")
+          for name in ("float", "probe", "dcbet", "barrel", "fold_float")
           for suffix in ("", "_opp")) + tuple(
     f"path_{letter}_{k}" for letter in LETTERS.values()
     for k in ("read", "void"))
@@ -345,6 +346,7 @@ def _score(out: dict[int, dict], letter: str, live: list[int],
         if first.kind == paths.RAISE:
             _vs_donk(out, letter, path, first.seat)
 
+    _raised_cbet(out, letter, path, aggressor)
     _any_bet(out, letter, path)
     _af(out, letter, path, witness or set())
     _bet(out, letter, path, witness or set())
@@ -358,6 +360,36 @@ def _score(out: dict[int, dict], letter: str, live: list[int],
         # was checked through is the question both of them ask.
         if not prev.raisers:
             _after_a_checked_street(out, letter, path, aggressor)
+
+
+def _raised_cbet(out: dict[int, dict], letter: str, path: paths.Path,
+                 aggressor: int | None) -> None:
+    """The continuation bettor's answer to a raise of its OWN bet.
+
+    PT4's "Fold to Raise After CBet", and narrower than our Fold to Raise,
+    which counts facing a raise from anyone for any reason -- after calling a
+    donk bet, in a limped pot, as the fourth bet of a street. This one is the
+    seat that took the betting lead being told by one player that the lead is
+    not wanted, which is the read a player acts on.
+
+    Only the FIRST raise over the cbet is scored. A cbettor that called a
+    raise and then faced a re-raise has been asked twice, and ORing the two
+    answers into one flag would record a fold it did not make to the raise
+    this stat names.
+    """
+    if aggressor is None or out[aggressor].get(f"cbet_{letter}") != 1:
+        return
+    at = next((i for i, d in enumerate(path.decisions)
+               if d.seat != aggressor and d.raises_standing == 1
+               and d.kind == paths.RAISE), None)
+    if at is None:
+        return
+    answer = next((d for d in path.decisions[at + 1:] if d.seat == aggressor),
+                  None)
+    if answer is None:
+        return                           # all-in, or the replay ended there
+    _mark(out[aggressor], f"fold_raise_cbet_{letter}",
+          answer.kind == paths.FOLD)
 
 
 def _vs_donk(out: dict[int, dict], letter: str, path: paths.Path,
@@ -705,6 +737,25 @@ def _float(out: dict[int, dict], letter: str, path: paths.Path,
         if bettor not in {d.seat for d in path.decisions[:at]}:
             continue
         _mark(out[seat], f"float_{letter}", path.decisions[at].kind == paths.RAISE)
+        if path.decisions[at].kind == paths.RAISE:
+            _vs_float(out, letter, path, seat, at)
+
+
+def _vs_float(out: dict[int, dict], letter: str, path: paths.Path,
+              floater: int, at: int) -> None:
+    """Folding to somebody else's float bet.
+
+    PT4's "Fold to Flop Float Bet" is the answer to a float of the FLOP bet,
+    which lands on the turn, so it is this flag on the turn -- the same
+    one-street shift the float itself carries (`_float`).
+
+    The opportunity is every seat asked after the float with the float as the
+    only standing raise. Once somebody raises it, `raises_standing` is 2 and
+    the next seat is answering that raise instead, which is Fold to Raise.
+    """
+    for d in path.decisions[at + 1:]:
+        if d.seat != floater and d.raises_standing == 1:
+            _mark(out[d.seat], f"fold_float_{letter}", d.kind == paths.FOLD)
 
 
 def _mark(row: dict, key: str, did: bool) -> None:

@@ -94,11 +94,7 @@ export const POSTFLOP = [
       { label: 'Fold to CBet in 3Bet+ Pot', key: 'fold_cbet_flop_3b', hint: THREE_BET_POT() },
       { label: 'Call CBet in 3Bet+ Pot', key: 'call_cbet_flop_3b', hint: THREE_BET_POT() },
       { label: 'Raise CBet', key: 'raise_cbet_flop' },
-      // WIDER than PT4's: ours is folding to a raise from anybody on the
-      // street, PT4's is folding to the raise of this seat's own cbet.
-      { label: 'Fold to Raise After CBet', key: 'fold_raise_flop',
-        hint: 'Wider than PT4\u2019s: this is folding to a raise from anyone '
-          + 'on the flop, not only to a raise of this seat\u2019s own cbet.' },
+      { label: 'Fold to Raise After CBet', key: 'fold_raise_cbet_flop' },
     ],
   },
   {
@@ -125,8 +121,8 @@ export const POSTFLOP = [
       { label: '3Bet Check Raise', key: 'raise_cr_flop' },
       { label: 'Call Check Raise', key: 'call_cr_flop' },
       { label: 'Fold to Check Raise', key: 'fold_cr_flop' },
-      { label: 'Fold to Flop Float Bet', key: null, why: VS_FLOAT() },
-      { label: 'Fold to Turn Float Bet', key: null, why: VS_FLOAT() },
+      { label: 'Fold to Flop Float Bet', key: 'fold_float_turn', hint: FLOAT_SHIFT() },
+      { label: 'Fold to Turn Float Bet', key: 'fold_float_river', hint: FLOAT_SHIFT() },
     ],
   },
 ]
@@ -146,11 +142,6 @@ function THREE_BET_POT() {
 function FLOAT_SHIFT() {
   return 'PT4 names the float after the street whose bet was called; this is '
     + 'our flag for the bet that followed it, one street on.'
-}
-
-function VS_FLOAT() {
-  return 'The answer to somebody else’s float. We record the float; who '
-    + 'faced it is not stored as its own opportunity.'
 }
 
 // A street tab shows the PT4 grid where there is one, and then every other

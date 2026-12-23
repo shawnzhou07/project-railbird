@@ -428,6 +428,11 @@ CREATE TABLE IF NOT EXISTS hand_player_stats (
     fold_bet_f      INTEGER,  fold_bet_f_opp  INTEGER,
     call_bet_f      INTEGER,  raise_bet_f     INTEGER,
     fold_raise_f    INTEGER,  fold_raise_f_opp INTEGER,
+    -- The continuation bettor's answer to a RAISE of its own cbet (PT4's
+    -- "Fold to Raise After CBet"): the subset of fold_raise_f where the
+    -- seat raised was the one that had taken the betting lead. Only the
+    -- first raise over the cbet is scored. See db/post._raised_cbet.
+    fold_raise_cbet_f INTEGER, fold_raise_cbet_f_opp INTEGER,
     -- The bettor's answer to being CHECK-RAISED, which is its own question
     -- rather than a slice of fold_raise_f: the raise came from a seat that
     -- had checked to it and could have bet itself. See db/post._fold_to_it.
@@ -460,6 +465,11 @@ CREATE TABLE IF NOT EXISTS hand_player_stats (
     fold_bet_t      INTEGER,  fold_bet_t_opp  INTEGER,
     call_bet_t      INTEGER,  raise_bet_t     INTEGER,
     fold_raise_t    INTEGER,  fold_raise_t_opp INTEGER,
+    -- The continuation bettor's answer to a RAISE of its own cbet (PT4's
+    -- "Fold to Raise After CBet"): the subset of fold_raise_t where the
+    -- seat raised was the one that had taken the betting lead. Only the
+    -- first raise over the cbet is scored. See db/post._raised_cbet.
+    fold_raise_cbet_t INTEGER, fold_raise_cbet_t_opp INTEGER,
     -- The bettor's answer to being CHECK-RAISED, which is its own question
     -- rather than a slice of fold_raise_t: the raise came from a seat that
     -- had checked to it and could have bet itself. See db/post._fold_to_it.
@@ -492,6 +502,11 @@ CREATE TABLE IF NOT EXISTS hand_player_stats (
     fold_bet_r      INTEGER,  fold_bet_r_opp  INTEGER,
     call_bet_r      INTEGER,  raise_bet_r     INTEGER,
     fold_raise_r    INTEGER,  fold_raise_r_opp INTEGER,
+    -- The continuation bettor's answer to a RAISE of its own cbet (PT4's
+    -- "Fold to Raise After CBet"): the subset of fold_raise_r where the
+    -- seat raised was the one that had taken the betting lead. Only the
+    -- first raise over the cbet is scored. See db/post._raised_cbet.
+    fold_raise_cbet_r INTEGER, fold_raise_cbet_r_opp INTEGER,
     -- The bettor's answer to being CHECK-RAISED, which is its own question
     -- rather than a slice of fold_raise_r: the raise came from a seat that
     -- had checked to it and could have bet itself. See db/post._fold_to_it.
@@ -511,6 +526,10 @@ CREATE TABLE IF NOT EXISTS hand_player_stats (
     -- have acted FIRST this street, so it is narrower than PT3's float and
     -- the rate is not comparable with it. See db/post._float.
     float_t         INTEGER,  float_t_opp     INTEGER,
+    -- Folding to somebody else's float bet. PT4 names it for the street
+    -- whose bet was floated, one earlier than this column, exactly as the
+    -- float itself is named. See db/post._vs_float.
+    fold_float_t    INTEGER,  fold_float_t_opp INTEGER,
     -- Barrelling: a continuation bet by the seat that made the last one --
     -- the double barrel on the turn, the triple on the river. Both halves
     -- come from the cbet columns of this street and the previous one, so
@@ -518,6 +537,10 @@ CREATE TABLE IF NOT EXISTS hand_player_stats (
     -- street was not read. See db/post._barrel.
     barrel_t         INTEGER,  barrel_t_opp     INTEGER,
     float_r         INTEGER,  float_r_opp     INTEGER,
+    -- Folding to somebody else's float bet. PT4 names it for the street
+    -- whose bet was floated, one earlier than this column, exactly as the
+    -- float itself is named. See db/post._vs_float.
+    fold_float_r    INTEGER,  fold_float_r_opp INTEGER,
     -- The triple barrel. See db/post._barrel.
     barrel_r         INTEGER,  barrel_r_opp     INTEGER,
     -- What happens on a street after a street NOBODY bet: the standing

@@ -4558,3 +4558,33 @@ and a street the presence flags say was PLAYED with no channel on it, which
 is a board-read loss and is counted.
 
 NOT YET MEASURED -- there is no corpus in the container this was written in.
+
+## 46. PT4's two narrower fold questions (2026-12-23)
+
+Two cells of the popup were drawn empty because our nearest stat was not the
+one PT4 names. Neither needed a new read: both are the existing replay asked
+a narrower question.
+
+**Fold to Raise After CBet.** `fold_raise_<x>` is folding to a raise from
+anyone for any reason -- after calling a donk bet, in a limped pot, as the
+fourth bet of a street. PT4 means the continuation bettor folding to a raise
+of its OWN bet, which is a different spot and the one players read off.
+`fold_raise_cbet_<x>` is that subset (`db/post._raised_cbet`): the seat whose
+`cbet_<x>` is 1, answering the first raise over it. Only the FIRST raise is
+scored -- a cbettor that called a raise and then folded to a re-raise was
+asked twice, and ORing the two turns into one flag would record a fold it did
+not make to the raise this stat names. The wider stat stays beside it.
+
+**Fold to Flop/Turn Float Bet.** The float itself was already identified
+(`db/post._float`); who faced it was not recorded. `fold_float_<x>`
+(`db/post._vs_float`) is every seat asked after the float with that float
+standing as the only raise. Once somebody raises it, `raises_standing` is 2
+and the next seat is answering the raise instead, which is Fold to Raise. The
+flag is named for the street the float was BET on, as the float itself is, so
+our `fold_float_t` is PT4's "Fold to Flop Float Bet" -- the same one-street
+shift section 38 records for the float.
+
+Both inherit the street's own gates and nothing more: the street's money had
+to reconcile against the difference of two pot captions and the replay had to
+close. NOT YET MEASURED ON FOOTAGE -- these are new columns, so they fill on
+the next load, not on the database as it stands.

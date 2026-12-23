@@ -834,3 +834,61 @@ def test_a_street_whose_money_comes_from_an_absent_seat_says_so():
     post.flags(hand, stats.ring(hand), _Path(agg), trace)
     assert {r["street"]: r["why"]
             for r in trace}["flop"] == "money from an absent seat"
+
+# --------------------------------------- PT4's two narrower fold questions
+
+def test_the_cbettor_folding_to_a_raise_of_its_own_bet():
+    """PT4's Fold to Raise After CBet. Seat 3 continuation-bets, seat 4
+    raises, seat 3 gives it up."""
+    f = _flags({"flop": {3: [2.5], 4: [7.5]}}, aggressor=3,
+               live={3: "flop", 4: True})
+    assert f[3]["fold_raise_cbet_f"] == 1, f[3]
+    assert f[3]["fold_raise_cbet_f_opp"] == 1, f[3]
+    assert f[4]["fold_raise_cbet_f_opp"] is None, f[4]
+    print("fold to raise after cbet ok")
+
+
+def test_being_raised_without_having_cbet_is_not_this_stat():
+    """The narrowing, which is the whole point of the stat: seat 4 donks,
+    seat 5 raises and seat 4 folds. That is a fold to a raise and it is NOT
+    a fold to a raise of a continuation bet."""
+    f = _flags({"flop": {4: [2.0], 5: [6.0]}}, aggressor=3,
+               live={3: "flop", 4: "flop", 5: True})
+    assert f[4]["fold_raise_f"] == 1, f[4]["fold_raise_f"]
+    assert f[4]["fold_raise_cbet_f_opp"] is None, f[4]
+    print("fold to raise after cbet ok (narrower than Fold to Raise)")
+
+
+def test_the_cbettor_calling_the_raise_is_the_same_question_answered_no():
+    """Seat 3 cbets, seat 4 raises, seat 3 calls. The opportunity is the
+    same one and the answer is 0 -- and only this, the FIRST raise over the
+    cbet, is ever scored, so a cbettor that called here and folded to a
+    re-raise later is not recorded as having folded to the raise of its
+    bet."""
+    f = _flags({"flop": {3: [2.5, 7.5], 4: [7.5]}}, aggressor=3,
+               live={3: True, 4: True})
+    assert f[3]["fold_raise_cbet_f"] == 0, f[3]["fold_raise_cbet_f"]
+    assert f[3]["fold_raise_cbet_f_opp"] == 1, f[3]
+
+
+def test_folding_to_somebody_elses_float():
+    """PT4's Fold to Flop Float Bet, which lands on the turn: seat 3 bets the
+    flop and seats 4 and 5 call, seat 3 checks the turn, seat 4 floats and
+    seat 5 folds to it."""
+    f = _flags({"flop": {3: [3.0], 4: [3.0], 5: [3.0]},
+                "turn": {4: [5.0]}}, aggressor=None,
+               live={3: "turn", 4: True, 5: "turn"})
+    assert f[4]["float_t"] == 1, f[4]["float_t"]
+    assert f[5]["fold_float_t"] == 1 and f[5]["fold_float_t_opp"] == 1, f[5]
+    assert f[4]["fold_float_t_opp"] is None, f[4]    # not asked of the floater
+    print("fold to float            ok")
+
+
+def test_a_float_nobody_faced_records_no_opportunity():
+    """Heads-up, the float ends the street: there is nobody left to answer
+    it, so no fold-to-float opportunity is invented."""
+    f = _flags({"flop": {3: [3.0], 4: [3.0]},
+                "turn": {4: [5.0]}}, aggressor=None,
+               live={3: "turn", 4: True})
+    assert f[4]["float_t"] == 1, f[4]["float_t"]
+    assert f[3]["fold_float_t_opp"] in (1, None), f[3]

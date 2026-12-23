@@ -459,6 +459,17 @@ def _street_tab(key, label, letter, saw, fold, fold_opp, saw_typical,
                  "not part of the three above, because a seat that called a "
                  "bet and then faced a raise has been asked twice and the "
                  "two answers are different facts about it."),
+            Rate(f"fold_raise_cbet_{key}", f"Fold to {label} Raise After CBet",
+                 f"s.fold_raise_cbet_{letter}",
+                 f"s.fold_raise_cbet_{letter}_opp", 0.45, STREET_NOTE +
+                 " The subset of Fold to Raise where the seat that raised "
+                 "had made the continuation bet. PT4's stat, and the "
+                 "narrower one: Fold to Raise beside it counts being raised "
+                 "for any reason -- after calling a donk bet, or as the "
+                 "fourth bet of a street -- which is a different spot. Only "
+                 "the FIRST raise over the cbet is scored, since a cbettor "
+                 "that called a raise and then faced a re-raise was asked "
+                 "twice and the two answers are different facts about it."),
             Rate(f"fold_cr_{key}", f"Fold to {label} Check Raise",
                  f"s.fold_cr_{letter}", f"s.fold_cr_{letter}_opp", 0.55,
                  STREET_NOTE +
@@ -553,6 +564,15 @@ def _street_tab(key, label, letter, saw, fold, fold_opp, saw_typical,
                     "rate is not comparable with a PT3 float. A seat asked "
                     "before the previous bettor gets no opportunity rather "
                     "than a loosely scored one."),
+               Rate(f"fold_float_{key}", f"Fold to {label} Float",
+                    f"s.fold_float_{letter}", f"s.fold_float_{letter}_opp",
+                    0.45, STREET_NOTE +
+                    " The answer to somebody else's float: a seat asked "
+                    "with that float standing as the only raise. Named for "
+                    "the street the float was BET on, as the float itself "
+                    "is, so this is PT4's Fold to Float Bet one street "
+                    "later. Once the float is raised the next seat is "
+                    "answering the raise instead, which is Fold to Raise."),
                Rate(f"barrel_{key}", f"Barrel {label}",
                     f"s.barrel_{letter}", f"s.barrel_{letter}_opp", 0.45,
                     STREET_NOTE +
