@@ -247,3 +247,15 @@ def test_one_recording_can_be_reported_on_its_own():
     conn = _loaded(hands + [other])
     assert battery.shape_report(conn)["hands"]["ok"] == 2
     assert battery.shape_report(conn, video_id="v2")["hands"]["shaped"] == 1
+
+
+def test_the_shape_notes_do_not_overwrite_the_battery_ones():
+    """Two module-level names collided and the LAST definition won, so every
+    postflop stat told the reader "nothing gates these" -- which is true of
+    the shape report's presence figures and false of the replayed ones."""
+    flop = next(t for t in battery.tabs() if t["key"] == "flop")
+    cbet = next(s for s in flop["stats"] if s.key == "cbet_flop")
+    assert cbet.note.startswith("From the money on this street, replayed")
+    won = next(s for t in battery.tabs() if t["key"] == "showdown"
+               for s in t["stats"] if s.key == "won_sd")
+    assert won.note.startswith("From the stacks, not from a showdown")
