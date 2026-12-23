@@ -346,6 +346,36 @@ STREET_NOTE = (
     "footage.")
 
 
+# PT4 asks three of its flop questions again with the pot shape as a
+# condition: a continuation bet into a reopened pot is a different decision
+# from one into a limped or single-raised pot, and the popup prints both.
+#
+# No new column and no new read. `hand_shape` already classifies every shaped
+# hand (railbird/db/potshape.py) and the cbet flags already exist, so this is
+# a join. What it inherits is the shape's own gates -- a hand whose money did
+# not reconcile or whose button was not corroborated has no shape at all.
+#
+# The NULL is the careful bit. A hand that HAS a shape and is not a 3bet pot
+# scores 0 of 0: it was asked and it did not qualify, which is not the same
+# as not being watched. A hand with no shape scores NULL in both halves and
+# is reported as unobserved, because we genuinely do not know which pot it
+# was. Writing the first case as NULL too would report every single-raised
+# pot in the corpus as an unread hand.
+THREE_BET_POT = "sh.shape IN ('three_bet', 'four_bet_plus')"
+
+
+def _in_3bet_pot(col: str) -> str:
+    return (f"(CASE WHEN sh.shape IS NULL THEN NULL "
+            f"WHEN {THREE_BET_POT} THEN s.{col} ELSE 0 END)")
+
+
+THREE_BET_POT_NOTE = (
+    "The same decision in a pot that was 3bet or bigger, which the shape of "
+    "the preflop commitment ladder already names. A hand whose shape is "
+    "unknown -- its money did not reconcile, or its button was not "
+    "corroborated -- is unobserved here rather than counted as a small pot.")
+
+
 def _street_tab(key, label, letter, saw, fold, fold_opp, saw_typical,
                 fold_typical, cbet, extra_blocked=(), prev_street=False):
     return {
@@ -388,6 +418,22 @@ def _street_tab(key, label, letter, saw, fold, fold_opp, saw_typical,
             Rate(f"raise_cbet_{key}", f"Raise {label} CBet",
                  f"s.raise_cbet_{letter}", f"s.fold_cbet_{letter}_opp", 0.10,
                  STREET_NOTE + " Same denominator as the two above."),
+            # PT4 prints these for the flop only, and so do we: the popup's
+            # turn and river columns do not ask them.
+            *([Rate(f"cbet_{key}_3b", f"CBet {label} in 3Bet+ Pot",
+                    _in_3bet_pot(f"cbet_{letter}"),
+                    _in_3bet_pot(f"cbet_{letter}_opp"), 0.55,
+                    STREET_NOTE + " " + THREE_BET_POT_NOTE),
+               Rate(f"fold_cbet_{key}_3b", f"Fold to {label} CBet in 3Bet+ Pot",
+                    _in_3bet_pot(f"fold_cbet_{letter}"),
+                    _in_3bet_pot(f"fold_cbet_{letter}_opp"), 0.45,
+                    STREET_NOTE + " " + THREE_BET_POT_NOTE),
+               Rate(f"call_cbet_{key}_3b", f"Call {label} CBet in 3Bet+ Pot",
+                    _in_3bet_pot(f"call_cbet_{letter}"),
+                    _in_3bet_pot(f"fold_cbet_{letter}_opp"), 0.40,
+                    STREET_NOTE + " " + THREE_BET_POT_NOTE +
+                    " Shares its denominator with the fold above.")]
+              if letter == "f" else []),
             Rate(f"fold_bet_{key}", f"Fold to {label} Bet",
                  f"s.fold_bet_{letter}", f"s.fold_bet_{letter}_opp", 0.45,
                  STREET_NOTE +
@@ -1176,6 +1222,7 @@ def _battery(conn: sqlite3.Connection, subject: str, args: list,
           FROM hand_player_stats s
           JOIN hands h ON h.hand_id = s.hand_id
           JOIN table_sessions ts ON ts.table_session_id = h.table_session_id
+          LEFT JOIN hand_shape sh ON sh.hand_id = s.hand_id
          WHERE {subject} AND h.validity = 'ok'
            AND s.vpip_opp = 1 AND ts.max_seats = ?""",
         (*args, max_seats)).fetchone()
@@ -1236,6 +1283,7 @@ def _positions(conn: sqlite3.Connection, subject: str, args: list,
           FROM hand_player_stats s
           JOIN hands h ON h.hand_id = s.hand_id
           JOIN table_sessions ts ON ts.table_session_id = h.table_session_id
+          LEFT JOIN hand_shape sh ON sh.hand_id = s.hand_id
          WHERE {subject} AND h.validity = 'ok'
            AND s.vpip_opp = 1 AND ts.max_seats = ?
          GROUP BY s.position""", (*args, max_seats)).fetchall()
