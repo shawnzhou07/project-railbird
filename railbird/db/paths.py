@@ -74,6 +74,12 @@ TOL = cm.RUNG_TOL
 # step; this says what the seat did.
 RAISE, CALL, CHECK, FOLD = "raise", "call", "check", "fold"
 
+# Every way `read_why` can refuse a round, in the order the replay reaches
+# them. Each one is a different repair, which is why they are named apart.
+REFUSALS = ("nonterminating", "all-in for less", "no decisions",
+            "level unconsumed", "chips unplaced", "live seat left owing",
+            "levels not ascending", "frames contradict")
+
 
 @dataclass
 class Decision:
@@ -156,6 +162,22 @@ def read(order: list[int], posted: dict[int, float], totals: dict[int, float],
     was made to put in before it, `totals` each seat's final commitment and
     `levels` its trajectory. Pure arithmetic over those four.
     """
+    return read_why(order, posted, totals, levels)[0]
+
+
+def read_why(order: list[int], posted: dict[int, float],
+             totals: dict[int, float],
+             levels: dict[int, list[tuple[float, int]]]
+             ) -> tuple[Path | None, str]:
+    """`read`, plus the name of the rule that refused it ('' when it closed).
+
+    A refusal is one fact today -- `path_void` -- and that is too coarse to
+    aim work at: "the replay refuses as many streets as the money channel
+    does" says nothing about WHICH of the self-check's clauses is doing the
+    refusing, and they want different fixes. The names are the clauses
+    themselves (`REFUSALS`); nothing downstream changes, since `read` still
+    answers Path or None.
+    """
     live = set(order)
     committed = dict(posted)
     facing = max(posted.values(), default=0.0)
@@ -171,7 +193,7 @@ def read(order: list[int], posted: dict[int, float], totals: dict[int, float],
     while queue:
         guard += 1
         if guard > 8 * len(order) + 8:
-            return None                 # the replay is not terminating
+            return None, "nonterminating"
         seat = queue.pop(0)
         if seat not in live:
             continue
@@ -181,7 +203,9 @@ def read(order: list[int], posted: dict[int, float], totals: dict[int, float],
         kind, to = _decide(nxt, facing, committed[seat],
                            deferring=_deferring(levels, seat, at))
         if kind is None:
-            return None                 # money this seat cannot have put in
+            # Money this seat cannot have put in: a level below the standing
+            # bet and above what it has in, i.e. an all-in for less.
+            return None, "all-in for less"
         path.decisions.append(Decision(
             seat=seat, kind=kind, to_level=to, facing=facing,
             raises_standing=len(path.raisers), entered_before=before,
@@ -203,7 +227,8 @@ def read(order: list[int], posted: dict[int, float], totals: dict[int, float],
 
     path.live = sorted(live)
     path.final_level = facing
-    return path if _closes(path, order, live, committed, totals, used, levels) else None
+    why = _why_not_closed(path, order, live, committed, totals, used, levels)
+    return (None, why) if why else (path, "")
 
 
 def _deferring(levels, seat: int, at: int | None) -> bool:
@@ -257,7 +282,14 @@ def _decide(nxt: float | None, facing: float, committed: float,
 
 
 def _closes(path: Path, order, live, committed, totals, used, levels) -> bool:
-    """Did the replay account for every chip and every level.
+    """Did the replay account for every chip and every level."""
+    return not _why_not_closed(path, order, live, committed, totals, used,
+                               levels)
+
+
+def _why_not_closed(path: Path, order, live, committed, totals, used,
+                    levels) -> str:
+    """Which clause of the self-check refused this replay, '' if none did.
 
     This is the gate the whole module rests on. A replay produces a story
     rather than a single number, so the story has to be checked against the
@@ -266,18 +298,18 @@ def _closes(path: Path, order, live, committed, totals, used, levels) -> bool:
     landed).
     """
     if not path.decisions:
-        return False
+        return "no decisions"
     for seat in order:
         if used[seat] != len(levels.get(seat, [])):
-            return False                # a fall the order cannot explain
+            return "level unconsumed"   # a fall the order cannot explain
         if abs(committed[seat] - totals.get(seat, 0.0)) > TOL:
-            return False                # chips the replay did not place
+            return "chips unplaced"     # chips the replay did not place
     # Nobody may be left owing money, and the levels must ascend.
     if any(committed[s] < path.final_level - TOL for s in live):
-        return False
+        return "live seat left owing"
     if any(b <= a for a, b in zip(path.levels, path.levels[1:])):
-        return False
-    return _frames_agree(path, levels)
+        return "levels not ascending"
+    return "" if _frames_agree(path, levels) else "frames contradict"
 
 
 def _frames_agree(path: Path, levels) -> bool:

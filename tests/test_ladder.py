@@ -58,7 +58,7 @@ def _flags(hand):
     TOTAL commitments, blinds added back."""
     pos = stats.positions(hand)
     return ladder.flags(hand, stats.action_order(hand),
-                        stats._ladder(hand, pos))
+                        stats._ladder(hand, pos), pos)
 
 
 def _rungs(hand):
@@ -130,6 +130,19 @@ def test_the_3bet_denominator_holds_the_seats_that_folded_to_the_open():
     # The opener is not in its own audience, and nothing behind the 3bet is
     # facing a 3bet any more -- the next raise there would be a 4bet.
     assert f[3]["p_3bet_opp"] is None
+
+
+def test_the_3bet_opportunity_records_who_opened():
+    """PT4's 3Bet VS Position needs the OPENER's position on every seat-hand
+    that faced the open. Seat 3 opens and the big blind 3bets; every seat in
+    that audience carries seat 3's position, and the opener itself -- which
+    had no opportunity -- carries none."""
+    hand = _hand(_blinds({3: 3.0, 2: 9.0}), frames={3: 10, 2: 20})
+    f = _flags(hand)
+    opener = stats.positions(hand)[3]
+    for s in (2, 4, 5, 6, 7, 8, 0, 1):
+        assert f[s]["p_3bet_vs"] == opener, (s, f[s]["p_3bet_vs"], opener)
+    assert f[3]["p_3bet_vs"] is None
 
 
 def test_one_raise_is_a_zero_for_the_audience_not_an_absence():

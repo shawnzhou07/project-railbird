@@ -337,3 +337,27 @@ details.prov .grid td { padding:.35rem .5rem; font-size:.8rem }
   background:none; border:0; padding:0; color:var(--accent);
   font:inherit; cursor:pointer; text-decoration:underline;
 }
+
+/* A number on the stats page is a button where the hands behind it can be
+   listed. It has to look like the plain value next to it until hovered. */
+button.pt4-v {
+  background:none; border:0; padding:0; font:inherit; color:inherit;
+  cursor:pointer;
+}
+button.pt4-v:hover b { text-decoration:underline }
+
+/* The hands behind one number, beside the page rather than inside the
+   grid: the grid is dense and a row opening inside it loses the reader. */
+.behind {
+  position:fixed; top:0; right:0; bottom:0; width:min(44rem, 94vw); z-index:20;
+  background:var(--panel); border-left:1px solid var(--line);
+  box-shadow:-12px 0 32px rgba(0,0,0,.45);
+  padding:.9rem 1rem; overflow:auto;
+}
+.behind-top {
+  display:flex; align-items:baseline; justify-content:space-between;
+  gap:1rem; margin:-.9rem -1rem .6rem; padding:.9rem 1rem .5rem;
+  position:sticky; top:-.9rem; background:var(--panel);
+  border-bottom:1px solid var(--line);
+}
+.behind h4 { margin:0; font-size:.95rem }

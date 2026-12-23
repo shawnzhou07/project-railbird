@@ -136,6 +136,11 @@ TOL = cm.RUNG_TOL
 # trajectory, so they are None on an artifact parsed before one was kept.
 FLAGS = ("rfi", "rfi_opp",
          "p_3bet", "p_3bet_opp",
+         # A DIMENSION, not a flag: the OPENER's position on a seat-hand that
+         # faced an open. It is what splits PT4's 3Bet VS Position, which
+         # asks the same 3bets again grouped by who opened rather than by who
+         # 3bet. See `_three_bet`.
+         "p_3bet_vs",
          "open_from_timing", "p_3bet_void",
          "p_4bet", "p_4bet_opp",
          "fold_3bet", "fold_3bet_opp",
@@ -260,13 +265,17 @@ def _read_ladder(hand: m.Hand, totals: dict[int, float]
 
 
 def flags(hand: m.Hand, order: list[int] | None,
-          lad: dict | None) -> dict[int, dict]:
+          lad: dict | None, pos: dict[int, int | None] | None = None
+          ) -> dict[int, dict]:
     """Ladder flags per seat. Pure; every flag is 1, 0 or None, and the three
     SIZES are big blinds or a multiple of one -- see FLAGS.
 
     `order` is the preflop betting order and `lad` the total-commitment ladder,
     both from `db/stats` -- passed in rather than imported, since stats.py has
     them already and they are what the rest of the flag row is built on too.
+    `pos` is the same module's seat -> position map, needed by one column
+    alone (`p_3bet_vs`) and passed the same way rather than re-derived here,
+    so the blind pinning is written down in one place.
 
     None everywhere unless both of these hold, and neither can stand in for
     the other:
@@ -302,17 +311,17 @@ def flags(hand: m.Hand, order: list[int] | None,
     if levels is not None:
         path = paths.read(order, posted, totals, levels)
         if path is not None:
-            _from_path(out, order, path, _witness(hand))
+            _from_path(out, order, path, _witness(hand), pos)
             return out
         # A trajectory was there and the story would not close. That is a
         # fact about the hand worth recording: it is the difference between
         # "no 3bet happened" and "something happened that could not be read".
-        _legacy(out, hand, order, totals, posted)
+        _legacy(out, hand, order, totals, posted, pos)
         for seat in order:
             out[seat]["path_void"] = 1
         return out
 
-    _legacy(out, hand, order, totals, posted)
+    _legacy(out, hand, order, totals, posted, pos)
     return out
 
 
@@ -351,7 +360,8 @@ def replay(hand: m.Hand, order: list[int] | None,
 
 
 def _legacy(out: dict[int, dict], hand: m.Hand, order: list[int],
-            totals: dict[int, float], posted: dict[int, float]) -> None:
+            totals: dict[int, float], posted: dict[int, float],
+            pos: dict[int, int | None] | None = None) -> None:
     """The final-totals reading: RFI and 3Bet only, on two hand shapes.
 
     Everything the module docstring says about the top rung applies here and
@@ -366,14 +376,14 @@ def _legacy(out: dict[int, dict], hand: m.Hand, order: list[int],
     entered = {s: totals[s] > posted[s] + TOL for s in order}
 
     _rfi(out, order, entered, opener, raises)
-    _three_bet(out, order, entered, opener, three, raises)
+    _three_bet(out, order, entered, opener, three, raises, pos)
 
     # Nothing could be read of this hand's ladder beyond the fact that a
     # 3bet is in it. Carried on every seat, because its whole job is to say
     # how big the hole in the rate beside it is.
     void = int(raises == 2 and three is None)
     marked = [k for k in FLAGS
-              if k not in ("p_3bet_void", "open_from_timing",
+              if k not in ("p_3bet_void", "open_from_timing", "p_3bet_vs",
                            "path_read", "path_void", *PATH_ONLY)]
     for seat in order:
         out[seat]["p_3bet_void"] = void
@@ -411,7 +421,8 @@ def _witness(hand: m.Hand) -> set[int]:
 
 
 def _from_path(out: dict[int, dict], order: list[int],
-               path: paths.Path, witness: set[int] | None = None) -> None:
+               path: paths.Path, witness: set[int] | None = None,
+               pos: dict[int, int | None] | None = None) -> None:
     """Every preflop flag, read off a replayed betting round.
 
     Each flag below is one decision's shape. That is the point of the replay:
@@ -496,6 +507,10 @@ def _from_path(out: dict[int, dict], order: list[int],
         # half of the denominator a witnessed-action tracker loses.
         if d.raises_standing == 1:
             _mark(row, "p_3bet", d.kind == paths.RAISE)
+            # Who opened, as a position: PT4's 3Bet VS Position groups the
+            # same 3bets by this instead of by the 3bettor's own seat. The
+            # opener is `path.raisers[0]`, already named by the replay.
+            row["p_3bet_vs"] = (pos or {}).get(opener)
         # 4Bet+: raising over a 3bet or more. Lumped as PT4 lumps it, since a
         # 5bet is the same decision one rung up and splitting it costs the
         # sample without adding a question.
@@ -734,7 +749,8 @@ def _after(order: list[int], seat: int) -> list[int]:
     return order[i + 1:] + order[:i]
 
 
-def _three_bet(out, order, entered, opener, three, raises) -> None:
+def _three_bet(out, order, entered, opener, three, raises,
+               pos=None) -> None:
     """A raise of a raise. The opportunity is the open's whole audience.
 
     Everyone who gets a turn after the open faced exactly one raise, and that
@@ -756,5 +772,9 @@ def _three_bet(out, order, entered, opener, three, raises) -> None:
             continue
         out[seat]["p_3bet_opp"] = 1
         out[seat]["p_3bet"] = 1 if seat == three else 0
+        # Who opened, as a position: the grouping PT4 calls 3Bet VS Position.
+        # It costs nothing -- the opener is already named here, and naming it
+        # is what the opportunity above rests on.
+        out[seat]["p_3bet_vs"] = (pos or {}).get(opener)
         if seat == three:
             break               # behind the 3bet, the next raise is a 4bet

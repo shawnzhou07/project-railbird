@@ -4522,3 +4522,211 @@ duplicate readings were doubling the per-frame series feeding the money and
 action channels on that recording — `actions sampled at 34 frames over 25` is
 its signature — so anything measured on `ce5375402ccd65cd` before this fix is
 suspect, and that recording is recent (the `new4` batch).
+
+## 45. Why a clean hand scores nothing postflop, by reason (2026-12-23)
+
+The postflop half of the battery sits below its own `min_n` even for the
+hero on the whole corpus (CBet Flop n~61 against 93), and the diagnosis
+stopped at four counts per street: reached, bounded, reconciled, replayed
+(section 16.4, `scripts/path_census.py`). Those say a street was lost. They
+do not say to what, and the two halves of "to what" were both invisible:
+
+* **`path_void` is one number covering eight clauses.** `paths.read`
+  answered Path-or-None, so a street refused for an all-in it cannot
+  represent and a street refused because the frames contradict its raiser
+  were the same fact. They want opposite repairs.
+* **Most ways a street is lost never reach `path_void` at all.** It is
+  written only where `paths.read` was CALLED. A street whose money did not
+  reconcile, whose presence flags show fewer than two seats, whose money
+  comes from a seat the cards say was gone, or a hand with no corroborated
+  button, all drop out above it leaving no mark.
+
+So the instrument first, no repair yet:
+
+* `paths.read_why` returns `(path, reason)` with the reason named from
+  `paths.REFUSALS`; `read` is unchanged and still answers Path-or-None, so
+  nothing downstream moves.
+* `post.flags` takes an optional `trace` list and appends one row per street
+  saying how far it got (`post.DROPS` plus the refusal names). Diagnostics
+  only -- no column, no schema change.
+* `scripts/postflop_census.py` ranks the reasons over the stored JSONL. No
+  video, no database, no re-parse.
+
+One distinction the census makes that the funnel could not: a street with no
+money channel is split into a hand that ENDED earlier, which is not a loss,
+and a street the presence flags say was PLAYED with no channel on it, which
+is a board-read loss and is counted.
+
+NOT YET MEASURED -- there is no corpus in the container this was written in.
+
+## 46. PT4's two narrower fold questions (2026-12-23)
+
+Two cells of the popup were drawn empty because our nearest stat was not the
+one PT4 names. Neither needed a new read: both are the existing replay asked
+a narrower question.
+
+**Fold to Raise After CBet.** `fold_raise_<x>` is folding to a raise from
+anyone for any reason -- after calling a donk bet, in a limped pot, as the
+fourth bet of a street. PT4 means the continuation bettor folding to a raise
+of its OWN bet, which is a different spot and the one players read off.
+`fold_raise_cbet_<x>` is that subset (`db/post._raised_cbet`): the seat whose
+`cbet_<x>` is 1, answering the first raise over it. Only the FIRST raise is
+scored -- a cbettor that called a raise and then folded to a re-raise was
+asked twice, and ORing the two turns into one flag would record a fold it did
+not make to the raise this stat names. The wider stat stays beside it.
+
+**Fold to Flop/Turn Float Bet.** The float itself was already identified
+(`db/post._float`); who faced it was not recorded. `fold_float_<x>`
+(`db/post._vs_float`) is every seat asked after the float with that float
+standing as the only raise. Once somebody raises it, `raises_standing` is 2
+and the next seat is answering the raise instead, which is Fold to Raise. The
+flag is named for the street the float was BET on, as the float itself is, so
+our `fold_float_t` is PT4's "Fold to Flop Float Bet" -- the same one-street
+shift section 38 records for the float.
+
+Both inherit the street's own gates and nothing more: the street's money had
+to reconcile against the difference of two pot captions and the replay had to
+close. NOT YET MEASURED ON FOOTAGE -- these are new columns, so they fill on
+the next load, not on the database as it stands.
+## 47. The hands behind a number (2026-12-22)
+
+Every value on the stats page is now a link to the seat-hands it counted.
+`db/battery.stat_hands` answers it and `server.app` serves it at
+`/api/stat-hands/{key}`; the panel is `HandsBehind` in `web/src/components.jsx`
+and opens over the page rather than inside the grid.
+
+Three things about it are deliberate.
+
+**The list is the DENOMINATOR's rows, not the numerator's.** A rate is only
+checkable against the opportunities it declined: a list of the hands somebody
+3bet says nothing about whether the other hands were really chances to 3bet,
+which is where a flag-model bug would be. Each row says what it contributed —
+yes or no for a rate, its two counts for AF, its value for a count or a mean.
+
+**It is gated from the same terms as the aggregate.** `_hand_terms` builds the
+`IS NOT NULL` pair that `Rate.select` filters on, and the query repeats
+`validity = 'ok'`, `vpip_opp = 1` and the table size that `_battery` uses, with
+the same subject predicate (`player_subject` / `hero_subject`, factored out of
+the two batteries for this). The rows therefore sum back to the `k` and `n`
+printed above them, and `test_stat_hands_lists_the_hands_behind_a_number`
+pins the two together. A hand list that quietly disagrees with its number is
+worse than none, because both look authoritative.
+
+**A positional cell passes its raw buckets, not its PT4 column.** Our
+`position` is seats off the button and PT4's columns are groups of those
+(section 38, `lib/pt4.POS_GROUPS`); the browser already knows the mapping, so
+the click sends the bucket list and the server filters `s.position IN (...)`
+rather than learning the grouping a second time.
+
+## 48. 3Bet VS Position: the same 3bets, grouped by who opened (2026-12-23)
+
+The last empty row of PT4's preflop matrix. 3Bet BY Position says what a
+player was willing to 3bet WITH; 3Bet VS Position says who it was willing to
+do it TO, and the two read differently -- 3betting a button open is the
+ordinary play, 3betting an early open is not.
+
+It needed no new read. `db/ladder._three_bet` already names the opener -- the
+opportunity itself rests on naming it -- so the opener's position is written
+onto every seat-hand of that opportunity as `p_3bet_vs`, a DIMENSION beside
+`position` and not a statistic. Both readings fill it: the replay
+(`_from_path`, off `path.raisers[0]`) and the final-totals fallback
+(`_legacy`). `db/stats.rows` passes its own seat->position map down rather
+than letting ladder.py re-derive it, so the blind pinning stays written in one
+place.
+
+`battery._positions_vs` is the second split, over the 3bet alone -- it is the
+one decision of ours whose opponent the replay names, and the popup asks for
+no other. Same numerator and denominator as the BY row, so the two Total cells
+agree and the buckets of each sum to the same n; a test pins that.
+
+On the page, a row in `web/src/lib/pt4.js` marked `vs: true` reads its cells
+from `positions_vs` (`components.jsx` `Matrix`). Those cells are not
+click-through to the hands behind them: the drill-down filters on `position`,
+which for this row would name the wrong seat.
+
+New column, so it fills on the next load. Nothing in it is gated beyond what
+3Bet% already is -- a seat-hand with a 3bet opportunity has a corroborated
+button, which is what gives it a position to record.
+
+## 46. A street read without knowing who had the button (2026-12-23)
+
+Section 45's census, over 4,318 clean hands:
+
+```
+  no ring (button not corroborated)    1531    35.5%
+  preflop aggressor named               662    15.3%
+
+FLOP  2787 street-hands reached the funnel
+  hand ended before this street        1682   60.4%
+  SCORED                                661   23.7%
+  money refused                         179    6.4%
+  fewer than two seats seen             127    4.6%
+  folded a survivor                      64    2.3%
+  street played, no money channel        57    2.0%
+  level unconsumed                       14    0.5%
+  chips unplaced / all-in for less        3    0.1%
+
+RANKED over all three streets -- street-hands lost
+  money refused                         295
+  street played, no money channel       276
+  fewer than two seats seen             254
+  folded a survivor                     110
+  level unconsumed                       18
+  chips unplaced / all-in / absent seat    7
+```
+
+Three findings, in order of size:
+
+1. **The biggest loss in the postflop funnel is the BUTTON, and it is not
+   postflop.** 1,531 clean hands (35.5%) score nothing after the flop because
+   `stats.ring` refuses, before any street is looked at.
+2. **The replay itself is not the problem.** 25 street-hands over the whole
+   corpus fail its self-check, against 295 to the money and 276 to a street
+   played with no money channel. The pt4-gap note that "the replay refuses as
+   many reconciled streets as the money channel refuses streets" is from
+   2026-12-13 and no longer holds: `refused by presence` (110) is most of
+   what `path_void` now counts, and that is the `_folded_a_survivor` veto
+   doing its job rather than a defect.
+3. **60% of clean hands end preflop**, which is normal poker and not a fault.
+   The census separates it from a street the presence flags say was PLAYED
+   with no channel on it, which is a board-read loss and is counted.
+
+### Unique closure: REFUTED, with numbers
+The postflop replay does not need to know who the button is. It needs to know
+where the lap starts, and that is one of a handful of rotations of the live
+seats (dealt seats sorted ascending are already clockwise). The first rule
+tried was: accept the street where exactly ONE rotation closes.
+
+`scripts/rotation_probe.py`, over the 1,208 streets that score today with a
+corroborated button, where the true rotation is known:
+
+```
+  unique + right                    0    0.0%
+  unique + WRONG                    0    0.0%
+  ambiguous, flags AGREE          663   54.9%
+  ambiguous, flags DIFFER         545   45.1%
+  none                              0    0.0%
+```
+
+Zero in both directions. EVERY rotation closes EVERY time, and the reason is
+structural rather than a tuning failure: postflop every seat starts owing
+nothing, so any starting seat tells a legal story, and `_deferring` reads who
+moved first off the FRAMES, not off the order. Do not re-run this rule.
+
+### What replaced it: fill the cells the button cannot change
+The same run says 54.9% of those streets come out with the same flags
+whichever rotation is taken. On those the button is not a missing input: it
+cannot change the answer. So `post._invariant` replays every rotation and
+keeps a column where they all agree, withholding one where they differ.
+
+Column by column, not all-or-nothing. All-or-nothing was tried first and is
+worse for no gain in honesty: an ordinary bet-and-call disagrees only on
+`af_<street>_check`, because the seat that did not bet either checked first or
+was simply not asked before the bet landed, and voiding the street over that
+throws away the fold and call columns every rotation agrees on.
+
+Withheld entirely on a buttonless street, by construction: everything needing
+the preflop aggressor (the whole cbet family, donk, probe, delayed cbet) and
+everything carried from the street before (float, barrel), because those ask
+WHO did something, which is what this reading does not claim to know. Nothing
+is carried out of such a street either.

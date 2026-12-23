@@ -42,23 +42,18 @@ export const PREFLOP_ROWS = [
   { label: 'PFR', key: 'pfr' },
   { label: 'Raise First In', key: 'rfi' },
   { label: '3Bet BY Position', key: 'p_3bet' },
-  {
-    label: '3Bet VS Position',
-    key: null,
-    why: 'Splits the same 3bets by the OPENER’s position rather than the '
-      + '3bettor’s. The replay names the opener, so this is a grouping we '
-      + 'do not yet store, not a read we cannot make.',
-  },
+  // Grouped by the OPENER's position, not the 3bettor's -- see `vs` in
+  // components.jsx Matrix. Same k and n as the row above, so the two
+  // Total cells agree.
+  { label: '3Bet VS Position', key: 'p_3bet', vs: true },
   { label: 'Fold to 3Bet After Raising', key: 'fold_3bet' },
   { label: '4Bet+ After Raising', key: 'p_4bet' },
   { label: 'Fold to 4Bet After 3Bet', key: 'fold_4bet' },
   { label: 'Squeeze', key: 'squeeze' },
-  {
-    label: 'Limp & Call Raise',
-    key: null,
-    why: 'Limped, then called a raise behind. Both halves are in the '
-      + 'commitment trajectory; the pair is not stored as one flag yet.',
-  },
+  // Our `limp_call` is this stat: the seat's first preflop turn is a call
+  // with no raise standing, and a later turn facing a raise is a call too
+  // (ladder.py). PT4's name is kept because this is PT4's layout.
+  { label: 'Limp & Call Raise', key: 'limp_call' },
 ]
 
 // The rest of our preflop battery, which PT4 keeps on other screens. Shown
@@ -92,11 +87,11 @@ export const POSTFLOP = [
       { label: 'CBet Flop', key: 'cbet_flop' },
       { label: 'Fold to CBet', key: 'fold_cbet_flop' },
       { label: 'Call CBet', key: 'call_cbet_flop' },
-      { label: 'CBet in 3Bet+ Pot', key: null, why: THREE_BET_POT() },
-      { label: 'Fold to CBet in 3Bet+ Pot', key: null, why: THREE_BET_POT() },
-      { label: 'Call CBet in 3Bet+ Pot', key: null, why: THREE_BET_POT() },
+      { label: 'CBet in 3Bet+ Pot', key: 'cbet_flop_3b', hint: THREE_BET_POT() },
+      { label: 'Fold to CBet in 3Bet+ Pot', key: 'fold_cbet_flop_3b', hint: THREE_BET_POT() },
+      { label: 'Call CBet in 3Bet+ Pot', key: 'call_cbet_flop_3b', hint: THREE_BET_POT() },
       { label: 'Raise CBet', key: 'raise_cbet_flop' },
-      { label: 'Fold to Raise After CBet', key: 'fold_raise_flop' },
+      { label: 'Fold to Raise After CBet', key: 'fold_raise_cbet_flop' },
     ],
   },
   {
@@ -123,37 +118,27 @@ export const POSTFLOP = [
       { label: '3Bet Check Raise', key: 'raise_cr_flop' },
       { label: 'Call Check Raise', key: 'call_cr_flop' },
       { label: 'Fold to Check Raise', key: 'fold_cr_flop' },
-      { label: 'Fold to Flop Float Bet', key: null, why: VS_FLOAT() },
-      { label: 'Fold to Turn Float Bet', key: null, why: VS_FLOAT() },
+      { label: 'Fold to Flop Float Bet', key: 'fold_float_turn', hint: FLOAT_SHIFT() },
+      { label: 'Fold to Turn Float Bet', key: 'fold_float_river', hint: FLOAT_SHIFT() },
     ],
   },
 ]
 
 function THREE_BET_POT() {
-  return 'The same cbet stat with the pot shape as a condition. Pot shape is '
-    + 'already computed per hand (railbird/db/potshape.py); it is not yet '
-    + 'joined onto the per-seat postflop flags.'
+  return 'The same cbet stat with the pot\u2019s preflop shape as a '
+    + 'condition. Read the unobserved count on this row carefully: a hand '
+    + 'whose shape IS known and was a small pot scores 0 of 0, while a hand '
+    + 'with no shape at all \u2014 the money did not reconcile, or the button '
+    + 'was not corroborated \u2014 is counted unobserved. Unobserved here '
+    + 'means we could not tell which pot this was, not that the street went '
+    + 'unread.'
 }
 
-function VS_DONK() {
-  return 'The answer to somebody else’s donk bet. We record the donk '
-    + 'itself and the generic fold/call/raise to a bet on the street, but not '
-    + 'which of those bets was a donk.'
-}
 
-function VS_CR() {
-  return 'The answer to somebody else’s check-raise. Fold to Check Raise '
-    + 'is recorded; the call and the re-raise are not yet separated out.'
-}
 
 function FLOAT_SHIFT() {
   return 'PT4 names the float after the street whose bet was called; this is '
     + 'our flag for the bet that followed it, one street on.'
-}
-
-function VS_FLOAT() {
-  return 'The answer to somebody else’s float. We record the float; who '
-    + 'faced it is not stored as its own opportunity.'
 }
 
 // A street tab shows the PT4 grid where there is one, and then every other

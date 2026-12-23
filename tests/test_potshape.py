@@ -22,7 +22,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from railbird.db import battery, load, potshape
+from railbird.db import battery, hero, load, potshape
 from railbird.model import (Commitments, Hand, Seat, SeatCommitment, TableId)
 
 TABLE = TableId("NLHA", "Purple", "08", 0.25, 0.50, 0.10, bracket_n=9)
@@ -247,3 +247,56 @@ def test_one_recording_can_be_reported_on_its_own():
     conn = _loaded(hands + [other])
     assert battery.shape_report(conn)["hands"]["ok"] == 2
     assert battery.shape_report(conn, video_id="v2")["hands"]["shaped"] == 1
+
+
+def test_the_shape_notes_do_not_overwrite_the_battery_ones():
+    """Two module-level names collided and the LAST definition won, so every
+    postflop stat told the reader "nothing gates these" -- which is true of
+    the shape report's presence figures and false of the replayed ones."""
+    flop = next(t for t in battery.tabs() if t["key"] == "flop")
+    cbet = next(s for s in flop["stats"] if s.key == "cbet_flop")
+    assert cbet.note.startswith("From the money on this street, replayed")
+    won = next(s for t in battery.tabs() if t["key"] == "showdown"
+               for s in t["stats"] if s.key == "won_sd")
+    assert won.note.startswith("From the stacks, not from a showdown")
+
+
+def _battery_by_key(conn):
+    """The hero battery over this corpus, flattened by stat key."""
+    st = hero.report(conn, max_seats=9)
+    return {s["key"]: s for tab in st["tabs"] for s in tab["stats"]}
+
+
+def test_cbet_in_a_3bet_pot_counts_only_the_3bet_pots():
+    """PT4's 3Bet+ pot column is the cbet flag joined onto the hand's shape.
+
+    The NULL is what this pins. A hand that HAS a shape and is a small pot
+    was asked and did not qualify, so it scores nothing and is not
+    'unobserved'; a hand with NO shape genuinely could not be sorted into
+    either pot and must be. Getting that backwards reports every
+    single-raised pot in the corpus as an unread hand.
+    """
+    hands = [
+        _hand({1: 0.0, 2: 0.0, 5: 3.0, 7: 9.0}, board="AsKd2c", hand_id="a"),
+        _hand({1: 0.0, 2: 2.0, 0: 3.0}, board="AsKd2c", hand_id="b"),
+        _hand({1: 0.0, 2: 2.0, 0: 3.0}, board="AsKd2c", button=None,
+              hand_id="c"),
+    ]
+    for h in hands:
+        h.hero_seat = 5
+        next(s for s in h.seats if s.seat == 5).is_hero = True
+    conn = _loaded(hands)
+    # The seat continuation-bet on the flop of all three hands. Only the
+    # first is a 3bet pot; the third has no shape at all.
+    conn.execute("""UPDATE hand_player_stats SET cbet_f = 1, cbet_f_opp = 1
+                     WHERE seat = 5""")
+    conn.commit()
+
+    by = _battery_by_key(conn)
+    assert (by["cbet_flop"]["k"], by["cbet_flop"]["n"]) == (3, 3)
+    # One 3bet pot bet; the single-raised pot contributes 0 of 0; the
+    # unshaped hand contributes nothing and says so.
+    assert (by["cbet_flop_3b"]["k"], by["cbet_flop_3b"]["n"]) == (1, 1)
+    assert by["cbet_flop_3b"]["unobserved"] == 1
+    # PT4 asks it of the flop only.
+    assert "cbet_turn_3b" not in by

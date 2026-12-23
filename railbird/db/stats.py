@@ -570,7 +570,7 @@ def rows(hand: m.Hand) -> list[dict]:
     pos = positions(hand)
     lad = _ladder(hand, pos)
     order = action_order(hand)
-    lflags = ladder.flags(hand, order, lad)
+    lflags = ladder.flags(hand, order, lad, pos)
     # The preflop round, replayed once and used twice: the preflop battery
     # reads its rungs and the postflop one needs its last raiser, who is the
     # aggressor the flop inherits.

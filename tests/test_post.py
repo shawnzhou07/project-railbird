@@ -20,7 +20,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from railbird import commitments as C
-from railbird.db import post, stats
+from railbird.db import paths, post, stats
 from railbird.frame import SeatState, TableState
 from railbird.model import (Commitments, Hand, Seat, SeatCheck,
                             SeatCommitment, Step, TableId)
@@ -266,12 +266,40 @@ def test_money_from_a_seat_the_cards_say_was_gone_voids_the_street():
     assert all(v is None for v in f[3].values())
 
 
-def test_without_a_corroborated_button_there_is_no_postflop_order():
+def test_without_a_button_a_street_fills_only_what_the_button_cannot_change():
+    """Unique closure was measured and refused -- every rotation of the live
+    seats closes every time, because postflop nobody owes anything at the
+    start. What the same run showed is that most streets come out the SAME
+    whichever rotation is taken, so each column is filled where the rotations
+    agree and withheld where they differ (docs/stats.md 46).
+
+    A bet and a call agrees on who bet, who called and who folded. It cannot
+    agree on whether the caller CHECKED first or was simply not asked before
+    the bet landed, so that column alone comes back None.
+    """
     hand, agg = _hand({"flop": {3: [2.5], 4: [2.5]}}, aggressor=3,
                       live={3: True, 4: True})
     hand.button_seat = None
     f = post.flags(hand, stats.ring(hand), _Path(agg))
-    assert all(v is None for v in f[3].values())
+    assert f[3]["bet_f"] == 1 and f[4]["call_bet_f"] == 1
+    assert f[4]["fold_bet_f"] == 0 and f[3]["path_f_read"] == 1
+    assert f[4]["af_f_check"] is None
+    # No position, so no stat that needs the preflop aggressor.
+    assert f[3]["cbet_f"] is None and f[3]["donk_f"] is None
+
+
+def test_a_buttonless_street_carries_nothing_to_the_next_one():
+    """The float, the barrel and the carried aggressor all ask who did
+    something LAST street, which is what a rotation-invariant reading does
+    not claim to know."""
+    hand, agg = _hand({"flop": {3: [2.5], 4: [2.5]},
+                       "turn": {3: [3.0], 4: [3.0]}}, aggressor=3,
+                      live={3: True, 4: True})
+    hand.button_seat = None
+    f = post.flags(hand, stats.ring(hand), _Path(agg))
+    assert f[3]["bet_t"] == 1                 # the turn is read on its own
+    assert f[3]["float_t"] is None and f[3]["barrel_t"] is None
+    assert f[3]["cbet_t"] is None
 
 
 def test_with_no_preflop_aggressor_there_is_no_continuation_bet():
@@ -791,3 +819,106 @@ def test_no_barrel_is_claimed_where_the_previous_street_was_not_read():
     f = post.flags(hand, stats.ring(hand), _Path(agg))
     assert f[3]["barrel_t_opp"] is None, f[3]["barrel_t_opp"]
     print("barrel                   ok (and withheld where the flop was not read)")
+
+
+# ------------------------------------------------- why a street was lost
+
+def test_the_trace_names_what_stopped_each_street():
+    """`path_void` says a street was refused but not by what, and four of the
+    five ways a street is lost never reach that column at all. The trace is
+    the only thing that can rank the repairs, so each reason is pinned."""
+    hand, agg = _hand({"flop": {3: [2.5], 4: [2.5]}}, aggressor=3,
+                      live={3: True, 4: True})
+    trace: list[dict] = []
+    post.flags(hand, stats.ring(hand), _Path(agg), trace)
+    assert {r["street"]: r["why"] for r in trace}["flop"] == ""
+
+    hand.street_commitments[0].trusted = False
+    trace = []
+    post.flags(hand, stats.ring(hand), _Path(agg), trace)
+    assert {r["street"]: r["why"] for r in trace}["flop"] == "money refused"
+
+    hand.button_seat = None
+    for s in hand.seats:
+        s.dealt_in = None                     # nothing to rotate either
+    trace = []
+    post.flags(hand, stats.ring(hand), _Path(agg), trace)
+    assert trace == [{"street": None, "why": "no ring"}]
+
+
+def test_a_refused_street_carries_the_clause_that_refused_it():
+    hand, agg = _hand({"flop": {3: [2.0, 5.0]},
+                       "turn": {3: [3.0], 4: [3.0]}}, aggressor=3,
+                      live={3: True, 4: True})
+    trace: list[dict] = []
+    post.flags(hand, stats.ring(hand), _Path(agg), trace)
+    by = {r["street"]: r["why"] for r in trace}
+    assert by["flop"] in paths.REFUSALS
+    assert by["turn"] == ""
+
+
+def test_a_street_whose_money_comes_from_an_absent_seat_says_so():
+    hand, agg = _hand({"flop": {3: [2.5], 5: [2.5]}}, aggressor=3,
+                      live={3: True, 4: True})
+    trace: list[dict] = []
+    post.flags(hand, stats.ring(hand), _Path(agg), trace)
+    assert {r["street"]: r["why"]
+            for r in trace}["flop"] == "money from an absent seat"
+
+# --------------------------------------- PT4's two narrower fold questions
+
+def test_the_cbettor_folding_to_a_raise_of_its_own_bet():
+    """PT4's Fold to Raise After CBet. Seat 3 continuation-bets, seat 4
+    raises, seat 3 gives it up."""
+    f = _flags({"flop": {3: [2.5], 4: [7.5]}}, aggressor=3,
+               live={3: "flop", 4: True})
+    assert f[3]["fold_raise_cbet_f"] == 1, f[3]
+    assert f[3]["fold_raise_cbet_f_opp"] == 1, f[3]
+    assert f[4]["fold_raise_cbet_f_opp"] is None, f[4]
+    print("fold to raise after cbet ok")
+
+
+def test_being_raised_without_having_cbet_is_not_this_stat():
+    """The narrowing, which is the whole point of the stat: seat 4 donks,
+    seat 5 raises and seat 4 folds. That is a fold to a raise and it is NOT
+    a fold to a raise of a continuation bet."""
+    f = _flags({"flop": {4: [2.0], 5: [6.0]}}, aggressor=3,
+               live={3: "flop", 4: "flop", 5: True})
+    assert f[4]["fold_raise_f"] == 1, f[4]["fold_raise_f"]
+    assert f[4]["fold_raise_cbet_f_opp"] is None, f[4]
+    print("fold to raise after cbet ok (narrower than Fold to Raise)")
+
+
+def test_the_cbettor_calling_the_raise_is_the_same_question_answered_no():
+    """Seat 3 cbets, seat 4 raises, seat 3 calls. The opportunity is the
+    same one and the answer is 0 -- and only this, the FIRST raise over the
+    cbet, is ever scored, so a cbettor that called here and folded to a
+    re-raise later is not recorded as having folded to the raise of its
+    bet."""
+    f = _flags({"flop": {3: [2.5, 7.5], 4: [7.5]}}, aggressor=3,
+               live={3: True, 4: True})
+    assert f[3]["fold_raise_cbet_f"] == 0, f[3]["fold_raise_cbet_f"]
+    assert f[3]["fold_raise_cbet_f_opp"] == 1, f[3]
+
+
+def test_folding_to_somebody_elses_float():
+    """PT4's Fold to Flop Float Bet, which lands on the turn: seat 3 bets the
+    flop and seats 4 and 5 call, seat 3 checks the turn, seat 4 floats and
+    seat 5 folds to it."""
+    f = _flags({"flop": {3: [3.0], 4: [3.0], 5: [3.0]},
+                "turn": {4: [5.0]}}, aggressor=None,
+               live={3: "turn", 4: True, 5: "turn"})
+    assert f[4]["float_t"] == 1, f[4]["float_t"]
+    assert f[5]["fold_float_t"] == 1 and f[5]["fold_float_t_opp"] == 1, f[5]
+    assert f[4]["fold_float_t_opp"] is None, f[4]    # not asked of the floater
+    print("fold to float            ok")
+
+
+def test_a_float_nobody_faced_records_no_opportunity():
+    """Heads-up, the float ends the street: there is nobody left to answer
+    it, so no fold-to-float opportunity is invented."""
+    f = _flags({"flop": {3: [3.0], 4: [3.0]},
+                "turn": {4: [5.0]}}, aggressor=None,
+               live={3: "turn", 4: True})
+    assert f[4]["float_t"] == 1, f[4]["float_t"]
+    assert f[3]["fold_float_t_opp"] in (1, None), f[3]

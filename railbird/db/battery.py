@@ -342,8 +342,38 @@ STREET_NOTE = (
     "From the money on this street, replayed: the street opens with nobody "
     "owing anything, so a stack fall is a commitment outright and a bet is a "
     "raise over nothing. Read only where its commitments reconciled against "
-    "the pot caption and the button was corroborated. Not yet measured on "
-    "footage.")
+    "the pot caption. Where the button is unknown, only the cells no seating "
+    "order could change are filled.")
+
+
+# PT4 asks three of its flop questions again with the pot shape as a
+# condition: a continuation bet into a reopened pot is a different decision
+# from one into a limped or single-raised pot, and the popup prints both.
+#
+# No new column and no new read. `hand_shape` already classifies every shaped
+# hand (railbird/db/potshape.py) and the cbet flags already exist, so this is
+# a join. What it inherits is the shape's own gates -- a hand whose money did
+# not reconcile or whose button was not corroborated has no shape at all.
+#
+# The NULL is the careful bit. A hand that HAS a shape and is not a 3bet pot
+# scores 0 of 0: it was asked and it did not qualify, which is not the same
+# as not being watched. A hand with no shape scores NULL in both halves and
+# is reported as unobserved, because we genuinely do not know which pot it
+# was. Writing the first case as NULL too would report every single-raised
+# pot in the corpus as an unread hand.
+THREE_BET_POT = "sh.shape IN ('three_bet', 'four_bet_plus')"
+
+
+def _in_3bet_pot(col: str) -> str:
+    return (f"(CASE WHEN sh.shape IS NULL THEN NULL "
+            f"WHEN {THREE_BET_POT} THEN s.{col} ELSE 0 END)")
+
+
+THREE_BET_POT_NOTE = (
+    "The same decision in a pot that was 3bet or bigger, which the shape of "
+    "the preflop commitment ladder already names. A hand whose shape is "
+    "unknown -- its money did not reconcile, or its button was not "
+    "corroborated -- is unobserved here rather than counted as a small pot.")
 
 
 def _street_tab(key, label, letter, saw, fold, fold_opp, saw_typical,
@@ -388,6 +418,22 @@ def _street_tab(key, label, letter, saw, fold, fold_opp, saw_typical,
             Rate(f"raise_cbet_{key}", f"Raise {label} CBet",
                  f"s.raise_cbet_{letter}", f"s.fold_cbet_{letter}_opp", 0.10,
                  STREET_NOTE + " Same denominator as the two above."),
+            # PT4 prints these for the flop only, and so do we: the popup's
+            # turn and river columns do not ask them.
+            *([Rate(f"cbet_{key}_3b", f"CBet {label} in 3Bet+ Pot",
+                    _in_3bet_pot(f"cbet_{letter}"),
+                    _in_3bet_pot(f"cbet_{letter}_opp"), 0.55,
+                    STREET_NOTE + " " + THREE_BET_POT_NOTE),
+               Rate(f"fold_cbet_{key}_3b", f"Fold to {label} CBet in 3Bet+ Pot",
+                    _in_3bet_pot(f"fold_cbet_{letter}"),
+                    _in_3bet_pot(f"fold_cbet_{letter}_opp"), 0.45,
+                    STREET_NOTE + " " + THREE_BET_POT_NOTE),
+               Rate(f"call_cbet_{key}_3b", f"Call {label} CBet in 3Bet+ Pot",
+                    _in_3bet_pot(f"call_cbet_{letter}"),
+                    _in_3bet_pot(f"fold_cbet_{letter}_opp"), 0.40,
+                    STREET_NOTE + " " + THREE_BET_POT_NOTE +
+                    " Shares its denominator with the fold above.")]
+              if letter == "f" else []),
             Rate(f"fold_bet_{key}", f"Fold to {label} Bet",
                  f"s.fold_bet_{letter}", f"s.fold_bet_{letter}_opp", 0.45,
                  STREET_NOTE +
@@ -413,6 +459,17 @@ def _street_tab(key, label, letter, saw, fold, fold_opp, saw_typical,
                  "not part of the three above, because a seat that called a "
                  "bet and then faced a raise has been asked twice and the "
                  "two answers are different facts about it."),
+            Rate(f"fold_raise_cbet_{key}", f"Fold to {label} Raise After CBet",
+                 f"s.fold_raise_cbet_{letter}",
+                 f"s.fold_raise_cbet_{letter}_opp", 0.45, STREET_NOTE +
+                 " The subset of Fold to Raise where the seat that raised "
+                 "had made the continuation bet. PT4's stat, and the "
+                 "narrower one: Fold to Raise beside it counts being raised "
+                 "for any reason -- after calling a donk bet, or as the "
+                 "fourth bet of a street -- which is a different spot. Only "
+                 "the FIRST raise over the cbet is scored, since a cbettor "
+                 "that called a raise and then faced a re-raise was asked "
+                 "twice and the two answers are different facts about it."),
             Rate(f"fold_cr_{key}", f"Fold to {label} Check Raise",
                  f"s.fold_cr_{letter}", f"s.fold_cr_{letter}_opp", 0.55,
                  STREET_NOTE +
@@ -507,6 +564,15 @@ def _street_tab(key, label, letter, saw, fold, fold_opp, saw_typical,
                     "rate is not comparable with a PT3 float. A seat asked "
                     "before the previous bettor gets no opportunity rather "
                     "than a loosely scored one."),
+               Rate(f"fold_float_{key}", f"Fold to {label} Float",
+                    f"s.fold_float_{letter}", f"s.fold_float_{letter}_opp",
+                    0.45, STREET_NOTE +
+                    " The answer to somebody else's float: a seat asked "
+                    "with that float standing as the only raise. Named for "
+                    "the street the float was BET on, as the float itself "
+                    "is, so this is PT4's Fold to Float Bet one street "
+                    "later. Once the float is raised the next seat is "
+                    "answering the raise instead, which is Fold to Raise."),
                Rate(f"barrel_{key}", f"Barrel {label}",
                     f"s.barrel_{letter}", f"s.barrel_{letter}_opp", 0.45,
                     STREET_NOTE +
@@ -1122,6 +1188,22 @@ def tabs() -> list[dict]:
     ]
 
 
+def player_subject(player_id: str) -> tuple[str, list]:
+    """The seat-hands of one resolved opponent. [REGISTRY SEAM.]"""
+    return "s.player_id = ?", [player_id]
+
+
+def hero_subject(video_id: str | None = None) -> tuple[str, list]:
+    """The hero's own seat-hands, which need no registry -- see
+    `hero_battery` for why the seat rather than an identity."""
+    subject = "h.hero_seat IS NOT NULL AND s.seat = h.hero_seat"
+    args: list = []
+    if video_id:
+        subject += " AND h.video_id = ?"
+        args.append(video_id)
+    return subject, args
+
+
 def player_battery(conn: sqlite3.Connection, player_id: str,
                    max_seats: int = 9) -> dict:
     """Every computable stat for one opponent, at ONE table size.
@@ -1131,7 +1213,8 @@ def player_battery(conn: sqlite3.Connection, player_id: str,
     is what VPIP is a judgement about, so the same number means different
     things at 6-max and 9-max. Mixing them would describe neither.
     """
-    return _battery(conn, "s.player_id = ?", [player_id], max_seats)
+    subject, args = player_subject(player_id)
+    return _battery(conn, subject, args, max_seats)
 
 
 def hero_battery(conn: sqlite3.Connection, max_seats: int = 9,
@@ -1151,11 +1234,7 @@ def hero_battery(conn: sqlite3.Connection, max_seats: int = 9,
     subject without an OCR'd string anywhere in the chain. It is the one
     player in the corpus whose identity is not a guess.
     """
-    subject = "h.hero_seat IS NOT NULL AND s.seat = h.hero_seat"
-    args: list = []
-    if video_id:
-        subject += " AND h.video_id = ?"
-        args.append(video_id)
+    subject, args = hero_subject(video_id)
     return _battery(conn, subject, args, max_seats)
 
 
@@ -1176,6 +1255,7 @@ def _battery(conn: sqlite3.Connection, subject: str, args: list,
           FROM hand_player_stats s
           JOIN hands h ON h.hand_id = s.hand_id
           JOIN table_sessions ts ON ts.table_session_id = h.table_session_id
+          LEFT JOIN hand_shape sh ON sh.hand_id = s.hand_id
          WHERE {subject} AND h.validity = 'ok'
            AND s.vpip_opp = 1 AND ts.max_seats = ?""",
         (*args, max_seats)).fetchone()
@@ -1196,6 +1276,58 @@ def _battery(conn: sqlite3.Connection, subject: str, args: list,
         "tabs": out_tabs,
         "positions": _positions(conn, subject, args, max_seats,
                                 [it for it in items if it.kind == "rate"]),
+        "positions_vs": _positions_vs(conn, subject, args, max_seats,
+                                      [it for it in items
+                                       if it.key in VS_OPENER]),
+    }
+
+
+# The stats PT4 asks a second time grouped by the OPENER's position rather
+# than the subject's own. Only the 3bet: it is the one decision of ours whose
+# opponent is named by the replay, and PT4's popup asks for no other.
+VS_OPENER = ("p_3bet",)
+
+
+def _positions_vs(conn: sqlite3.Connection, subject: str, args: list,
+                  max_seats: int, rates: list) -> dict:
+    """PT4's 3Bet VS Position: the same 3bets, grouped by who OPENED.
+
+    The subject's own position says what it was willing to 3bet with; the
+    opener's says who it was willing to do it to, and the two read
+    differently -- 3betting a button open is the ordinary play and 3betting
+    an early open is not. Same numerator and same denominator as 3Bet BY
+    Position, so the two rows sum to the same total.
+
+    `p_3bet_vs` is written by db/ladder with the opportunity itself, so this
+    needs no join and no second gate: every seat-hand that has a 3bet
+    opportunity and a corroborated button has it. A row with NULL there had
+    no opportunity to group.
+    """
+    if not rates:
+        return {"stats": [], "buckets": [], "unpositioned": 0}
+    select = ",".join(it.select() for it in rates)
+    rows = conn.execute(f"""
+        SELECT s.p_3bet_vs AS position, COUNT(*) AS dealt, {select}
+          FROM hand_player_stats s
+          JOIN hands h ON h.hand_id = s.hand_id
+          JOIN table_sessions ts ON ts.table_session_id = h.table_session_id
+          LEFT JOIN hand_shape sh ON sh.hand_id = s.hand_id
+         WHERE {subject} AND h.validity = 'ok'
+           AND s.vpip_opp = 1 AND ts.max_seats = ?
+         GROUP BY s.p_3bet_vs""", (*args, max_seats)).fetchall()
+
+    by_pos = {r["position"]: r for r in rows}
+    order = [p for p in POSITION_SEQUENCE if p in by_pos]
+    order += sorted(p for p in by_pos
+                    if p is not None and p not in POSITION_SEQUENCE)
+    return {
+        "stats": [{"key": it.key, "label": it.label, "min_n": it.min_n}
+                  for it in rates],
+        "buckets": [{"position": p, "label": position_label(p),
+                     "dealt": by_pos[p]["dealt"],
+                     "stats": [_served(it.read(by_pos[p])) for it in rates]}
+                    for p in order],
+        "unpositioned": (by_pos[None]["dealt"] if None in by_pos else 0),
     }
 
 
@@ -1236,6 +1368,7 @@ def _positions(conn: sqlite3.Connection, subject: str, args: list,
           FROM hand_player_stats s
           JOIN hands h ON h.hand_id = s.hand_id
           JOIN table_sessions ts ON ts.table_session_id = h.table_session_id
+          LEFT JOIN hand_shape sh ON sh.hand_id = s.hand_id
          WHERE {subject} AND h.validity = 'ok'
            AND s.vpip_opp = 1 AND ts.max_seats = ?
          GROUP BY s.position""", (*args, max_seats)).fetchall()
@@ -1254,6 +1387,76 @@ def _positions(conn: sqlite3.Connection, subject: str, args: list,
                      "stats": [_served(it.read(by_pos[p])) for it in rates]}
                     for p in order],
         "unpositioned": (by_pos[None]["dealt"] if None in by_pos else 0),
+    }
+
+
+# ---------------------------------------------------------------------
+# The hands behind one number.
+# ---------------------------------------------------------------------
+
+def _hand_terms(item) -> tuple[str, str, str]:
+    """Which seat-hands one statistic counted, and what each contributed.
+
+    The rows are the DENOMINATOR's, not the numerator's, and each carries
+    its own `k`: a rate is only readable next to the opportunities it
+    declined, and a list of hits alone cannot be checked against anything.
+    The predicate is the same `IS NOT NULL` pair the aggregate filters on,
+    so the rows returned here sum back to the `k` and `n` on the page.
+    """
+    if item.kind in ("rate", "ratio"):
+        where = f"{item.num} IS NOT NULL AND {item.den} IS NOT NULL"
+        if item.kind == "ratio":
+            # AF: both terms are counts rather than flags, and a seat-hand
+            # that neither bet nor called is not an observation of anything.
+            where += f" AND ({item.num} > 0 OR {item.den} > 0)"
+        return where, item.num, item.den
+    if item.kind == "count":
+        return f"{item.col} = 1", item.col, "NULL"
+    return f"{item.col} IS NOT NULL", item.col, "NULL"      # mean
+
+
+def stat_hands(conn: sqlite3.Connection, subject: str, args: list,
+               max_seats: int, key: str, positions: list[int] | None = None,
+               limit: int = 300) -> dict | None:
+    """The seat-hands behind one statistic, newest recording first.
+
+    Gated identically to `_battery` -- same subject, same `validity = 'ok'`,
+    same dealt-in and table-size conditions. If this list and the number
+    above it ever disagree, one of the two is wrong, so they are written
+    from the same terms.
+    """
+    item = next((it for t in tabs() for it in t["stats"] if it.key == key), None)
+    if item is None:
+        return None
+    where, k_expr, n_expr = _hand_terms(item)
+    pos = ""
+    if positions:
+        pos = f" AND s.position IN ({','.join('?' * len(positions))})"
+    gate = (f"WHERE {subject} AND h.validity = 'ok'"
+            f"   AND s.vpip_opp = 1 AND ts.max_seats = ?"
+            f"   AND ({where}){pos}")
+    params = (*args, max_seats, *(positions or []))
+    total = conn.execute(f"""
+        SELECT COUNT(*) FROM hand_player_stats s
+          JOIN hands h ON h.hand_id = s.hand_id
+          JOIN table_sessions ts ON ts.table_session_id = h.table_session_id
+        {gate}""", params).fetchone()[0]
+    rows = conn.execute(f"""
+        SELECT h.hand_id, h.video_id, h.board, h.t_start_ms,
+               ts.pool, ts.table_no, s.seat, s.position,
+               {k_expr} AS k, {n_expr} AS n
+          FROM hand_player_stats s
+          JOIN hands h ON h.hand_id = s.hand_id
+          JOIN table_sessions ts ON ts.table_session_id = h.table_session_id
+          JOIN videos v ON v.video_id = h.video_id
+        {gate}
+     ORDER BY v.created_at DESC, h.t_start_ms DESC
+        LIMIT ?""", (*params, limit)).fetchall()
+    return {
+        "key": item.key, "label": item.label, "kind": item.kind,
+        "total": total, "shown": len(rows),
+        "hands": [dict(r, position_label=position_label(r["position"]))
+                  for r in rows],
     }
 
 
@@ -1291,12 +1494,12 @@ SHAPE_NOTE = (
     "and the button corroborated; the hands those gates cost are counted "
     "below.")
 
-STREET_NOTE = (
+SHAPE_STREET_NOTE = (
     "Off the board, not off anybody's actions, so these are filled for every "
     "clean hand. The exception is the showdown, which also asks whether two "
     "seats still held cards at the end and can be unknown.")
 
-POT_NOTE = (
+SHAPE_POT_NOTE = (
     "The largest 'Total Pot' caption read during the hand, in big blinds: one "
     "OCR read of one pill, not a reconciled figure. The median is quoted "
     "ahead of the mean because one misread caption moves a mean.")
@@ -1382,7 +1585,7 @@ def shape_report(conn: sqlite3.Connection, video_id: str | None = None) -> dict:
                 key=lambda d: -d["n"]),
         },
         "shapes": {"note": SHAPE_NOTE, "stats": shapes},
-        "streets": {"note": STREET_NOTE, "stats": streets},
+        "streets": {"note": SHAPE_STREET_NOTE, "stats": streets},
         "pot": _pot_sizes(rows, shaped),
         "players": _player_counts(rows, flops),
         "pace": _pace(rows),
@@ -1419,7 +1622,7 @@ def _pot_sizes(rows: list[dict], shaped: list[dict]) -> dict:
         }
 
     return {
-        "note": POT_NOTE,
+        "note": SHAPE_POT_NOTE,
         "overall": summary(rows, "all", "All clean hands"),
         "by_shape": [summary([r for r in shaped if r["shape"] == k],
                              k, SHAPE_LABELS[k])

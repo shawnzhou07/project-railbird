@@ -596,3 +596,39 @@ def test_pooled_afq_drops_a_street_whose_checks_were_not_witnessed():
     got = _pooled_read(conn, "afq_post")
     assert (got["k"], got["n"]) == (1, 4), got
     print("pooled aggression        ok (per-street gates kept inside the sum)")
+
+
+def test_the_3bet_split_by_the_openers_position(tmp_path):
+    """PT4's 3Bet VS Position: the same 3bets, grouped by who OPENED.
+
+    Same numerator and denominator as 3Bet BY Position -- only the grouping
+    column differs -- so the two splits must sum to the same k and n. A row
+    with no opportunity has no opener to group by and is counted apart.
+    """
+    from railbird.db.queries import player_stats
+
+    conn, _ = _db(tmp_path)
+    pid, hid, seat = conn.execute(
+        """SELECT hp.player_id, hp.hand_id, hp.seat
+             FROM hand_players hp JOIN hands h ON h.hand_id = hp.hand_id
+            WHERE hp.player_id IS NOT NULL AND hp.is_hero = 0
+              AND h.validity = 'ok' AND hp.dealt_in = 1 LIMIT 1""").fetchone()
+    conn.execute(
+        '''UPDATE hand_player_stats SET p_3bet = 1, p_3bet_opp = 1,
+                                        p_3bet_vs = 1, position = 3
+            WHERE hand_id = ? AND seat = ?''', (hid, seat))
+    conn.commit()
+
+    st = player_stats(conn, pid)
+    vs = st["positions_vs"]
+    assert [s["key"] for s in vs["stats"]] == ["p_3bet"], vs["stats"]
+
+    co = [b for b in vs["buckets"] if b["position"] == 1]
+    assert co and co[0]["label"] == "CO", vs["buckets"]
+    assert co[0]["stats"][0]["k"] >= 1, "the 3bet vanished from its bucket"
+
+    # The two splits count the same seat-hands, so they agree on the totals.
+    by = st["positions"]
+    i = [s["key"] for s in by["stats"]].index("p_3bet")
+    assert (sum(b["stats"][0]["n"] for b in vs["buckets"])
+            == sum(b["stats"][i]["n"] for b in by["buckets"])), (vs, by)
