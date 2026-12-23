@@ -4730,3 +4730,56 @@ the preflop aggressor (the whole cbet family, donk, probe, delayed cbet) and
 everything carried from the street before (float, barrel), because those ask
 WHO did something, which is what this reading does not claim to know. Nothing
 is carried out of such a street either.
+
+## 50. One blank board read ends every street after it (2026-12-23)
+
+Section 49 left three board-shaped reasons ahead of the money check.
+`scripts/street_gap_census.py` splits them over the 74 stored recordings:
+
+```
+FLOP   no channel 95   (length never read 87, board went back 8)
+       under two seats 222 (seats never read 101, everyone else folded 121)
+TURN   no channel 147  (length never read 73, board went back 74)
+       under two seats 118 (57 / 61)
+RIVER  no channel 142  (length never read 0, board went back 142)
+       under two seats 90  (49 / 41)
+
+WHERE street_spans STOPS            595 breaks
+  back to nothing 388   back to 3 135   back to 4 66   back to 5 6
+  board returns higher 484
+  run of 1 173   run of 2 58   run of 3 37   run of 4+ 327
+  frames lost 83,127
+```
+
+Three things fall out:
+
+1. **The two causes trade places down the streets.** The flop's missing
+   channel is the card detector (87 of 95). The river's is entirely the
+   stitch (142 of 142, zero detector). The turn is half and half. A stop
+   costs every LATER street, so the further down the hand, the more of the
+   loss is inherited rather than its own.
+2. **`under two seats` is mostly not a loss at all.** 223 of 430 are
+   `everyone else folded` -- a street that really was heads-up. The real
+   loss is the 207 where seats were never read.
+3. **Two thirds of the stops are a board read that came back EMPTY.** 388
+   of 595, against 207 for a genuine regression to 3, 4 or 5 cards. And 484
+   of 595 see the board come back higher afterwards, so four times in five
+   the record goes on to show the street that was thrown away.
+
+### The fix: zero cards is a failed read, not a return to preflop
+`BY_BOARD` maps 0 to `preflop`, so an empty board read once the board has
+come down looked like the hand rewinding and `street_spans` stopped. One and
+two cards were ALREADY skipped as unreadable -- the asymmetry was not a
+decision, it is that 0 happens to be a legal board length. So zero is now
+skipped too, once a later street has begun.
+
+No frame threshold, deliberately. A "tolerate a run shorter than N frames"
+rule was the obvious alternative and the census argues against it: 327 of
+595 runs are 4+ frames, so a short-flicker tolerance buys under half of them
+and needs a number nobody can defend. The empty-read rule needs no number.
+
+What stops this merging two hands that the boundary detector missed: the
+money. A street is read only where its commitments reconcile against the
+DIFFERENCE of two pot captions, and two hands' chips in one span do not.
+A real board regression (4 cards then 3) still stops the walk; a test pins
+both halves.

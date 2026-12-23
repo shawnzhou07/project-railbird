@@ -1153,8 +1153,19 @@ def street_spans(tables, frames) -> list[tuple[str, list, list]]:
     out: list[tuple[str, list, list]] = []
     cur: str | None = None
     for frame, t in zip(frames, tables):
-        street = BY_BOARD.get(len(t.board))
+        n = len(t.board)
+        street = BY_BOARD.get(n)
         if street is None:
+            continue
+        if n == 0 and cur not in (None, "preflop"):
+            # An EMPTY board read once the board has come down is a failed
+            # read, not a return to preflop, and it is treated like the 1-
+            # and 2-card reads above: skipped. It used to end the record's
+            # streets outright, and that was 388 of 595 stops over the corpus
+            # -- two thirds of them, with the board coming back higher
+            # afterwards four times in five (docs/stats.md 50). A record that
+            # really does hold a second hand is still caught: its money will
+            # not reconcile against the pot caption, so the street is refused.
             continue
         if street != cur:
             if out and any(s == street for s, _, _ in out):

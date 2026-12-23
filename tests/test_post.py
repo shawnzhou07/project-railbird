@@ -922,3 +922,27 @@ def test_a_float_nobody_faced_records_no_opportunity():
                live={3: "turn", 4: True})
     assert f[4]["float_t"] == 1, f[4]["float_t"]
     assert f[3]["fold_float_t_opp"] in (1, None), f[3]
+
+
+# ------------------------------------------- the board read that comes back empty
+
+def test_a_blank_board_read_does_not_end_the_record_s_streets():
+    """Zero cards is `preflop` in BY_BOARD, so one frame whose board read
+    came back empty used to stop street_spans dead and cost every street
+    after it. One and two cards were already skipped as unreadable; zero is
+    the same kind of failure once the board has come down."""
+    rows = [(FLOP, {3: 100.0, 4: 100.0}, 3.0),
+            ([], {3: 100.0, 4: 100.0}, 3.0),          # the blank read
+            (TURN, {3: 99.0, 4: 99.0}, 5.0),
+            (RIVER, {3: 98.0, 4: 98.0}, 7.0)]
+    tables = [_table(st, board, pot) for board, st, pot in rows]
+    spans = C.street_spans(tables, list(range(1, len(tables) + 1)))
+    assert [s for s, _, _ in spans] == ["flop", "turn", "river"]
+
+
+def test_a_board_that_really_goes_backwards_still_stops_the_walk():
+    rows = [(FLOP, {3: 100.0}, 3.0), (TURN, {3: 99.0}, 5.0),
+            (FLOP, {3: 98.0}, 7.0), (RIVER, {3: 97.0}, 9.0)]
+    tables = [_table(st, board, pot) for board, st, pot in rows]
+    spans = C.street_spans(tables, list(range(1, len(tables) + 1)))
+    assert [s for s, _, _ in spans] == ["flop", "turn"]
