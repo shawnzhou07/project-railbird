@@ -154,6 +154,17 @@ BUTTON_HOLD_S = 2.0
 # median it also rejects a TWO-frame misread. Kept well under the shortest
 # plausible preflop so a genuine new hand is never missed.
 BOARD_CLEAR_HOLD_S = 3.0
+# How long a grown stack must hold to count as a pot awarded rather than a
+# misread, and by how much it must have grown. The fraction is there because
+# the stack read is OCR of small text and a 100 BB stack read as 101 is a
+# damaged glyph, not a win; a pot worth winning is a double-digit fraction of
+# a stack. RUNG_TOL beside it keeps a SHORT stack from being grown by
+# rounding.
+STACK_HOLD_S = 3.0
+RISE_TOL = 0.02
+# In big blinds, the same floor `commitments.RUNG_TOL` uses on the same
+# reads: below it a difference is rounding on the plate, not money.
+STACK_TOL = 0.25
 # How far past a record's own last frame to look for the felt clearing, and
 # how many of its last frames must agree about the board before that sweep is
 # accepted as this hand's ending. See the note beside `swept` in `_hand`.
@@ -393,6 +404,7 @@ def table_sessions(states: list[FrameState], video_id: str,
     sessions: list[TableSession] = []
     for obs in by_key.values():
         obs.sort(key=lambda o: o.frame)
+        obs = _one_per_frame(obs)
         run: list[Observation] = []
         for o in obs:
             if run and o.frame - run[-1].frame > gap:
@@ -403,6 +415,51 @@ def table_sessions(states: list[FrameState], video_id: str,
             sessions.append(_session(run, video_id))
     sessions.sort(key=lambda s: (s.frame_start, s.table.key()))
     return sessions
+
+
+def _one_per_frame(obs: list[Observation]) -> list[Observation]:
+    """One reading per frame: the same table can be drawn in two windows.
+
+    GG lets a table be open twice -- a second window on the same table, or a
+    window left behind when the table was reopened elsewhere -- and
+    `table_sessions` groups by the table's identity, so both windows' readings
+    of one frame land in one session with the SAME frame index.
+
+    That is not a harmless duplicate. `build_hands` cuts a group wherever an
+    observation's frame is a boundary, and it tested every observation, so the
+    second reading of a boundary frame opened a SECOND group: a one-frame
+    phantom hand whose frame_start is the real hand's. `hand_id` is
+    (video, table session, frame_start), so the two collided, and the loader's
+    `INSERT OR REPLACE INTO hands` silently kept one row while BOTH hands'
+    occlusion rows piled under its id -- which is how a hand with no fault of
+    its own came back `ok` carrying its twin's.
+
+    MEASURED on the corpus 2026-12-17: 357 of 23,773 hands, all in one
+    recording, every pair sharing a frame_start, every pair one real hand and
+    one of a single frame, and all 35 of the `ok` hands carrying a demoting
+    fault were such a pair.
+
+    Which reading to keep is decided by what the window shows, not by its slot:
+    a window cut off at the capture edge loses plates and cards (docs/capture.md),
+    so an unclipped reading wins, then the one that read more stacks, more
+    seats, and a pot.
+    """
+    out: list[Observation] = []
+    for o in obs:
+        if out and out[-1].frame == o.frame:
+            if _read_more(o) > _read_more(out[-1]):
+                out[-1] = o
+            continue
+        out.append(o)
+    return out
+
+
+def _read_more(o: Observation) -> tuple:
+    t = o.table
+    return (not t.clipped,
+            sum(1 for s in t.seats if s.stack is not None),
+            len(t.seats),
+            t.pot is not None)
 
 
 def _session(run: list[Observation], video_id: str) -> TableSession:
@@ -539,6 +596,71 @@ def _lit_series(tables: list[TableState]) -> list[int]:
     return _median3(counted)
 
 
+def _stack_series(tables: list[TableState]) -> dict[int, list[float | None]]:
+    """Each seat's stack per frame, with unread frames left as None.
+
+    An unread frame is NOT carried over, unlike the lit count and the board:
+    those are carried because a missing reading there reads as a positive
+    statement (nobody holding cards, empty felt) and a stack has no such
+    default. A gap is simply a gap, and `_risen` steps over it.
+    """
+    out: dict[int, list[float | None]] = {}
+    for i, t in enumerate(tables):
+        for st in t.seats:
+            row = out.setdefault(st.seat, [None] * len(tables))
+            row[i] = st.stack
+    return out
+
+
+def _risen(series: list[float | None], hold: int) -> list[int]:
+    """Indices where this stack grew and HELD the higher value.
+
+    The rise has to stick, for the same reason the board clearing does: a
+    misread pops straight back, and this corpus has stack reads an order of
+    magnitude out. So a rise counts when a later read agrees with it within
+    `RISE_TOL` and nothing inside the holding window falls back to the level
+    it came from. Reads are compared to the running MINIMUM rather than to
+    the previous reading, so a rise is measured against the lowest the stack
+    had got to and not against a neighbouring misread.
+
+    `RISE_TOL` keeps `STACK_TOL` from being the whole test on a big stack: a
+    100 BB stack read as 101 is a damaged glyph, and a pot worth winning is
+    a larger share of a stack than that.
+
+    The index is the rise itself, and the one alternative was MEASURED AND
+    REVERTED (685b7f2, undone here). Returning the CORROBORATING read
+    instead was meant to leave the ended hand the frames showing its pot
+    being awarded, which cutting at the rise takes away -- "players still
+    holding cards with no showdown" is 1.1% of hands without this signal and
+    10.4% with it. One read later made that WORSE, 13.5%, and cost 117 clean
+    hands (3991 -> 3874, 74 artifacts, both sides over a frozen copy of the
+    corpus). The reason is the cadence: a plate often goes unread for a long
+    stretch, so "one read later" is not one frame later, and the boundary
+    lands past the next deal -- a record then holds the end of its own hand
+    plus the deal of the next, which is the same fault from the other side.
+    The placement is not a tuning knob; if the ended hand is to keep its
+    award the fix belongs in where the candidate SLIDES to, not in which
+    read it is taken from.
+    """
+    out: list[int] = []
+    floor: float | None = None
+    for i, v in enumerate(series):
+        if v is None:
+            continue
+        if floor is None:
+            floor = v
+            continue
+        if v > floor * (1 + RISE_TOL) and v > floor + STACK_TOL:
+            after = [w for w in series[i + 1:i + 1 + hold] if w is not None]
+            if (any(abs(w - v) <= max(STACK_TOL, v * RISE_TOL) for w in after)
+                    and not any(w <= floor + STACK_TOL for w in after)):
+                out.append(i)
+                floor = v
+                continue
+        floor = min(floor, v)
+    return out
+
+
 def _deal_indices(lit: list[int]) -> set[int]:
     """Frames at which cards were dealt: the lit count can only FALL within a
     hand, because folding is irreversible, so a rise of DEAL_RISE is a deal.
@@ -643,6 +765,34 @@ def hand_boundaries(obs: list[Observation], *,
     for i in range(1, len(lit)):
         if lit[i] - lit[i - 1] >= DEAL_RISE:
             reasons[obs[i].frame].append(f"seats dealt in {lit[i - 1]}->{lit[i]}")
+
+    # Also primary, and the one channel none of the signals above reads: the
+    # STACKS. A seat's stack can only fall while a hand is being played --
+    # chips leave it to the middle and nothing comes back until a pot is
+    # awarded -- so a stack seen to GROW, and hold the higher value, is a
+    # hand that has just ended. The same shape of rule as "folding is
+    # irreversible" above, on an independent reading.
+    #
+    # Every way a stack can grow is a between-hands event, which is what
+    # makes this safe to believe: a pot awarded, a top-up (GG will not let
+    # one happen mid-hand), or a different player taking the chair. None of
+    # them can occur while cards are out, so a boundary at a rise cannot
+    # land inside a hand.
+    #
+    # Why it was added (docs/stats.md 41): the money channel refuses a third
+    # of flag-free hands for summing to MORE than the pot caption, and the
+    # strongest discriminator over nine measurement rounds is that those
+    # hands contain a stack that grew -- 77% of them against 40% of the
+    # hands that reconcile and 23% of those that come up short, and 46% of
+    # them contain TWO such seats against 3%. Two seats growing means two
+    # pots awarded, which cannot happen inside one hand. Charging each seat
+    # only what it had committed before its own stack grew was measured
+    # first and REFUSED (it wins 3 hands and costs 54): trimming the seats
+    # while the pot target still spans both hands leaves the hand short. The
+    # record has to be cut, not the money.
+    for seat, series in _stack_series([o.table for o in obs]).items():
+        for i in _risen(series, _frames(STACK_HOLD_S, fps)):
+            reasons[obs[i].frame].append(f"seat {seat}'s stack grew")
 
     # Corroborating only, never on its own. On a table where every hand folds
     # preflop, the pot after an uncalled bet is returned and the pot at the next
@@ -1044,6 +1194,23 @@ def build_hands(session: TableSession, *,
     # own frames cannot show the pot being paid out -- the chips arrive after
     # the sweep, in the record that follows. See railbird/pots.py.
     pots_mod.attribute(hands)
+    # Judge validity LAST. `_validity` runs inside `_hand`, which is before
+    # the button audit exists to say anything: the audit compares a hand with
+    # its NEIGHBOURS, so it cannot run until every hand in the session is
+    # built. Its verdict was then appended to `occlusions` and nothing
+    # re-judged the hand, so a hand the audit refused stayed `ok` and counted
+    # in every statistic -- MEASURED on the corpus: 2,573 of 6,912 `ok` hands
+    # carry a demoting fault, 2,542 of them the button's. That is the whole
+    # of the gap between `validity = 'ok'` (6,912) and "no fault at all"
+    # (4,339), and the rule the user decided on 2026-12-12 is the latter.
+    #
+    # One pass over the finished occlusions rather than a second call to
+    # `_validity`, because the audit's fault is not derivable from the hand:
+    # it is a statement about the hand's neighbours.
+    for hand in hands:
+        if hand.validity == "ok" and any(o.breaks in DEMOTES
+                                         for o in hand.occlusions):
+            hand.validity = "partial"
     return hands
 
 
@@ -1307,6 +1474,227 @@ def _presence(reads, boards, final_board: int, truncated: bool
     return flop, turn, river, show
 
 
+def post_deal_button(tables: list[TableState], fps: float
+                     ) -> tuple[int | None, str, int, set[int]]:
+    """The disc this record's OWN frames show, after its own deal.
+
+    Returns (seat, why, readable, settled): `seat` is None where the
+    post-deal span cannot be believed and the caller must fall back, `why`
+    names the reason it cannot, `readable` is how many frames of the span
+    read a disc at all, and `settled` is the set of values that held for
+    BUTTON_HOLD_S -- two of those mean two hands in one record, which is the
+    RECORD fault `_validity` reports and not a choice to be made here.
+
+    The reason is returned rather than logged because it is the ranking for
+    the work left: the four shapes it distinguishes want four different
+    repairs, and `scripts/unexplained_census.py` counts them. That script
+    calls THIS function -- it used to carry its own copy of the rule, and
+    twice reported the old rule after this one changed (docs/stats.md 41.3).
+
+    The button is read from the frames at and after this hand's DEAL, not
+    from the whole record. A record begins at the sweep -- that is where
+    hand_boundaries places it, because a hand begins when the previous
+    hand's board is cleared -- and the disc does not move until the cards go
+    out, so every frame before the deal legitimately shows the PREVIOUS
+    hand's button. Taking the modal over all of them lets a long pre-deal
+    span outvote the hand's own disc, and the record then reads the button
+    one seat behind: exactly the "same button in two consecutive hands"
+    signature the audit refuses in pairs, 532 pairs of which only 23 are
+    one hand counted twice.
+
+    `_validity`'s settled-button COUNT was taught this already; the button
+    the record keeps was not, which is the half that reaches positions and
+    every positional stat.
+
+    Where no deal was observed the whole record is used, as before: there is
+    then nothing to say which reads are stale.
+    Taken from the post-deal span ONLY WHERE THAT SPAN CAN BE VOTED ON, and
+    the guard is not a precaution -- it is a measured repair. Without it this
+    cost 221 clean hands: bisected over 23 recordings, the button audit went
+    from 1309 hands / 523 sole to 1697 / 751 and the clean count from 1089 to
+    868, while hole cards held at 1192 and merely lost 109 SOLE hands to the
+    button co-occurring with them. A fault spreading into hands it never
+    touched is the signature of a thinner, noisier read, not of a changed
+    one: where the deal is detected late the tail is a handful of frames and
+    can hold the NEXT hand's disc, which reads as no movement against the
+    following record and refuses both hands of the pair.
+
+    So the hand's own disc is believed when it SETTLES after the deal -- one
+    value, held for BUTTON_HOLD_S, over a span with that many readable
+    frames in it -- and otherwise the modal over the whole record stands, as
+    it did before any of this. Two settled values mean two hands in one
+    record, which the RECORD fault below reports; there is nothing to choose
+    between them here.
+    A gap is not a change. `_stable_buttons` asks for `hold` CONSECUTIVE
+    frames reading one seat, and an unread frame breaks that run exactly as
+    a different seat would -- so a disc read thirty times, all of them the
+    same seat, with a blank frame every few, never settles, and the record
+    falls back to the modal over its stale pre-deal frames. `_runs` steps
+    over gaps for this very reason ("the button is occluded by the dealing
+    animation at precisely the frame it moves, so treating a gap as a change
+    invents the transitions being looked for") and the settle test was not
+    taught it.
+
+    MEASURED (`scripts/unexplained_census.py`, 70 artifacts): of the 304
+    step-0 pairs that nothing else explains, 201 -- two thirds, 139 hands
+    whose only demoting fault is this one -- are a post-deal span that never
+    settled. So the unanimous case is added BESIDE the settle, not in place
+    of it: where every readable frame after the deal names one seat and
+    there are BUTTON_HOLD_S worth of them, that seat is the hand's disc.
+
+    It is deliberately unanimity rather than a modal over the span. A plain
+    post-deal modal was measured and refuted (8e17081: 2 clean hands lost, 14
+    refusals added), and it fails differently -- it picks a winner between
+    two candidates, where this cannot be wrong unless the span holds no
+    disagreement at all. The `readable >= hold` floor is what keeps the
+    documented failure mode out: where the deal is detected late the tail is
+    a handful of frames and can hold the NEXT hand's disc, and a handful does
+    not reach two seconds of reads.
+
+    That floor asks one question of two different things -- a SPAN too short
+    to vote on, and a span the disc was rarely legible in -- and separating
+    them was built, shipped and REVERTED. MEASURED, A/B over a frozen
+    70-artifact subset one commit apart: clean 2773 against 2774, and the
+    button audit carrying TWELVE more hands, 2427 against 2415. It buys
+    nothing and it is not free, and the twelve say why: a disc read a handful
+    of times is often read WRONG, so believing those reads makes fresh
+    contradictions with the neighbours about as fast as it clears old ones.
+    Do not rebuild it. Treat "believe the thin read" as refuted for any
+    variant with nothing but the read behind it; a test pins the refusal
+    (docs/stats.md 41.6).
+    """
+    deals = sorted(_deal_indices(_lit_series(tables)))
+    from_deal = tables[deals[0]:] if deals else tables
+    hold = _frames(BUTTON_HOLD_S, fps)
+    reads = [t.dealer_seat for t in from_deal]
+    settled = {b for b in _stable_buttons(reads, hold) if b is not None}
+    distinct = {r for r in reads if r is not None}
+    readable = len(reads) - reads.count(None)
+    if len(settled) == 1 and readable >= hold:
+        return next(iter(settled)), "settled after the deal", readable, settled
+    if len(distinct) == 1 and readable >= hold:
+        return (next(iter(distinct)), "one seat, never contradicted",
+                readable, settled)
+    if not distinct:
+        why = "the disc was never read after the deal at all"
+    elif len(distinct) == 1:
+        why = (f"one seat, but only {readable} readable frames in a span "
+               f"of {len(from_deal)} (needs {hold})")
+    elif readable < hold:
+        why = f"{len(distinct)} seats and only {readable} readable frames"
+    else:
+        why = f"{len(distinct)} seats read after the deal, no run of {hold}"
+    return None, why, readable, settled
+
+
+# How long an OCR'd name must be before two seat numbers carrying it are read
+# as one seat counted twice. GG usernames are unique at a table, so two seats
+# of one hand showing the SAME full name is a statement the table cannot make
+# -- but a SCRAP of a plate can collide honestly. Measured on the corpus, the
+# short duplicates are "87", "nncc", "Qp-t": fragments two different players
+# can both be cut down to. Five characters is above every such scrap seen and
+# below every real username.
+FOLD_MIN_NAME = 5
+
+
+def _fold_renumbered_seats(
+        tables: list[TableState]) -> tuple[dict[int, int], set[int]]:
+    """Which seat numbers are one seat read twice, and which names are bled.
+
+    Returns (fold, bled): the numbers to merge away and the number they merge
+    into, and the numbers whose NAME cannot be used at all.
+
+    THE REASON THIS EXISTS. `frame.assign_seat_indices` snaps an anchor to its
+    calibrated chair, and a seat number then names a chair. Where the snap
+    fails the frame RANKS the anchors it read instead, so a plate that goes
+    unread shifts the number of every seat after it, and one player comes back
+    under two numbers in one hand. MEASURED on six recordings: of the 12,390
+    window reads that fell back to ranking, 11,984 were windows CLIPPED at the
+    capture edge, where the recovered extents are short and every anchor is
+    squashed off the ring -- so the snap could not have worked there and the
+    fallback was always going to run.
+
+    The damage is not cosmetic. `registry._compatible` reads two seats in one
+    HAND as two people absolutely, however alike their names, so a shifted
+    frame splits a regular into several players for good: measured
+    2026-12-18, one opponent held six player ids sharing 47 hands, and 27% of
+    hands carried one name at two seat numbers.
+
+    THE TEST IS CO-OCCURRENCE, not similarity. A renumbered seat and its
+    original are never read in the same frame -- the whole point is that the
+    number moved -- whereas two players really sitting at one table are read
+    together in every frame that reads them both. So two numbers are folded
+    only where they share a full name AND no frame ever shows them both.
+
+    Fixing the numbering itself is the better repair and was tried first:
+    re-deriving each seat's number from its anchor, over a session and then
+    over one window geometry at a time. Both FAILED on the footage, because a
+    clipped window's extents jitter frame to frame and its anchors jitter with
+    them -- a 41-hand recording of at most 9 seats came back as 33 hands of up
+    to 17. The extents are what is broken; until the window detector recovers
+    them at the capture edge, geometry cannot say which chair a plate is in,
+    and this reads the name instead.
+    """
+    names: dict[int, str] = {}
+    for t in tables:
+        for s in t.seats:
+            names.setdefault(s.seat, "")
+    for seat in names:
+        name, _ = _modal([s.name for t in tables for s in t.seats
+                          if s.seat == seat])
+        names[seat] = name or ""
+
+    by_name: dict[str, list[int]] = collections.defaultdict(list)
+    for seat, name in names.items():
+        if len(name) >= FOLD_MIN_NAME:
+            by_name[name].append(seat)
+
+    # Side by side in ONE frame, asked of the NAME and not of the numbers. The
+    # numbers co-occur by construction -- a shift renames a seat to a number
+    # its neighbour was using, so both numbers are present in the shifted
+    # frame, just not both carrying this name. Reading the pair of numbers as
+    # evidence therefore vetoed every fold it was meant to allow.
+    together: set[tuple[str, int, int]] = set()
+    for t in tables:
+        seen: dict[str, list[int]] = collections.defaultdict(list)
+        for st in t.seats:
+            if st.name:
+                seen[st.name].append(st.seat)
+        for name, seats in seen.items():
+            seats = sorted(set(seats))
+            for i, a in enumerate(seats):
+                for b in seats[i + 1:]:
+                    together.add((name, a, b))
+
+    counts = collections.Counter(s.seat for t in tables for s in t.seats)
+    fold: dict[int, int] = {}
+    bled: set[int] = set()
+    for name, seats in by_name.items():
+        if len(seats) < 2:
+            continue
+        seats = sorted(seats)
+        if any((name, a, b) in together
+               for i, a in enumerate(seats) for b in seats[i + 1:]):
+            # Read SIDE BY SIDE, so these are two plates and not one seat
+            # counted twice -- and two plates at one table cannot carry one
+            # username, so the name is wrong on at least one of them. Which
+            # one is not knowable: MEASURED 2026-12-19, a 9-max hand read
+            # "aQp-thevagos" at three consecutive seats whose stacks were
+            # 199.8, 273.7 and 103.0, three real players with the name bled
+            # across them. So the name is REFUSED at all of them, the way a
+            # card read in two places is refused rather than resolved in the
+            # board's favour. The seats stay; only the name goes.
+            bled.update(seats)
+            continue
+        # Keep the number seen in the most frames: it is the reading the rest
+        # of the hand agrees with, and the one the other frames shifted off.
+        keep = max(seats, key=lambda x: (counts[x], -x))
+        for seat in seats:
+            if seat != keep:
+                fold[seat] = keep
+    return fold, bled
+
+
 def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
           truncated_end: bool, fps: float = 1.0, hero_seated: bool = True) -> Hand:
     start, end = g[0].frame, g[-1].frame
@@ -1354,75 +1742,12 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
     elif truncated_start and deals:
         truncated_start = False
 
-    # The button is read from the frames at and after this hand's DEAL, not
-    # from the whole record. A record begins at the sweep -- that is where
-    # hand_boundaries places it, because a hand begins when the previous
-    # hand's board is cleared -- and the disc does not move until the cards go
-    # out, so every frame before the deal legitimately shows the PREVIOUS
-    # hand's button. Taking the modal over all of them lets a long pre-deal
-    # span outvote the hand's own disc, and the record then reads the button
-    # one seat behind: exactly the "same button in two consecutive hands"
-    # signature the audit refuses in pairs, 532 pairs of which only 23 are
-    # one hand counted twice.
-    #
-    # `_validity`'s settled-button COUNT was taught this already; the button
-    # the record keeps was not, which is the half that reaches positions and
-    # every positional stat.
-    #
-    # Where no deal was observed the whole record is used, as before: there is
-    # then nothing to say which reads are stale.
-    # Taken from the post-deal span ONLY WHERE THAT SPAN CAN BE VOTED ON, and
-    # the guard is not a precaution -- it is a measured repair. Without it this
-    # cost 221 clean hands: bisected over 23 recordings, the button audit went
-    # from 1309 hands / 523 sole to 1697 / 751 and the clean count from 1089 to
-    # 868, while hole cards held at 1192 and merely lost 109 SOLE hands to the
-    # button co-occurring with them. A fault spreading into hands it never
-    # touched is the signature of a thinner, noisier read, not of a changed
-    # one: where the deal is detected late the tail is a handful of frames and
-    # can hold the NEXT hand's disc, which reads as no movement against the
-    # following record and refuses both hands of the pair.
-    #
-    # So the hand's own disc is believed when it SETTLES after the deal -- one
-    # value, held for BUTTON_HOLD_S, over a span with that many readable
-    # frames in it -- and otherwise the modal over the whole record stands, as
-    # it did before any of this. Two settled values mean two hands in one
-    # record, which the RECORD fault below reports; there is nothing to choose
-    # between them here.
-    # A gap is not a change. `_stable_buttons` asks for `hold` CONSECUTIVE
-    # frames reading one seat, and an unread frame breaks that run exactly as
-    # a different seat would -- so a disc read thirty times, all of them the
-    # same seat, with a blank frame every few, never settles, and the record
-    # falls back to the modal over its stale pre-deal frames. `_runs` steps
-    # over gaps for this very reason ("the button is occluded by the dealing
-    # animation at precisely the frame it moves, so treating a gap as a change
-    # invents the transitions being looked for") and the settle test was not
-    # taught it.
-    #
-    # MEASURED (`scripts/unexplained_census.py`, 70 artifacts): of the 304
-    # step-0 pairs that nothing else explains, 201 -- two thirds, 139 hands
-    # whose only demoting fault is this one -- are a post-deal span that never
-    # settled. So the unanimous case is added BESIDE the settle, not in place
-    # of it: where every readable frame after the deal names one seat and
-    # there are BUTTON_HOLD_S worth of them, that seat is the hand's disc.
-    #
-    # It is deliberately unanimity rather than a modal over the span. A plain
-    # post-deal modal was measured and refuted (8e17081: 2 clean hands lost, 14
-    # refusals added), and it fails differently -- it picks a winner between
-    # two candidates, where this cannot be wrong unless the span holds no
-    # disagreement at all. The `readable >= hold` floor is what keeps the
-    # documented failure mode out: where the deal is detected late the tail is
-    # a handful of frames and can hold the NEXT hand's disc, and a handful does
-    # not reach two seconds of reads.
-    from_deal = tables[deals[0]:] if deals else tables
-    hold = _frames(BUTTON_HOLD_S, fps)
-    reads = [t.dealer_seat for t in from_deal]
-    settled_buttons = {b for b in _stable_buttons(reads, hold) if b is not None}
-    unanimous = {r for r in reads if r is not None}
-    readable = sum(1 for r in reads if r is not None)
-    if len(settled_buttons) == 1 and readable >= hold:
-        button_seat = next(iter(settled_buttons))
-    elif len(unanimous) == 1 and readable >= hold:
-        button_seat = next(iter(unanimous))
+    # One question, asked in one place: `post_deal_button` below, which the
+    # census calls too. A copy of this rule living in the measuring script is
+    # how two changes to it came back unmeasured (docs/stats.md 41.3, 41.5).
+    kept, _, _, settled_buttons = post_deal_button(tables, fps)
+    if kept is not None:
+        button_seat = kept
     else:
         button_seat, _ = _modal([t.dealer_seat for t in tables])
     max_seats, _ = _modal([t.max_seats for t in tables if t.max_seats])
@@ -1438,6 +1763,7 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
     # win available on OCR noise (CLAUDE.md, identity ladder rung 1). The seat
     # number is a WITHIN-session anchor only and is discarded once identities
     # resolve; it says where someone sat, not who they are.
+    fold, bled = _fold_renumbered_seats(tables)
     per_seat: dict[int, list] = collections.defaultdict(list)
     # Gate B: the board length standing at the frame each read came from. The
     # reads were already being gathered and the board was already beside them;
@@ -1448,8 +1774,9 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
         if shown in (1, 2):
             shown = 0          # no street deals one or two; this is a misread
         for s in t.seats:
-            per_seat[s.seat].append(s)
-            per_seat_board[s.seat].append(shown)
+            seat = fold.get(s.seat, s.seat)
+            per_seat[seat].append(s)
+            per_seat_board[seat].append(shown)
 
     hero = _hero_seat(per_seat)
 
@@ -1585,6 +1912,15 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
         clean = [r for r in reads
                  if r.action is None and r.action_class is None]
         name, agree = _modal([r.name for r in (clean or reads)])
+        if idx in bled:
+            # The same username read at this seat AND at another seat of the
+            # same table in the same frame. One of those plates is not this
+            # player and nothing says which, so this hand contributes no name
+            # here. `registry.observe` skips a seat with no name, which is the
+            # point: a bled read that reached resolution became a second
+            # identity for a real opponent, and then two seats of one hand
+            # vetoed ever putting the two back together.
+            name, agree = None, None
         # The starting stack is the one worth recording, since everything
         # after it is mid-action -- but read it from the opening run rather
         # than from whichever frame happened to be first.

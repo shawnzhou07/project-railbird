@@ -136,7 +136,14 @@ def load_hands(conn: sqlite3.Connection, hands) -> int:
     pin the database to whichever resolution happened to be in force when the
     artifact was written.
     """
-    n = 0
+    # Count the ROWS written, not the records offered. `hands` is upserted on
+    # its primary key, so two records carrying one hand_id leave one row, and
+    # counting the records reported a total the table does not hold -- 23,773
+    # against 23,416 on the corpus, for a year, with nothing to say where the
+    # 357 went. A tracker bug put two hands on one id (see
+    # `tracker._one_per_frame`); it was fixed there, and this is why it was
+    # invisible from here.
+    seen_hands: set[str] = set()
     seen_sessions: set[str] = set()
     seen_videos: set[str] = set()
     # One transaction: a load that fails halfway must leave nothing behind
@@ -144,12 +151,12 @@ def load_hands(conn: sqlite3.Connection, hands) -> int:
     try:
         for hand in hands:
             _load_hand(conn, hand, seen_videos, seen_sessions)
-            n += 1
+            seen_hands.add(hand.hand_id)
     except Exception:
         conn.rollback()
         raise
     conn.commit()
-    return n
+    return len(seen_hands)
 
 
 def load_video(conn: sqlite3.Connection, info, *, status: str,

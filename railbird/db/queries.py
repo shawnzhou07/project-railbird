@@ -230,21 +230,15 @@ def player_stats(conn: sqlite3.Connection, player_id: str,
         "table_sizes": table_sizes(conn, player_id),
         # Stated on the page, not buried here. See the comment above.
         "size_note": (
-            f"Rates cover {max_seats}-max tables only. Position is relative "
-            "to the blinds and the number of players still to act behind you "
-            "is what VPIP and PFR are a judgement about, so both change with "
-            "table size and pooling them would describe neither. 9-max is the "
-            "only ring this parser has calibrated, so hands at any other "
-            "counted size are set aside rather than folded in."),
+            f"Rates cover {max_seats}-max tables only. Position and the "
+            "players still to act behind you both change with table size, so "
+            "pooling them would describe neither. Hands at other sizes are "
+            "set aside, not folded in."),
         "caveat": (
-            "PFR is a lower bound and nothing recovers it: it rests entirely "
-            "on reading a raise off the felt, and the bet label is unreadable "
-            "on roughly 60% of lit seat-frames. VPIP is a lower bound too, "
-            "but a shallower one -- holding cards on the flop proves money "
-            "went in voluntarily for everyone but the big blind, so most of "
-            "the hands a missed action would have lost are recovered by that "
-            "rule instead. What it still misses is a player who called "
-            "preflop and was gone before any flop frame was sampled."),
+            "PFR is a lower bound and nothing recovers it: the bet label is "
+            "unreadable on roughly 60% of lit seat-frames. VPIP is a "
+            "shallower lower bound, since holding cards on the flop proves "
+            "money went in voluntarily for everyone but the big blind."),
     })
     return out
 

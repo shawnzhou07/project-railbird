@@ -55,15 +55,41 @@ def hands(path: Path):
 
 
 def replayed(path, fps=8.0):
-    """Hands as the checkout's own tracker builds them, in artifact shape."""
+    """Hands as the checkout's own tracker builds them, in artifact shape.
+
+    Through `track`, not `table_sessions` + `build_hands`. `track` also runs
+    `stitch.rejoin_within`, the within-recording rejoin, which closes the
+    seams `SESSION_GAP_S` opens where the window detector merely lost a table
+    for a few seconds. Without it every such seam stays open and both edge
+    records keep their begins-before / ends-after fault. Worth 3,991 -> 4,375
+    clean on one corpus, and it moved the session-edge faults down the
+    ranking (begins-before 3,980 -> 3,650, ends-after 2,302 -> 1,878).
+
+    It was then accused of under-counting -- 4,375 here against 6,912
+    `validity = 'ok'` in the database rebuilt from the same notes -- and THAT
+    WAS WRONG: the fault was in the pipeline, not in this script. 2,573 of
+    those `ok` hands carried a demoting fault, 2,542 of them the button
+    audit's, because `_validity` ran inside `_hand` before the audit existed
+    to say anything and nothing re-judged the hand afterwards. Fixed in
+    `build_hands`. Against the database's FAULT-FREE count, 4,339, this
+    script's 4,375 agrees to within 36 hands, and its per-fault ranking
+    matches the database's to within 1% on every family.
+
+    The 36 are the one real limit, and it cannot be fixed by another line in
+    here: this replays ONE FILE at a time, while a rebuild groups recordings
+    into CAPTURES -- 74 into 38 on that corpus -- and `rebuild_capture` joins
+    a table across the seam between two files, which a per-file replay cannot
+    see. `scripts/check_census.py` is the model for doing it properly: it
+    rebuilds to a scratch directory rather than replaying.
+    """
     from railbird.replay import load as load_notes
-    from railbird.tracker import build_hands, table_sessions
+    from railbird.tracker import track
 
     states, report = load_notes(str(path))
     print(report.summary())
-    for session in table_sessions(states, video_id="census", fps=fps):
-        for hand in build_hands(session, fps=fps):
-            yield hand.to_dict()
+    _, hands = track(states, video_id="census", fps=fps)
+    for hand in hands:
+        yield hand.to_dict()
 
 
 def main(args, fps=8.0):

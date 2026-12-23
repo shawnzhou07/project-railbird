@@ -1240,3 +1240,46 @@ def test_the_fault_census_names_the_detector_and_lists_its_hands():
         == "the button settles in N places, so this is more than one hand in one record"
     assert fault_kind(None) == "unknown"
     print("fault census             ok (kinds collapse, per hand, filterable)")
+
+
+def test_the_battery_payload_carries_no_prose():
+    """Per-stat derivation notes do not go over the wire.
+
+    They were ~96,000 characters over 149 rows and the page printed them
+    under every number. Twice now a page without them has been reviewed as
+    if they were still there, so this is the guard: the explanation lives in
+    docs/stats.md, and only the tab-level note and the `blocked` reasons
+    reach the client.
+    """
+    client = TestClient(appmod.app)
+    stats = client.get("/api/hero").json()["stats"]
+    for tab in stats["tabs"]:
+        for s in tab["stats"]:
+            assert "note" not in s, f"{s['key']} still ships its note"
+        # What a reader needs to judge the number does travel with it.
+        assert all({"k", "n", "readable"} <= set(s) for s in tab["stats"]
+                   if s["kind"] == "rate")
+    for b in stats["positions"]["buckets"]:
+        for s in b["stats"]:
+            assert "note" not in s
+    print("battery payload          ok (no per-stat prose)")
+
+
+def test_a_stale_front_end_rebuilds_itself():
+    """web/dist is gitignored, so a pull leaves the served bundle behind.
+
+    Only exercised as far as the decision: the build itself needs npm and
+    an installed web/node_modules, and a checkout that has neither must get
+    the instructions page rather than a multi-minute hang.
+    """
+    web = appmod.ROOT / "web"
+    if not (web / "node_modules").is_dir():
+        assert appmod.ensure_build() is None
+        print("stale front end          ok (no node_modules, left alone)")
+        return
+    # Up to date already, or brought up to date: either way, no error, and
+    # the bundle is no older than its source afterwards.
+    assert appmod.ensure_build() is None
+    assert (appmod.DIST / "index.html").stat().st_mtime \
+        >= appmod._newest_source()
+    print("stale front end          ok (rebuilt when older than web/src)")

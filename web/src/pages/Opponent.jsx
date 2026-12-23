@@ -7,7 +7,7 @@ import { Battery, Failed, Loading, Pill, Stat } from '../components.jsx'
 
 export default function Opponent() {
   const { id } = useParams()
-  const [tab, setTab] = useState('preflop')
+  const [tab, setTab] = useState('tools')
   const { data, loading, error, reload } = useAsync(() => api.opponent(id), [id])
   if (loading && !data) return <Loading what="Loading opponent" />
   if (error) return <Failed error={error} onRetry={reload} />
@@ -58,15 +58,11 @@ export default function Opponent() {
           {!!p.dealt_unknown && (
             <tr><th>Excluded as unknowable</th>
               <td>{p.dealt_unknown} <span className="dim">clean hands whose deal
-                was never observed, so "dealt in" cannot be told from "folded
-                before the first frame"</span></td></tr>
+                was never observed</span></td></tr>
           )}
         </tbody></table>
-        <p className="note">Rates are over <strong>clean hands only</strong>,
-        and the denominator is printed beside each one. {p.flagged} flagged
-        hand(s) are excluded and counted rather than dropped: occlusion clusters
-        by table and seat, so a rate quoted without its exclusions is biased
-        exactly where it matters.</p>
+        <p className="note">Clean hands only. {p.flagged} flagged
+        hand(s) excluded.</p>
       </section>
 
       <section className="card">
@@ -80,18 +76,17 @@ export default function Opponent() {
           player dealt in{stats.excluded.other_table_size
             ? `, though ${stats.excluded.other_table_size} were dealt at other table sizes`
             : ''}.</p>
-        ) : <Battery stats={stats} tab={tab} onTab={setTab} />}
+        ) : <Battery stats={stats} tab={tab} onTab={setTab}
+            subject={p.display_name || '(unnamed)'} />}
 
         {(!!stats.excluded.flagged || !!stats.excluded.not_dealt
           || !!stats.excluded.other_table_size) && (
-          <p className="note"><strong>Excluded:</strong>{' '}
+          <p className="note excl"><strong>Excluded:</strong>{' '}
             {stats.excluded.flagged} flagged hand(s),{' '}
             {stats.excluded.not_dealt} where this seat was not dealt in or the
             deal was never observed, and{' '}
             {stats.excluded.other_table_size} at a table size other than{' '}
-            {stats.table_size_label}. Counted, never dropped — occlusion clusters
-            by table and seat, so unstated exclusions bias exactly the figures
-            these are for.</p>
+            {stats.table_size_label}.</p>
         )}
       </section>
 
@@ -121,11 +116,9 @@ export default function Opponent() {
             </tbody>
           </table>
         )}
-        <p className="note">Most recent first, by when the recording was made
-        and then by position within it. The times are offsets into the video, so
-        a session can be found again by scrubbing there. More than one seat in a
-        single session shows in red: a player's seat is fixed for a session, so
-        two means either a geometry misread or a bad merge.</p>
+        <p className="note">Most recent first; times are offsets into the
+        recording. Two seats in one session show in red, which means a misread
+        or a bad merge.</p>
       </section>
 
       <section className="card">
@@ -145,9 +138,8 @@ export default function Opponent() {
           </tbody>
         </table>
         <p className="note">These raw reads were clustered into one person.
-        This is the audit trail for the identity itself — if two names here are
-        not the same player, every number above is wrong, and this is where that
-        shows.</p>
+        If two names here are not the same player, every number above is
+        wrong.</p>
       </section>
 
       <section className="card">

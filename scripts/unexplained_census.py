@@ -39,9 +39,8 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from railbird.replay import load as load_notes
-from railbird.tracker import (BUTTON_HOLD_S, DEMOTES, build_hands, table_sessions,
-                              _deal_indices, _frames, _lit_series,
-                              _stable_buttons)
+from railbird.tracker import (DEMOTES, build_hands, post_deal_button,
+                              table_sessions, _deal_indices, _lit_series)
 
 
 def ring_of(hand):
@@ -59,31 +58,14 @@ def sole_position(hand):
 
 
 def post_deal(tables, fps):
-    """What `_hand` sees of the disc after this record's own deal.
+    """What `_hand` does with this record's post-deal span, and why.
 
-    Returns (settled, why, readable, distinct) where `settled` is whether the
-    record keeps the post-deal read at all -- BOTH the tests `_hand` applies,
-    the consecutive settle and the gap-tolerant unanimity -- and `why` names
-    the reason it does not, since that is what says which repair is left.
+    One line, because the rule lives in the tracker. Carrying a copy here is
+    how two changes to it were measured against the OLD rule and reported as
+    no-ops (docs/stats.md 41.3).
     """
-    deals = sorted(_deal_indices(_lit_series(tables)))
-    from_deal = tables[deals[0]:] if deals else tables
-    hold = _frames(BUTTON_HOLD_S, fps)
-    reads = [t.dealer_seat for t in from_deal]
-    seen = {b for b in _stable_buttons(reads, hold) if b is not None}
-    distinct = {r for r in reads if r is not None}
-    readable = len(reads) - reads.count(None)
-    if (len(seen) == 1 or len(distinct) == 1) and readable >= hold:
-        return True, "settled", readable, len(distinct)
-    if not distinct:
-        why = "the disc was never read after the deal at all"
-    elif len(distinct) == 1 and readable < hold:
-        why = f"one seat, but only {readable} readable frames (needs {hold})"
-    elif readable < hold:
-        why = f"several seats and only {readable} readable frames"
-    else:
-        why = f"{len(distinct)} seats read after the deal, no run of {hold}"
-    return False, why, readable, len(distinct)
+    seat, why, readable, _ = post_deal_button(tables, fps)
+    return seat is not None, why, readable
 
 
 def settles(tables, fps):
@@ -142,7 +124,7 @@ def main(paths, fps=8.0):
                     # reasons want four different repairs and only one of
                     # them is about the vote.
                     for t in (tables_a, tables_b):
-                        ok, why, readable, _ = post_deal(t, fps)
+                        ok, why, readable = post_deal(t, fps)
                         if not ok:
                             unsettled[why] += 1
                             unsettled_frames[why].append(readable)

@@ -233,6 +233,101 @@ table.grid.pos { font-size:.84rem }
 .act-row select { max-width:12rem }
 .act-row .amt { width:6rem }
 
+/* ---------- the PT4 battery ---------- *
+ * Deliberately denser and flatter than the rest of the app: this is a copy
+ * of PokerTracker 4's player popup, which a poker player can already read
+ * without being taught, and the thing that makes it readable is that a
+ * hundred numbers fit on one screen with nothing between them. Everything
+ * that used to sit between them -- the provenance note under each stat --
+ * is now the tooltip on its label and the disclosure at the foot of the tab.
+ */
+
+.pt4-wrap { margin:0 -1.25rem; background:#0a0b0e;
+  border-top:1px solid var(--line); border-bottom:1px solid var(--line);
+  overflow:hidden }
+
+.pt4-tabs { display:flex; gap:3px; padding:.5rem .6rem 0; background:#15171c }
+.pt4-tabs button {
+  font:inherit; font-size:.82rem; padding:.3rem 1rem .35rem;
+  background:#23262e; color:var(--dim); border:1px solid var(--line);
+  border-bottom:0; border-radius:6px 6px 0 0; cursor:pointer;
+}
+.pt4-tabs button:hover { color:var(--ink) }
+.pt4-tabs button.on { background:#c9cdd6; color:#15171c; font-weight:600;
+  border-color:#c9cdd6 }
+
+.pt4-body { padding:.5rem .7rem .9rem }
+
+.pt4-head {
+  display:flex; flex-wrap:wrap; gap:.3rem 1.6rem; align-items:baseline;
+  padding:.55rem .55rem .6rem; border-bottom:1px solid var(--line);
+  margin-bottom:.5rem;
+}
+.pt4-head .who { font-weight:700; color:#7fd18a; font-family:ui-monospace,
+  SFMono-Regular, Menlo, monospace; font-size:.95rem }
+.pt4-head .item { display:inline-flex; gap:.45rem; align-items:baseline;
+  font-size:.82rem; cursor:help }
+.pt4-head .item em { font-style:normal; color:var(--ink) }
+
+/* A value and the counts behind it, inseparable. */
+.pt4-v { white-space:nowrap; font-variant-numeric:tabular-nums }
+.pt4-v b { font-weight:600 }
+.pt4-v b.hit { color:#e8ebf2 }
+.pt4-v i { font-style:normal; color:var(--dim); font-size:.86em; margin-left:.3em }
+
+table.pt4 { width:100%; border-collapse:collapse; font-size:.8rem;
+  font-variant-numeric:tabular-nums }
+table.pt4 th {
+  text-align:left; font-weight:500; color:var(--ink); padding:.14rem .4rem;
+  white-space:nowrap; text-transform:none; letter-spacing:0; font-size:.8rem;
+  border:0; cursor:help;
+}
+table.pt4 td { padding:.14rem .4rem; border:0; white-space:nowrap }
+table.pt4 tbody tr:nth-child(odd) { background:#13151a }
+table.pt4 tbody tr:hover { background:#1e2129 }
+table.pt4 tr.absent th, table.pt4 tr.absent td { color:#6b7183 }
+table.pt4 .num { text-align:right }
+
+table.pt4.matrix thead th {
+  color:var(--dim); font-size:.72rem; text-transform:uppercase;
+  letter-spacing:.06em; border-bottom:1px solid var(--line); cursor:default;
+}
+table.pt4.matrix th:first-child { width:14rem }
+table.pt4.matrix .total { border-right:1px solid var(--line) }
+
+/* The band headings PT4 puts over each block. */
+.pt4-band {
+  font-size:.78rem; font-weight:600; text-transform:uppercase;
+  letter-spacing:.07em; color:#0f1116; background:#9aa3b5;
+  padding:.18rem .55rem; margin:.9rem 0 .25rem; border-radius:3px;
+}
+
+.pt4-grid { display:grid; gap:.1rem 1.1rem; align-items:start }
+.pt4-grid.three { grid-template-columns:repeat(3, minmax(0,1fr)) }
+/* Four columns where the rows are a plain list rather than PT4's own three
+   named postflop blocks. The chunking is done in JS, so the count here and
+   the count passed to `columns()` have to stay equal. */
+.pt4-grid.four { grid-template-columns:repeat(4, minmax(0,1fr)) }
+.pt4-col h4 { margin:.3rem 0 .15rem; font-size:.76rem; font-weight:600;
+  color:var(--dim); text-transform:uppercase; letter-spacing:.06em;
+  text-align:center; background:#20232b; padding:.15rem; border-radius:3px }
+
+@media (max-width: 1250px) { .pt4-grid.four { grid-template-columns:repeat(2, minmax(0,1fr)) } }
+@media (max-width: 900px) {
+  .pt4-grid.three, .pt4-grid.four { grid-template-columns:1fr }
+}
+
+/* Provenance, folded away. It is read once; the numbers are read every
+   time. */
+details.prov { margin-top:1rem; border-top:1px solid var(--line);
+  padding-top:.6rem }
+details.prov > summary { cursor:pointer; color:var(--dim); font-size:.8rem;
+  list-style:none; padding:.2rem 0 }
+details.prov > summary::before { content:'▸ '; }
+details.prov[open] > summary::before { content:'▾ '; }
+details.prov > summary:hover { color:var(--ink) }
+details.prov .note { max-width:72ch }
+details.prov .grid td { padding:.35rem .5rem; font-size:.8rem }
 /* The fault census: the row whose hands are being listed below, and the
    per-hand reasons in the hand list, which are prose and so need to wrap
    narrow rather than push the table wide. */

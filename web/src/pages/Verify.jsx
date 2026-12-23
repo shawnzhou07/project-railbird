@@ -43,11 +43,9 @@ export default function Verify() {
           <h1>Check hands by hand</h1>
           <span className="dim">{checked} of {hands.length} checked</span>
         </div>
-        <p className="note">What you type here is the only thing in railbird
-        that did not come out of the CV. It is written to{' '}
-        <code>{truth_file}</code> as plain text you can read and edit, and
-        every save copies the previous file into <code>backups/</code> first —
-        so nothing you have already checked can be lost by a later save.</p>
+        <p className="note">Written to <code>{truth_file}</code> as plain
+        text. Every save copies the previous file into{' '}
+        <code>backups/</code> first.</p>
         <div className="sub-line dim"><SessionName session={session} /></div>
       </section>
 
@@ -55,9 +53,9 @@ export default function Verify() {
         <section className="card warn">
           <h2>{orphans.length} checked hand{orphans.length === 1 ? '' : 's'} no
           longer pair with a parsed hand</h2>
-          <p className="note">The parse moved a hand boundary out from under a
-          label. The labels are still in the file — nothing was dropped — but
-          they are not being counted against anything.</p>
+          <p className="note">The parse moved a hand boundary out from under
+          a label. The labels are still in the file but count against
+          nothing.</p>
           <ul className="dim mono">
             {orphans.map((o, k) => (
               <li key={k}>{o.pool} {o.table_no} at {hms(o.t_ms)}</li>))}
@@ -217,11 +215,9 @@ function HandForm({ videoId, handId, nextId, onDone, onPick }) {
 
           <h3>Names</h3>
           <p className="note">Type a seat's name only where the read is
-          wrong. A field you leave empty records no claim, so saving a hand
-          untouched never turns an OCR read into truth. Tick
-          <em> can't tell</em> where you cannot read the plate either — that
-          seat is then left out of scoring for this hand instead of counting
-          against the parse.</p>
+          wrong; an empty field records no claim. Tick <em>can't tell</em>{' '}
+          where you cannot read the plate either, and that seat is left out of
+          scoring.</p>
           <table className="grid">
             <thead><tr><th>seat</th><th>read</th><th className="num">conf</th>
               <th>actually</th><th>can't tell</th></tr></thead>

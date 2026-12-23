@@ -214,8 +214,51 @@ def _consensus_set(group: list) -> tuple[str, ...]:
     return tuple(seen)
 
 
-def _best_similarity(a: tuple[str, ...], b: tuple[str, ...]) -> float:
-    return max(similarity(x, y) for x in a for y in b)
+@functools.lru_cache(maxsize=1 << 16)
+def _counts(s: str) -> collections.Counter:
+    return collections.Counter(s)
+
+
+def _at_least(a: str, b: str, threshold: float) -> bool:
+    """Is `similarity(a, b)` at least `threshold`? Two cheap bounds first.
+
+    `SequenceMatcher.ratio()` is 2*(matching characters)/(total length), and
+    two quantities bound it from ABOVE without doing the matching: the shorter
+    string's length, and the characters the two strings have in common
+    counted as multisets. Neither can be beaten by any arrangement, so a pair
+    they rule out is ruled out exactly, not approximately -- this is difflib's
+    own `real_quick_ratio`/`quick_ratio` pair, computed without building a
+    matcher per pair.
+
+    THE REASON THIS EXISTS. `_reconcile` asks the name question of millions of
+    pairs, and the corpus holds 10,519 distinct consensus strings, so the
+    `_ratio` cache cannot hold the cross product and `ratio()` runs again and
+    again on names that share almost nothing. Nearly every pair is two
+    strangers, and a stranger is refused by counting characters.
+    """
+    la, lb = len(a), len(b)
+    total = la + lb
+    if not total:
+        return True             # two empty strings: difflib calls that 1.0
+    if 2 * min(la, lb) < threshold * total:
+        return False
+    cb = _counts(b)
+    shared = sum(min(n, cb[ch]) for ch, n in _counts(a).items() if ch in cb)
+    if 2 * shared < threshold * total:
+        return False
+    return _ratio(a, b) >= threshold
+
+
+def _names_match(a: tuple[str, ...], b: tuple[str, ...],
+                 threshold: float) -> bool:
+    """Does any name on one side read like any name on the other?
+
+    The old form took a MAX over the cross product and compared it with the
+    threshold. Only the comparison was ever wanted, so the first pair over the
+    line now ends it.
+    """
+    return any(_at_least(x.casefold(), y.casefold(), threshold)
+               for x in a for y in b)
 
 
 @dataclass
@@ -269,21 +312,51 @@ def _compatible_facts(fa: _Facts, fb: _Facts, threshold: float) -> bool:
     # values, so the cross product collapses from |a|x|b| to a handful. The
     # result is unchanged by construction: a max over a multiset is the max
     # over its distinct values.
-    if _best_similarity(fa.names, fb.names) < threshold:
+    if not _names_match(fa.names, fb.names, threshold):
         return False
-    for hand, seats in fb.seats_by_hand.items():
-        mine = fa.seats_by_hand.get(hand)
-        if mine is not None and not seats <= mine:
+    # Walk the SMALLER side and look up in the larger. The hands and sessions
+    # two groups SHARE are the same list whichever way round it is found, but
+    # the cost is not: a regular's group holds tens of thousands of hands, and
+    # walking it to ask about a group of one was most of resolution's time.
+    ha, hb = fa.seats_by_hand, fb.seats_by_hand
+    for hand in (ha if len(ha) <= len(hb) else hb):
+        seats, mine = hb.get(hand), ha.get(hand)
+        if seats is not None and mine is not None and not seats <= mine:
             return False        # both seats filled in the same hand
     sa, sb = fa.session_seats, fb.session_seats
-    for session in set(sa) & set(sb):
-        ca, cb = sa[session], sb[session]
+    for session in (sa if len(sa) <= len(sb) else sb):
+        ca, cb = sa.get(session), sb.get(session)
+        if ca is None or cb is None:
+            continue
         if ca.most_common(1)[0][0] == cb.most_common(1)[0][0]:
             continue
         if sum(ca.values()) >= CONFLICT_MIN_HANDS and \
                 sum(cb.values()) >= CONFLICT_MIN_HANDS:
             return False        # both sat there often enough to be believed
     return True
+
+
+def _merge_facts(fa: _Facts, fb: _Facts) -> _Facts:
+    """`fa` grown by `fb`, without walking either group again.
+
+    `_facts` is O(the group), and the hero group holds a hundred thousand
+    observations, so rebuilding it on every merge made the merges themselves
+    the cost. All three fields compose: the names concatenate, the hands union
+    their seats, and the session counters add.
+    """
+    names = dict.fromkeys(fa.names)
+    for n in fb.names:
+        names.setdefault(n, None)
+    for hand, seats in fb.seats_by_hand.items():
+        fa.seats_by_hand.setdefault(hand, set()).update(seats)
+    for session, counter in fb.session_seats.items():
+        mine = fa.session_seats.get(session)
+        if mine is None:
+            fa.session_seats[session] = counter.copy()
+        else:
+            mine.update(counter)
+    return _Facts(names=tuple(names), seats_by_hand=fa.seats_by_hand,
+                  session_seats=fa.session_seats)
 
 
 def _reconcile(groups: list[list], threshold: float) -> list[list]:
@@ -293,45 +366,78 @@ def _reconcile(groups: list[list], threshold: float) -> list[list]:
     moment it first sees one -- when both sides may be a single hand and there
     is no way to tell which is the misread. By the end there is: the counts are
     in. This pass revisits those decisions with the whole picture.
+
+    It runs to a FIXED POINT: it ends when no two groups left are compatible.
+    Which pair is merged first is not fixed and never was -- the greedy pass
+    ahead of it settles that -- so what this guarantees is the ending, not an
+    order.
+
+    It used to send the double loop back to (0, 0) after every merge, which is
+    where the hours went. A merge changes the verdict of exactly the pairs the
+    merged group is in; every other pair's verdict stands, and `ruled_out`
+    already knew that, so the restart re-walked a corpus-sized list of groups
+    to skip almost all of it. MEASURED on the corpus 2026-12-19: 4,169 groups,
+    and resolution had not finished reconciling after two and a half hours.
+    Re-testing just the group that CHANGED is the same set of judgements with
+    the walk taken out -- quadratic in the groups once, rather than once per
+    merge.
+
+    A merged-away group leaves a HOLE rather than being deleted, so an index
+    keeps naming the same group for the whole pass. Deleting shifted every
+    index above it, which is why the old loop could only ever start again from
+    the beginning.
     """
-    facts = [_facts(g) for g in groups]
+    # Copied, and then grown with `extend` rather than `+`: a group that
+    # absorbs a thousand others would otherwise rebuild its whole member
+    # list a thousand times.
+    live: list[list | None] = [list(g) for g in groups]
+    facts: list[_Facts | None] = [_facts(g) for g in live]
     # A token per group, minted fresh whenever a group CHANGES. `ruled_out`
     # remembers the pairs already judged not-the-same, by the tokens the two
     # groups carried when it was judged -- so a merged group's old verdicts
     # are dropped along with its old token and nothing stale is believed.
-    #
-    # This is bookkeeping, not a different answer. The scan order and the
-    # merges are exactly what they were; the only pairs skipped are ones
-    # `_compatible` has already refused with both groups unchanged since.
-    # Measured on 10 recordings: 650 groups and 181 merges cost 10.1 MILLION
-    # compatibility judgements, because every merge sent the double loop back
-    # to the start over a corpus-sized list of groups. The work is quadratic
-    # in the groups and the merges MULTIPLIED it; now they add to it.
-    tokens = list(range(len(groups)))
-    fresh = len(groups)
+    tokens = list(range(len(live)))
+    fresh = len(live)
     ruled_out: set[tuple[int, int]] = set()
-    merged = True
-    while merged:
-        merged = False
-        for i in range(len(groups)):
-            for j in range(i + 1, len(groups)):
-                pair = (tokens[i], tokens[j])
+    # The pair key is SORTED, so a verdict is remembered once for both
+    # directions. That is what makes re-testing only the merged group enough:
+    # a merge changes one group's token, and whichever side asks next finds
+    # the pair missing from `ruled_out` and asks again. Re-queueing every
+    # other group as well would put the quadratic walk straight back.
+    #
+    # Each group is visited once, and keeps absorbing until it can absorb
+    # nothing more. Nothing is revisited: a merge changes one group's token,
+    # and whoever asks about that pair next finds no verdict and asks again.
+    for i in range(len(live)):
+        while live[i] is not None:
+            merged_any = False
+            for j in range(len(live)):
+                if j == i or live[j] is None:
+                    continue
+                pair = (min(tokens[i], tokens[j]), max(tokens[i], tokens[j]))
                 if pair in ruled_out:
                     continue
-                if _compatible_facts(facts[i], facts[j], threshold):
-                    groups[i] = groups[i] + groups[j]
-                    del groups[j]
-                    facts[i] = _facts(groups[i])
-                    del facts[j]
-                    tokens[i] = fresh
-                    fresh += 1
-                    del tokens[j]
-                    merged = True
-                    break
-                ruled_out.add(pair)
-            if merged:
+                if not _compatible_facts(facts[i], facts[j], threshold):
+                    ruled_out.add(pair)
+                    continue
+                live[i].extend(live[j])
+                facts[i] = _merge_facts(facts[i], facts[j])
+                live[j] = facts[j] = None
+                merged_any = True
+            if not merged_any:
                 break
-    return groups
+            # One new token per SWEEP, not per merge. A merge makes every
+            # verdict about this group stale, and minting the token inside the
+            # loop meant re-asking all 4,169 of them after each absorption --
+            # a group that swallows a thousand others then costs a thousand
+            # full scans. Absorbing everything compatible first and re-asking
+            # once collapses that to a handful of scans: the refusals made
+            # during a sweep are keyed on the token the group carried while it
+            # was being asked, so they are dropped here and asked again with
+            # the group as it now stands.
+            tokens[i] = fresh
+            fresh += 1
+    return [g for g in live if g is not None]
 
 
 def resolve(observations: list[Observation], *,

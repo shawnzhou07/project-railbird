@@ -1396,6 +1396,30 @@ def test_the_disc_before_the_deal_is_the_last_hand_s_button():
                            fps=fps)[1]
     assert flickery.button_seat == 2, flickery.button_seat
 
+    # A span too short to vote on and a span the disc was rarely legible in
+    # ARE different things, and the frame floor is asked of both -- which is
+    # wrong in principle and right in practice. Splitting them (the span must
+    # cover BUTTON_HOLD_S, two agreeing reads inside it are enough) was built
+    # and REVERTED on its own A/B over a frozen 70-artifact subset: clean 2773
+    # against 2774, button audit 2427 hands against 2415. A disc read three
+    # times in 139 frames is often read WRONG, so believing it makes new
+    # contradictions as fast as it clears old ones. docs/stats.md 41.6.
+    #
+    # This pins the refusal, so that rebuilding it fails here first.
+    rare = [_table(T1, pot=14.0, dealer=1, board=FLOP + ["2d", "9s"],
+                   seats=_lit_seats(9, 2))] * 40
+    rare += [_table(T1, pot=3.3, dealer=1, board=[],
+                    seats=_lit_seats(9, 2))] * 60
+    rare += [_table(T1, pot=3.3, dealer=None, board=[],
+                    seats=_lit_seats(9, 9))] * 20
+    rare += [_table(T1, pot=3.3, dealer=2, board=[],
+                    seats=_lit_seats(9, 9))] * 3
+    rare += [_table(T1, pot=9.0, dealer=None, board=FLOP,
+                    seats=_lit_seats(9, 3))] * 37
+    seldom = build_hands(table_sessions(_states(rare), "vid", fps=fps)[0],
+                         fps=fps)[1]
+    assert seldom.button_seat == 1, seldom.button_seat
+
     # It is unanimity, not a modal: a post-deal span holding TWO candidates is
     # a choice between reads, which was measured and refuted (8e17081), so it
     # still falls back. Here the tail reads seat 3 twice, and the record keeps
@@ -1728,3 +1752,181 @@ def test_a_record_that_never_saw_a_deal_contradicts_nothing():
     middle = [o for o in three[1].occlusions if o.region == "button"]
     assert not middle, [o.cost for o in middle]
     print("button audit             ok (no deal, no contradiction)")
+
+
+def test_a_stack_that_grows_and_holds_starts_a_hand():
+    """A stack only falls while a hand is played -- chips leave it for the
+    middle and nothing comes back until a pot is awarded -- so a stack seen
+    to grow and HOLD the higher value is a hand that has just ended. Every
+    way a stack can grow (a pot won, a top-up, a new player in the chair) is
+    a between-hands event, so the boundary cannot land inside a hand."""
+    from railbird.tracker import _risen
+
+    # 100 -> 97 as it bets, then the pot comes back and stays.
+    assert _risen([100.0, 97.0, 97.0, 130.0, 130.0, 130.0], 3) == [3]
+    # A single misread frame, which this corpus has in quantity.
+    assert _risen([100.0, 97.0, 8300.0, 97.0, 97.0], 3) == []
+    # A gap in the reading is a gap, not a fall: the rise is still seen.
+    assert _risen([100.0, 97.0, None, 130.0, None, 130.0], 3) == [3]
+    # A damaged glyph on a big stack: 100 read as 101 is not a pot.
+    assert _risen([100.0, 100.0, 101.0, 101.0, 101.0], 3) == []
+
+
+def test_a_grown_stack_is_a_boundary_the_other_signals_missed():
+    """The stacks are a channel no other boundary signal reads, which is why
+    this was added: the hands whose money overshoots the pot are the hands
+    containing a grown stack, 77% against 40%."""
+    stacks = (100.0, 97.0, 97.0, 130.0, 130.0, 130.0)
+    rows = [_table(T1, seats=[_seat(1, "a", v, lit=True),
+                              _seat(2, "b", 100.0, lit=True)], dealer=None)
+            for v in stacks]
+    s = table_sessions(_states(rows), "vid")[0]
+    bounds = hand_boundaries(s.observations)
+    assert [b.frame for b in bounds] == [4], \
+        [(b.frame, b.reasons) for b in bounds]
+    assert any("stack grew" in r for r in bounds[0].reasons)
+
+
+def test_a_hand_the_button_audit_refuses_is_not_ok():
+    """`_validity` runs inside `_hand`, before the audit can say anything --
+    the audit compares a hand with its NEIGHBOURS, so it needs every hand in
+    the session. Its verdict used to be appended to `occlusions` with nothing
+    re-judging the hand, so an audited hand stayed `ok` and counted in every
+    statistic. Measured on the corpus: 2,573 of 6,912 `ok` hands carried a
+    demoting fault, 2,542 of them this one."""
+    from railbird.tracker import DEMOTES, _audit_buttons
+    from railbird.model import Hand, Occlusion
+
+    def hand(button):
+        h = Hand(hand_id=f"h{button}", video_id="v", table_session_id="s",
+                 table=T1, frame_start=1, frame_end=2, button_seat=button)
+        h.validity = "ok"
+        return h
+
+    # Two adjacent hands reading the same button is not poker, and the outer
+    # neighbours do not say which of the two is wrong, so both are refused.
+    hands = [hand(1), hand(2), hand(2), hand(3)]
+    _audit_buttons(hands)
+    refused = [h for h in hands
+               if any(o.breaks in DEMOTES for o in h.occlusions)]
+    assert [h.button_seat for h in refused] == [2, 2]
+    # The bug: the audit flagged them and left validity alone.
+    assert all(h.validity == "ok" for h in refused)
+    # build_hands now judges validity after the audit. Same rule, applied
+    # here directly, because the audit's fault is not derivable from the hand.
+    for h in hands:
+        if h.validity == "ok" and any(o.breaks in DEMOTES for o in h.occlusions):
+            h.validity = "partial"
+    assert [h.validity for h in hands] == ["ok", "partial", "partial", "ok"]
+
+
+def test_a_table_drawn_in_two_windows_is_one_hand_not_two():
+    """Two windows on one table share a frame index, and that collided ids.
+
+    `table_sessions` groups by the table's identity, so a table open in two
+    windows put two readings of every frame into one session. `build_hands`
+    cut on every observation whose frame was a boundary, so the second reading
+    of a boundary frame opened a one-frame phantom hand starting where the real
+    one starts -- and `hand_id` is (video, session, frame_start), so the two
+    hands got the same id. 357 of 23,773 hands on the corpus.
+    """
+    import dataclasses as dc
+
+    def states(windows: int):
+        out = []
+        for f in range(1, 41):
+            t = _table(T1, board=FLOP if f % 20 >= 10 else [], pot=3.0,
+                       dealer=1 if f < 21 else 2,
+                       seats=[_seat(1, "aa", 100.0, lit=True),
+                              _seat(2, "bb", 100.0, lit=True)])
+            tables = [t]
+            if windows == 2:
+                # The second window is cut off at the capture edge, so it is
+                # the worse reading of the two and must lose.
+                tables.append(dc.replace(t, slot=1, clipped=("right",),
+                                         seats=[], pot=None))
+            out.append(FrameState(frame_index=f, width=100, height=100,
+                                  tables=tables))
+        return out
+
+    def hands(windows):
+        return [h for s in table_sessions(states(windows), "v")
+                for h in build_hands(s)]
+
+    one, two = hands(1), hands(2)
+    # The second window changes nothing: same hands, same spans, no phantom.
+    assert len(one) > 1
+    assert ([(h.frame_start, h.frame_end) for h in two]
+            == [(h.frame_start, h.frame_end) for h in one])
+    assert len({h.hand_id for h in two}) == len(two)
+    # The unclipped window is the one kept.
+    for s in table_sessions(states(2), "v"):
+        assert [o.table.slot for o in s.observations] == [0] * len(s.observations)
+    print("two windows, one table   ok (one hand, one id)")
+
+
+def _ranked(names):
+    """One frame of a table, numbered the way a clipped window numbers it.
+
+    By RANK over the plates the frame actually read, which is what
+    `frame.assign_seat_indices` falls back to when the anchors will not snap
+    to the calibrated ring.
+    """
+    return _table(T1, pot=3.0, dealer=0, seats=[
+        SeatState(seat=rank, anchor=(0.5, 0.9), name=n, name_text=n,
+                  stack=None, stack_text="", is_hero=False, is_dealer=False,
+                  action=None, has_cards=True)
+        for rank, n in enumerate(names)])
+
+
+def test_a_plate_that_goes_unread_does_not_deal_a_player_in_twice():
+    """One missed plate shifts every seat number after it, and the player who
+    moved used to come back as two seats of one hand.
+
+    `registry._compatible` reads two seats in one hand as two people
+    absolutely, so that split a regular into several player ids for good: on
+    the corpus one opponent held six, sharing 47 hands.
+    """
+    # The shifted frames are the MAJORITY, which is the case that survives
+    # per-seat voting: where they are the minority the modal read absorbs
+    # them, and where they are not, both numbers settle on the same name.
+    rows = [_ranked(["Alice99", "Bobcat77", "Carlsson"])] * 4
+    rows += [_ranked(["Alice99", "Carlsson"])] * 8      # Bobcat's plate unread
+    hand = build_hands(table_sessions(_states(rows), "vid")[0])[0]
+    names = sorted(s.name_raw for s in hand.seats)
+    assert names.count("Carlsson") == 1, hand.seats
+    assert len({s.seat for s in hand.seats}) == len(hand.seats), hand.seats
+
+
+def test_two_seats_read_side_by_side_keep_their_seats_and_lose_the_name():
+    """The fold reads CO-OCCURRENCE, not similarity. Two numbers carrying one
+    name in the SAME frame were drawn side by side, so they are two plates and
+    not one seat counted twice -- only a number that MOVED is folded.
+
+    But two plates at one table cannot carry one username, so the name is
+    wrong on at least one of them and nothing says which. Measured 2026-12-19,
+    a 9-max hand read "aQp-thevagos" at three consecutive seats whose stacks
+    were 199.8, 273.7 and 103.0. So both seats stand and neither keeps the
+    name: a bled read that reaches resolution becomes a second identity for a
+    real opponent, and two seats of one hand then veto putting them back
+    together for good.
+    """
+    rows = [_ranked(["Alice99", "Twinned1", "Twinned1"])] * 8
+    hand = build_hands(table_sessions(_states(rows), "vid")[0])[0]
+    assert len(hand.seats) == 3, hand.seats
+    assert sum(1 for s in hand.seats if s.name_raw == "Twinned1") == 0, hand.seats
+    assert [s.name_raw for s in hand.seats].count(None) == 2, hand.seats
+    assert sum(1 for s in hand.seats if s.name_raw == "Alice99") == 1, hand.seats
+
+
+def test_a_scrap_of_a_plate_is_not_a_name_two_seats_can_share():
+    """Two players really can be cut down to the same two characters, so a
+    short read is never evidence that one seat was counted twice.
+    """
+    rows = [_ranked(["Alice99", "Bobcat77", "ic"])] * 4
+    rows += [_ranked(["Alice99", "ic"])] * 6        # Bobcat's plate unread
+    hand = build_hands(table_sessions(_states(rows), "vid")[0])[0]
+    # Both numbers settle on "ic" and the two are never read together, which
+    # is the shape the fold is for -- but two characters is not a username, so
+    # the pair is left standing.
+    assert sum(1 for s in hand.seats if s.name_raw == "ic") == 2, hand.seats

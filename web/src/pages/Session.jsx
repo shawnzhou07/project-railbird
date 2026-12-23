@@ -76,9 +76,8 @@ export default function Session() {
             label="flagged" bad={total && total - ok > 0} />
           <Stat value={s.opponents || 0} label="opponents" />
         </div>
-        <p className="note">Flagged hands are kept and excluded from stats by
-        default, never dropped — a missing hand and an unreadable one mean
-        different things.</p>
+        <p className="note">Flagged hands are kept and excluded from
+        stats.</p>
       </section>
 
       {!!tables.length && (
@@ -103,8 +102,7 @@ export default function Session() {
             </tbody>
           </table>
           <p className="note">A table session is one contiguous span at one
-          table. Leaving and rejoining later is a new session with the same
-          table id — stacks, seating and opponents have all moved on.</p>
+          table; rejoining later starts a new one.</p>
         </section>
       )}
 
@@ -160,10 +158,9 @@ export default function Session() {
               ))}
             </tbody>
           </table>
-          <p className="note">A hand carrying any fault counts in no statistic,
-          so the top row is the detector that costs the most. “Breaks” says
-          what the fault takes down; a fault with nothing there was reported
-          blocked and read anyway, and rides on a good hand.</p>
+          <p className="note">A hand carrying any fault counts in no
+          statistic. “Breaks” says what the fault takes down; a fault with
+          nothing there cost the hand nothing.</p>
         </section>
       )}
 
@@ -182,7 +179,7 @@ export default function Session() {
               Check these hands yourself</Link>)}
         </div>
         <p className="note">Watch the recording back and correct what the
-        parse read — the only ground truth there is.</p>
+        parse read.</p>
         <div className="filters">
           {FILTERS.map((f) => (
             <button key={f} className={`chip ${validity === f ? 'on' : ''}`}

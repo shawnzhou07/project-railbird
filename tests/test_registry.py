@@ -408,3 +408,58 @@ def test_resolution_indexes_do_not_change_a_single_cluster():
     assert len(got) >= 8, got
     print("resolution indexes       ok (%d observations, %d clusters, "
           "identical to the reference)" % (len(obs), len(got)))
+
+
+def test_reconcile_leaves_no_two_groups_that_could_still_merge():
+    """`_reconcile` ends at a FIXED POINT, and that is the whole contract.
+
+    It used to send its double loop back to the beginning after every merge,
+    which cost hours on the corpus -- 4,169 groups and resolution unfinished
+    after two and a half hours. Now only the group that CHANGED is re-tested,
+    which is the same set of judgements with the corpus-sized walk taken out.
+    What has to survive that is the ending: no two groups left may still be
+    compatible, however long the chain of merges needed to get there.
+    """
+    from railbird.registry import _compatible, _reconcile
+
+    # A chain: no two of these can merge until the middle links join up, so a
+    # pass that stopped after one look at each pair would leave them apart.
+    groups = [[Observation(f"sess-{i}", f"h{i}", i % 9, ["Wifecoach"])]
+              for i in range(6)]
+    # ...and a crowd that must NOT all collapse: two seats of one hand are two
+    # people, whatever the name reads as.
+    groups += [[Observation("sess-X", "hX", 1, ["Bannalia"])],
+               [Observation("sess-X", "hX", 6, ["Bannalia"])],
+               [Observation("sess-Y", "hY", 2, ["Sassassas"])]]
+
+    out = _reconcile([list(g) for g in groups], MERGE_THRESHOLD)
+    for i, a in enumerate(out):
+        for b in out[i + 1:]:
+            assert not _compatible(a, b, MERGE_THRESHOLD), (a, b)
+    assert sum(len(g) for g in out) == sum(len(g) for g in groups)
+    # The six links became one player; the pair sharing a hand stayed two.
+    assert sorted(len(g) for g in out) == [1, 1, 1, 6], \
+        [[o.consensus for o in g] for g in out]
+
+
+def test_the_cheap_name_bounds_never_drop_a_real_match():
+    """`_at_least` short-circuits on two upper bounds -- the shorter string's
+    length and the characters the pair share as multisets. Both bound
+    `SequenceMatcher.ratio()` from above, so neither may ever refuse a pair
+    the exact ratio would have accepted. Checked against the exact answer over
+    every pair of reads taken from the corpus.
+    """
+    from railbird.registry import _at_least
+
+    reads = HERO_READS + [
+        "aQp-thevagos", "2Qp-thevagos", "alp-thevagos", "aQp-thevag",
+        "Fish_Slayer88", "Fish_S1ayer88", "DuzyAleWariat", "Mathew Lewis",
+        "TundraMark", "waszkiw", "Wifecoach", "Bannalia", "Sassassas",
+        "nncc", "ic", "87", "", "Qp-t", "G Stepanyan", "ConkeyDong",
+    ]
+    for a in reads:
+        for b in reads:
+            exact = similarity(a, b)
+            for threshold in (0.3, MERGE_THRESHOLD, 0.75, 0.9, 1.0):
+                assert _at_least(a.casefold(), b.casefold(), threshold) == \
+                    (exact >= threshold), (a, b, threshold, exact)

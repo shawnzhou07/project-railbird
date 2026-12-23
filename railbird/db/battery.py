@@ -180,18 +180,11 @@ class Mean:
 # COUNTS_BIAS preflop and unreadable checks per street; the second was simply
 # the wrong reason, since AF = (bets + raises) / calls never touches a check.
 AF_NOTE = (
-    "Aggression factor: (bets + raises) / calls, counted off the REPLAYED "
-    "betting round and not off chip labels. Inside a round that was read "
-    "these counts are exact rather than a lower bound -- the round is read "
-    "only where the money reconciled and every chip was accounted for, so a "
-    "missed bet or a missed call would have refused it. That is what moves "
-    "AF off the blocked list, where it sat because the badge channel "
-    "under-detects bets, raises and calls at different rates and skewed the "
-    "ratio by an unknown factor. AFq beside it divides by checks too, and "
-    "so rests on the check witness this one never needs. The sample to judge this on is "
-    "the number of CALLS, shown beside it; 30 is a stated judgement rather "
-    "than a binomial interval, since a ratio of two unbounded counts does "
-    "not have one.")
+    "Aggression factor: (bets + raises) / calls, counted off the replayed "
+    "betting round rather than off chip labels. The round is read only where "
+    "the money reconciled, so inside it these counts are exact. Judge it on "
+    "the number of calls shown beside it; 30 is a stated minimum, not a "
+    "binomial interval.")
 AF_MIN_N = 30
 
 # MEASURED, and it is the reason AFq carries a warning rather than just a
@@ -210,34 +203,20 @@ AF_MIN_N = 30
 # for the read rate puts it near 19% -- and the fix is upstream, in the street
 # channel's reconciliation rate, not here.
 MIX_BIAS = (
-    "READ AS A FLOOR, not an estimate. A street is scored only where its "
-    "money reconciled, and a street somebody BET reconciles far less often "
-    "than a street nobody bet -- 39% against 83% over this corpus, because a "
-    "bet is one more stack fall to get right and a missed one refuses the "
-    "street. The streets that survive therefore over-represent the checked "
-    "ones about two to one, which pulls this rate down, and pulls it down "
-    "furthest for the players who bet most, since their own betting is what "
-    "makes a street hard to read. AF beside it is immune -- both its terms "
-    "live on bet streets, so the mix cancels. The fix is upstream in the "
-    "street channel's reconciliation rate, not in this number.")
+    "Read as a floor. A street is scored only where its money reconciled, and "
+    "a street somebody bet reconciles less often than one nobody bet (72% "
+    "against 83%), so the streets that survive over-represent the checked "
+    "ones and pull this rate down. AF beside it is immune, since both its "
+    "terms live on bet streets.")
 
 # The witness that took AFq and Bet off the blocked list. It is one note,
 # because both stats were blocked on one observation and both now rest on it.
 CHECK_NOTE = (
-    "The CHECKS in this are witnessed rather than assumed, which is what took "
-    "it off the blocked list. On a round where somebody bet, arithmetic "
-    "witnesses them: the money reconciled against the pot caption, so a seat "
-    "seen holding cards whose own total came out at zero put nothing in -- a "
-    "missed call would have broken the sum and the round would have been "
-    "refused. On a round where NOBODY bet the caption says nothing, since "
-    "every seat reads zero whether it was watched or not, so the check has to "
-    "have been SEEN: an amber action pill over the seat, whose colour is "
-    "readable far more often than its word and which on an unbet round can "
-    "only be a check, or a stack read on two or more frames that never moved "
-    "with chips still behind it. Where neither was seen the seat-round is "
-    "UNOBSERVED, counted beside the rate -- not scored as a passive action. A "
-    "denominator short by exactly the seats nobody read would bias this "
-    "upward for every player.")
+    "The checks here are witnessed, not assumed. On a round somebody bet, the "
+    "money reconciling witnesses them; on an unbet round the check has to "
+    "have been seen, as an amber action pill or a stack read twice and never "
+    "moving. Where neither was seen the seat-round is counted as unobserved "
+    "beside the rate.")
 
 ORDER = ("needs the ORDER of actions within a street, which this parser does "
          "not witness for every hand")
@@ -302,27 +281,19 @@ ATTRIBUTION = (
 # ladder.py). It is the gate those three have in common and it is the first
 # thing to read before believing any of them.
 LADDER_NOTE = (
-    "From the money, not from badges: the stack channel reads each seat's "
-    "preflop commitment and reconciles the total against an independently-"
-    "read pot caption, which gives the LADDER -- how many raises there were "
-    "and what each was to. Whose a raise was is only taken where the rung is "
-    "UNSHARED, since a caller always has company on the rung it called; a "
-    "rung attributed by whose stack moved first is refused, because that "
-    "basis names the 3bettor right 2 times in 4. So these cover the hands "
-    "that reconcile AND have a corroborated button AND no 4bet, which is a "
-    "subset nobody has counted yet.")
+    "From the money: the stack channel reads each seat's preflop commitment "
+    "and reconciles the total against the pot caption, which gives the "
+    "ladder. A raise is attributed only where its rung is unshared, so these "
+    "cover hands that reconcile, have a corroborated button and have no "
+    "4bet.")
 
 # Carried by every stat that comes off the stack deltas (railbird/pots.py).
 POT_NOTE = (
-    "From the stacks, not from a showdown: the change in this seat's opening "
-    "stack between this hand and the next one at the table is what the hand "
-    "paid it. Counted only on hands where EVERY dealt seat's stack paired "
-    "across the boundary and the nets conserved against the pot caption less "
-    "a rake bound -- a summed check cannot say which read is wrong, so a hand "
-    "that fails it scores nobody. A win must also clear a one-big-blind "
-    "margin, because a stack read can fall either side of the blinds going "
-    "up, so pots smaller than that margin -- a walked big blind -- are "
-    "refused rather than guessed.")
+    "From the stacks, not from a showdown: what this seat's stack lost or "
+    "gained across the hand boundary. Counted only where every dealt seat's "
+    "stack paired and the nets conserved against the pot caption. A win must "
+    "clear one big blind, so a walked big blind is refused rather than "
+    "guessed.")
 
 BLIND_POSTED = (
     "the net already includes the blinds, so adding them back needs the blind "
@@ -340,20 +311,11 @@ RAKE = ("the rake is not rendered anywhere on the felt. It is inside every "
 # and not by which stack moved first, which was measured at a coin flip for
 # the 3bettor.
 PATH_NOTE = (
-    "From a REPLAY of the betting round. The money channel keeps each seat's "
-    "commitment trajectory -- the levels it passed through and the frame it "
-    "reached each -- so the round is walked turn by turn: a seat raises when "
-    "its next level is above the standing bet, calls when it matches it, and "
-    "folds when it has no level left. Every rung's raiser is therefore named "
-    "by the betting ORDER rather than by whose stack moved first, because a "
-    "caller cannot reach a level before the raise that set it exists. The "
-    "replay has to CLOSE -- every level consumed, every chip landed, the "
-    "standing bet never going down -- and a hand whose story will not close "
-    "is refused rather than scored (counted as 'Hands the replay refused'). "
-    "It still needs the commitments to reconcile with the pot caption and "
-    "the button to be corroborated, like everything else here. NOT YET "
-    "MEASURED ON FOOTAGE: the replay is pinned by tests over hand shapes, "
-    "not by a corpus.")
+    "From a replay of the betting round over each seat's commitment "
+    "trajectory, so a raiser is named by the betting order rather than by "
+    "whose stack moved first. The replay has to close, and a hand whose story "
+    "will not close is refused (counted as 'Hands the replay refused'). It "
+    "also needs the money to reconcile and the button corroborated.")
 
 # Computable, and an artefact rather than a statistic -- which is a different
 # reason from everything else on the blocked list and worth stating as such.
@@ -366,14 +328,10 @@ FOLD_TO_3BET = (
 
 # Said once per tab rather than on every count row. It applies to all of
 # them equally and the repetition buried the stats.
-COUNTS_NOTE = ("The counts are what the player was SEEN doing, which is a "
-               "lower bound and not a tally: the bet label is unreadable on "
-               "roughly 60% of lit seat-frames and a check leaves no label on "
-               "the felt at all. No aggression ratio is computed from them -- "
-               "the under-detection is not uniform across kinds, checks fare "
-               "worst, so a ratio over them is biased rather than noisy. An "
-               "all-in is counted under its own name and added to neither "
-               "bets nor raises, because which one it was is not recorded.")
+COUNTS_NOTE = ("What the player was SEEN doing: a lower bound, not a tally. "
+               "The bet label is unreadable on roughly 60% of lit "
+               "seat-frames. An all-in is counted under its own name, since "
+               "whether it was a bet or a raise is not recorded.")
 
 
 # Carried by the three postflop rates. The street channel's gate is NOT the
@@ -381,16 +339,11 @@ COUNTS_NOTE = ("The counts are what the player was SEEN doing, which is a "
 # of two pot captions, which is a narrower check, so these can be available on
 # fewer hands than the preflop family even though they need no blind located.
 STREET_NOTE = (
-    "From the money on this street, replayed. `commitments` now runs on every "
-    "street -- the board length gives the boundaries -- and postflop it is "
-    "simpler than preflop: the street opens with nobody owing anything, so a "
-    "stack fall is a commitment outright and no blind has to be located "
-    "first. The round is then walked turn by turn like the preflop one, where "
-    "a BET is a raise over nothing. The street is read only where its "
-    "commitments reconciled against the difference between its own opening "
-    "pot caption and the next street's, and where the button was "
-    "corroborated -- the postflop order is the ring starting at the small "
-    "blind. NOT YET MEASURED ON FOOTAGE.")
+    "From the money on this street, replayed: the street opens with nobody "
+    "owing anything, so a stack fall is a commitment outright and a bet is a "
+    "raise over nothing. Read only where its commitments reconciled against "
+    "the pot caption and the button was corroborated. Not yet measured on "
+    "footage.")
 
 
 def _street_tab(key, label, letter, saw, fold, fold_opp, saw_typical,
@@ -685,11 +638,9 @@ POSTFLOP = ("f", "t", "r")
 WHOLE_HAND = ("p", "f", "t", "r")
 
 POOLED_NOTE = (
-    "Pooled over the rounds that were READ, each contributing what it has: a "
+    "Pooled over the rounds that were read, each contributing what it has: a "
     "street the money refused contributes nothing and does not withhold the "
-    "others. That is the same arithmetic as adding up the per-street numbers "
-    "beside it, and it is the version players quote, since nobody reads a "
-    "flop AF on its own. ")
+    "others. ")
 
 
 def position_label(p: int) -> str:
@@ -715,17 +666,6 @@ def position_label(p: int) -> str:
 # correctness one: splitting into nine buckets divides the rows by nine, so
 # most cells sit under their `min_n` and are greyed out. That is the same
 # rule every other number on the page obeys.
-POSITION_NOTE = (
-    "Split by position, over the hands whose button was corroborated by the "
-    "hand before or after it at the same table -- the button advances one "
-    "occupied seat per hand, so consecutive hands check each other without "
-    "any ground truth. 67% of adjacent pairs agree; a hand that contradicts "
-    "its neighbour or is corroborated by none gets no position at all rather "
-    "than a guessed one, and is counted below as unpositioned. Each bucket "
-    "holds roughly a ninth of the rows, so expect most cells to sit under "
-    "their minimum sample and be greyed out: that is the split costing "
-    "sample, not accuracy.")
-
 
 def tabs() -> list[dict]:
     """The battery, grouped the way PT4 groups it: one tab per street."""
@@ -1133,16 +1073,11 @@ def tabs() -> list[dict]:
                 ("Rake / MGR", RAKE),
             ],
             "note": (
-                "The money family is no longer blocked, and what unblocked "
-                "it was not a showdown detector. Stacks are read per seat "
-                "per frame and consecutive hands at a table are already "
-                "paired, so the change in a seat's opening stack from one "
-                "hand to the next IS the amount it won. What that costs is "
-                "in the note on each stat: a one-big-blind ambiguity about "
-                "whether a stack was read before or after the blinds went "
-                "up, which puts any pot smaller than a big blind out of "
-                "reach, and a conservation check that refuses the whole "
-                "hand when the nets do not add up to the pot less rake."),
+                "Won from the stacks, not from a showdown: the change in a "
+                "seat's opening stack from one hand to the next is what the "
+                "hand paid it. Pots smaller than a big blind are out of "
+                "reach, and a hand whose nets do not add up to the pot less "
+                "rake is refused."),
         },
         {
             "key": "overall", "label": "Overall",
@@ -1180,12 +1115,9 @@ def tabs() -> list[dict]:
             ],
             "blocked": [],
             "note": (
-                "The whole-hand versions of the aggression pair, which is how "
-                "players read them -- a flop AF on its own is three numbers "
-                "nobody quotes. Nothing new is read for these: they are the "
-                "per-street counts of the four tabs above, added up over the "
-                "rounds that were read, so a seat-hand counts here as soon as "
-                "ONE of its rounds replayed."),
+                "The whole-hand versions of the aggression pair. Nothing new "
+                "is read: these are the per-street counts of the tabs above, "
+                "added up over the rounds that were read."),
         },
     ]
 
@@ -1253,7 +1185,7 @@ def _battery(conn: sqlite3.Connection, subject: str, args: list,
         out_tabs.append({
             "key": t["key"], "label": t["label"],
             "note": t.get("note", ""),
-            "stats": [it.read(row) for it in t["stats"]],
+            "stats": [_served(it.read(row)) for it in t["stats"]],
             "blocked": [{"label": lbl, "reason": why} for lbl, why in t["blocked"]],
         })
     return {
@@ -1264,8 +1196,25 @@ def _battery(conn: sqlite3.Connection, subject: str, args: list,
         "tabs": out_tabs,
         "positions": _positions(conn, subject, args, max_seats,
                                 [it for it in items if it.kind == "rate"]),
-        "position_note": POSITION_NOTE,
     }
+
+
+def _served(stat: dict) -> dict:
+    """One statistic as the web app receives it: without its prose.
+
+    Every Rate, Count, Mean and Ratio in this module carries a `note` saying
+    how it is derived and what it refuses. That is the record of why the
+    number can be trusted and it stays here, but it came to ~96,000
+    characters over 149 rows, which is the whole payload of the stats page
+    several times over and had nowhere honest to go on screen.
+    docs/writing.md is explicit: explanation lives in docs/, not in the UI.
+
+    What a reader actually needs to judge a number travels with it anyway --
+    `k`, `n`, `min_n`, `readable` and `unobserved`. The tab-level note and
+    the `blocked` reasons are kept, because they are one sentence each and
+    say what a whole tab is over.
+    """
+    return {k: v for k, v in stat.items() if k != "note"}
 
 
 def _positions(conn: sqlite3.Connection, subject: str, args: list,
@@ -1277,7 +1226,7 @@ def _positions(conn: sqlite3.Connection, subject: str, args: list,
     changes meaning with position, which is the whole reason to split.
 
     Rows with no position are not dropped silently -- a hand whose button
-    could not be corroborated yields NULL here (see POSITION_NOTE), and how
+    could not be corroborated yields NULL here (see the comment above), and how
     many were set aside that way is reported alongside the buckets. It is the
     one number that says how much of this split's sample the button cost.
     """
@@ -1298,12 +1247,11 @@ def _positions(conn: sqlite3.Connection, subject: str, args: list,
     # not know about, and hiding it would hide the bug.
     order += sorted(p for p in by_pos if p is not None and p not in POSITION_SEQUENCE)
     return {
-        "note": POSITION_NOTE,
         "stats": [{"key": it.key, "label": it.label, "min_n": it.min_n}
                   for it in rates],
         "buckets": [{"position": p, "label": position_label(p),
                      "dealt": by_pos[p]["dealt"],
-                     "stats": [it.read(by_pos[p]) for it in rates]}
+                     "stats": [_served(it.read(by_pos[p])) for it in rates]}
                     for p in order],
         "unpositioned": (by_pos[None]["dealt"] if None in by_pos else 0),
     }
@@ -1336,31 +1284,22 @@ SHAPE_TYPICAL = {
 }
 
 SHAPE_NOTE = (
-    "The shape of a pot needs no player named and no raise attributed to "
-    "anybody, which is why these cover far more hands than the rest of the "
-    "battery -- and why they are the only statistics that still work with "
-    "identity resolution switched off. The shape itself is counted in rungs "
-    "of TOTAL preflop commitment, so it needs the stacks to have reconciled "
-    "with the pot caption and the button to have been corroborated: a "
-    "commitment is read as a FALL in a stack and the blinds are already "
-    "posted, so without the blinds located a big blind that called an open "
-    "sits on a rung of its own and the hand reads as 3bet. The hands those "
-    "two gates cost are counted below by the gate that cost them, never "
-    "dropped quietly.")
+    "The shape of a pot names no player, which is why these cover far more "
+    "hands than the rest of the battery and are the only statistics that "
+    "survive identity resolution being switched off. It is counted in rungs "
+    "of total preflop commitment, so it still needs the money to reconcile "
+    "and the button corroborated; the hands those gates cost are counted "
+    "below.")
 
 SHAPE_STREET_NOTE = (
-    "Off the BOARD, not off anybody's actions: a street that came down is a "
-    "card on the felt. Nothing gates these, so they are filled for every "
-    "clean hand -- the one exception is the showdown, which also asks whether "
-    "two seats still held cards at the end, and that is presence and can be "
-    "unknown.")
+    "Off the board, not off anybody's actions, so these are filled for every "
+    "clean hand. The exception is the showdown, which also asks whether two "
+    "seats still held cards at the end and can be unknown.")
 
 SHAPE_POT_NOTE = (
-    "The largest 'Total Pot' caption read during the hand, in big blinds. One "
-    "OCR read of one pill rather than a reconciled figure, and it is the pot "
-    "the hand ENDED with including every player's own money. The median is "
-    "quoted ahead of the mean because one misread caption moves a mean and "
-    "the distribution is skewed anyway.")
+    "The largest 'Total Pot' caption read during the hand, in big blinds: one "
+    "OCR read of one pill, not a reconciled figure. The median is quoted "
+    "ahead of the mean because one misread caption moves a mean.")
 
 
 def _quantile(values: list[float], q: float) -> float | None:
@@ -1502,20 +1441,16 @@ def _player_counts(rows: list[dict], flops: list[dict]) -> dict:
 
     return {
         "note": ("Players on the flop is presence, so a hand with an unjudged "
-                 "plate is left out of it entirely rather than counted one "
-                 "player short."),
+                 "plate is left out rather than counted one player short."),
         "dealt": {"label": "Players dealt per hand", **mean(rows, "n_dealt")},
         "flop": {"label": "Players on the flop", **mean(flops, "n_flop")},
     }
 
 
 PACE_NOTE = (
-    "Per TABLE-hour, summing each table session's own span: the tables are "
-    "played simultaneously, so dividing the hand count by the wall clock of "
-    "the recording would report the multi-tabling rate rather than how fast "
-    "a table runs. Gaps while a table was covered or off-window sit inside "
-    "its span and are not subtracted -- nothing measures them -- so this is "
-    "a LOWER bound on how fast a table was dealing.")
+    "Per table-hour, summing each table session's own span, because the "
+    "tables are played at once. Gaps while a table was covered sit inside its "
+    "span, so this is a lower bound.")
 
 
 def _pace(rows: list[dict]) -> dict:

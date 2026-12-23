@@ -4168,3 +4168,357 @@ properly, per record, with four answers that want four different repairs:
 
 Run `scripts/unexplained_census.py` for that table before building anything
 else here. Guessing which of the four it is has now cost two attempts.
+
+### 41.4 What the 303 records are made of, and the floor that conflated two things
+
+The breakdown 41.3 asked for, per record whose post-deal span was not kept
+(72 artifacts, 309 unexplained pairs, 303 records):
+
+    one seat read, refused on frame count alone        69   median 4 readable
+    several seats AND fewer than 16 readable frames   144   median 10
+    several seats, 16+ readable, no run of 16          71   median 28
+    the disc never read after the deal at all          19
+
+Three quarters of it is the same shape: the disc was read a handful of times
+in a record of 139 frames. It was not contradicted and it did not flicker
+between seats -- it was simply rarely legible, and `readable >= hold` turned
+that into a refusal.
+
+That floor is a measured guard worth 221 clean hands and it is NOT being
+removed. But read what it protects against: "where the deal is detected late
+the TAIL is a handful of frames and can hold the NEXT hand's disc." That is a
+statement about how much record follows the deal. The code asked it of how
+often the disc was legible in that record, which is a different question, and
+a long hand whose disc is readable four times fails a test aimed at a
+three-frame tail.
+
+So the two are now asked separately: the post-deal SPAN must cover
+BUTTON_HOLD_S, which is the late-deal guard restated as what it means, and
+within it the reads must be unanimous with at least PRESENCE_MIN_FRAMES of
+them -- two agreeing and none disagreeing, the same floor presence uses. A
+single read is still a misread. The late-deal tail still falls back, and
+`test_the_disc_before_the_deal_is_the_last_hand_s_button` pins both.
+
+Targeted: the 69. Not touched: the 144 and the 71, where the span holds more
+than one candidate and choosing between them is a vote -- the thing 8e17081
+refuted. The rules can choose there without a vote (the disc advances one
+occupied seat, so exactly one seat is legal, and asking whether THAT seat was
+read is a prediction rather than a preference), but it borrows the audit's own
+rule to set a value the audit then confirms, so it is a separate change and a
+separate measurement, not this one.
+
+### 41.5 One rule, one place
+
+41.3 caught the census carrying a copy of the settle test and reporting the
+old rule after the tracker's changed. The copy was fixed; the duplication was
+not, so 41.4 landed and the census again reported the rule as it had been --
+"one seat, but only 4 readable frames (needs 16)" on records the tracker had
+by then started keeping. Twice is a pattern, and the pattern is the copy.
+
+`tracker.post_deal_button` is now the only place the question is asked. It
+returns the seat, the reason it could not be read, how many frames read a
+disc, and the settled set `_validity` counts; `_hand` and
+`scripts/unexplained_census.py` both call it. A census that duplicates the
+rule it measures reports the rule.
+
+Nothing about the decision changed here, so the A/B in flight (ce661a4
+against its parent 80faefb, over a frozen 70-artifact subset) still measures
+41.4 and is the number that says whether to keep it.
+
+### 41.6 The split frame floor is REVERTED: A/B says it buys nothing
+
+Measured properly this time -- both commits over the SAME frozen 70-artifact
+subset (the two artifacts written mid-ingest excluded), same interpreter, one
+commit apart, `clean_census.py`, which replays the tracker rather than reading
+the stored records:
+
+    rule                                   clean    button hands   button sole
+    41.4, the split floor (ce661a4)         2773            2427           982
+    its parent (80faefb)                    2774            2415           983
+
+So it costs one clean hand and puts TWELVE more onto the button fault. Every
+other row moved by 1 to 5 hands, which is tie-break noise in which read wins a
+vote, and nothing spread.
+
+Reverted. What is worth keeping is the reason, because it generalises: those
+twelve hands are newly BELIEVED thin reads that then contradicted a
+neighbour. A disc read three times in a 139-frame record is often read wrong,
+so believing it creates fresh contradictions about as fast as it clears old
+ones. "The disc was read and we refused it" is not, on its own, an argument
+that the read was right.
+
+That is now the third refuted attempt on this surface (8e17081 the post-deal
+modal, 6fa5006 the two-frame settle, this), and they fail the same way:
+**nothing that rests on the record's own reads alone can improve this button,
+because the reads are what is thin.** The remaining 215 of 303 records -- two
+or three different seats read after the deal -- are worse on that measure, not
+better, so a vote among them is not the next thing to try.
+
+What has not been tried is evidence from outside the record. The rules give
+one: the disc advances exactly one occupied seat, so given the previous hand's
+button exactly ONE seat is legal, and asking whether THAT seat appears among
+this record's post-deal reads is a prediction the pixels can refute, not a
+preference between candidates. It is also the audit's own rule, so a hand
+repaired that way is corroborated by construction and the audit's later
+agreement with it means nothing -- which is a real cost and has to be written
+on the hand, not forgotten. Worth one measured attempt; not worth shipping
+unmeasured.
+
+An earlier reading of this change -- "the sole rate got worse, 7.9% -> 14.5%"
+-- came from the growing corpus, and is WITHDRAWN. It was entirely the two
+mid-ingest artifacts: on the frozen subset the same commit gives 2427/982
+against 2415/983. Do not measure a continuity change against an artifact that
+is still being written.
+
+### 41.7 Where the button work stands
+
+Shipped and kept: blame localisation on a step-0 pair (38), the gap-tolerant
+settle (41, +2 clean, principled and free), one rule in one place (41.5).
+Shipped and reverted: the split frame floor (41.6).
+Refuted earlier, on `BUTTON_HOLD_S` itself: the two-frame settle, the
+post-deal modal.
+Open, in order of what the census says is left: the 215 multi-candidate
+records (hostile to any vote), the 57 two-deal records (a boundary problem,
+not a button one), 22 records where the disc was never read after the deal at
+all (a detector problem).
+
+### 41.8 Why 41.4 bought nothing: it was aimed at three records
+
+The last census run (e6b030a, i.e. WITH the split floor, same frozen 70) says
+what the A/B could not. The one-seat family -- records refused although the
+disc was never contradicted -- fell from ~78 of 303 to 60 of 291, and in all
+but THREE of those 60 the post-deal SPAN itself is under sixteen frames,
+mostly one to twelve. So the leg that refuses them is "the span covers two
+seconds", not "two reads agree", and the rarely-legible disc the change was
+built for is three records out of three hundred.
+
+That is the whole explanation of 41.6's null result, and it also says where
+this fault actually lives. A record whose span after the deal is four frames
+long is a record that is almost entirely PRE-deal: the cards go out at its
+very end. That is a boundary sitting too early, not a button misread, and the
+same reading applies to the 55 two-deal pairs from the other direction. The
+residue of the button audit is mostly boundary-shaped.
+
+What remains that is genuinely about the disc: 70 records where it was read
+in two to six different seats after the deal and never held one for sixteen
+frames, and 20 where it was never read after the deal at all. The first is
+hostile to a vote (41.6), the second is a detector question.
+
+So the button audit is done as a rules problem. The next move on it is either
+`hand_boundaries` -- which belongs with the ingest work, not here -- or the
+disc detector in `seats.py`.
+
+## 42. A stack that grows is a hand that ended (2026-12-17)
+
+The money channel refuses about a third of flag-free hands for summing to
+MORE than the pot caption. Nine measurement rounds went at it from the seats'
+side and every one of them failed; this one came from the records' side and
+is the biggest single gain on clean hands in the thread: **3,257 -> 3,991**,
+measured by `clean_census.py` replaying the same 74 artifacts with and
+without the change.
+
+### 42.1 What it is
+
+`tracker.hand_boundaries` had four signals -- the button, the board, the
+lit-seat count and the pot -- and none of them reads the STACKS. A seat's
+stack can only FALL while a hand is being played: chips leave it for the
+middle and nothing comes back until a pot is awarded. So a stack seen to grow,
+and hold the higher value, is a hand that has just ended.
+
+Every way a stack can grow is a between-hands event, which is what makes it
+safe to believe as a boundary: a pot won, a top-up (GG will not allow one
+mid-hand), or a different player taking the chair. None can happen while
+cards are out, so a boundary at a rise cannot land inside a hand.
+
+`_risen` believes a rise the way the board clearing is believed, because the
+failure mode is the same -- a misread pops straight back. The higher value
+must be corroborated by a later read, nothing inside `STACK_HOLD_S` may fall
+back to the level it came from, and reads are compared to the running MINIMUM
+rather than to the neighbouring frame. `RISE_TOL = 0.02` keeps the big-stack
+case honest: 100 BB read as 101 is a damaged glyph, not a pot. An unread
+frame is left as a gap and stepped over rather than carried forward, unlike
+the board and the lit count -- those are carried because a missing reading
+there reads as a positive statement (empty felt, nobody holding cards) and a
+stack has no such default.
+
+### 42.2 What pointed at it
+
+The strongest discriminator found in nine rounds. Overshooting hands carry a
+rise in some seat's series on 77% of hands against 40% of the hands that
+reconcile and 23% of those that come up short; they have three or more seats
+paying on 69% against 26%; and they hold a median 68 frames of their own flop
+against 107.
+
+Note the argument that is NOT load-bearing, having been stated wrongly once:
+"two seats grew, so two pots were awarded, so two hands" is false. A split
+pot grows two stacks in one award. The signal rests only on the rule in 42.1.
+
+### 42.3 Trimming the MONEY at the rise: measured and refused
+
+The obvious repair is to charge a seat only what it had committed before its
+own stack grew (`SeatCommitment.amount_before_rise`). Scored over 72
+recordings it wins 6 flag-free hands and costs 229; applied only to a seat the
+pot already calls impossible, 3 against 54. Both reconcile fewer hands than
+reading the fall as it stands. **Do not rebuild it.** The arithmetic says why:
+the pot target is read over the same frames, so trimming the seats while the
+target still spans both hands leaves the hand SHORT instead of over. The
+record has to be cut, not the money.
+
+### 42.4 Where the cut goes, and the placement that was reverted
+
+At the rise, the ended hand loses the frames showing its pot being awarded.
+That costs something real and it is recorded rather than hidden: "players
+still holding cards with no showdown" goes from 1.1% of hands to 10.4%. For a
+hand that never saw a flop, the award caption is also the only reading of the
+pot it ever gets (`commitments._final_target`).
+
+Returning the CORROBORATING read instead was built to fix that, measured, and
+REVERTED (685b7f2, undone in 3f86715). It made the fault it aimed at WORSE,
+10.4% -> 13.5%, and cost 117 clean hands (3,991 -> 3,874). The reason rules
+out the whole family of placements taken from the stack series: a plate goes
+unread for long stretches, so "one read later" is not one frame later, and
+the boundary lands past the NEXT DEAL -- the record then holds its own hand's
+end plus the next hand's deal, which is the same fault from the other side.
+One event early, or two events late, with no read in between.
+
+If the ended hand is to keep its award, the fix belongs in where a candidate
+SLIDES to. The empty-felt rule walks a candidate BACKWARD to the sweep before
+it, which is right for a button read recognised late and wrong for a pot
+award, since an award already sits at the sweep. That is a change to the
+placement rule, not to which read the candidate is taken from.
+
+### 42.5 Method, which cost an almost-revert
+
+**Measure a tracker change against its own PARENT over the same files.** The
+first reading of this change compared 3,835 clean against the 3,850 from the
+last corpus rebuild and called it a regression. It was not a comparison: a
+`railbird ingest` was running on the same machine throughout, and the corpus
+gained artifacts and thousands of hands between the two measurements. Against
+its own parent on the same glob the change wins by 578, and over a frozen
+copy of the corpus -- the only way to A/B while an ingest is writing -- by
+734.
+
+## 43. What the overshoot is not, after eleven rounds (2026-12-17)
+
+Section 42's boundary work bought 734 clean hands and did NOT move the money.
+Measured over a frozen copy of the corpus, 74 artifacts: 1,149 of 3,284
+flag-free hands with a pot target reconcile (35.0%) and **1,557 still
+overshoot, at a median 245.20 BB**. It remains the top block on every preflop
+statistic. This section is the list of what it is not, so none of it is
+measured a second time.
+
+### 43.1 The shape, which every candidate has to fit
+
+- three or more seats paying on 59% of them, against 23% of the hands that
+  reconcile;
+- each impossible seat charged a median 78% of its opening stack (the floor
+  sits at 0.22 of the opening read, and the bottom four deciles are under
+  0.08 -- bet-sized, not stack-sized);
+- against a median 3.90 BB of room in the pot;
+- in a record spanning a median 165 frames against 316, with a similar NUMBER
+  of readings (about 40 either way);
+- holding a median 70 frames of its own flop against 105;
+- checked against the award caption, not the flop's, on 76% against 56%;
+- containing a stack seen to grow and hold on 63%, against 29%.
+
+Several players each losing four fifths of a stack inside twenty seconds, for
+a pot worth four big blinds, is not poker and not one misread digit.
+
+### 43.2 Refuted this round, with numbers
+
+- **A target with no room in it.** Real but small: 9.4% of overshooting hands
+  against 1.7% of reconciling ones. The award caption standing in the next
+  record's pre-deal frames is not the repair either -- `pre_deal_pots` is only
+  recorded where a deal was located, 68% of these have no deal caption, so the
+  test fired on 4 of 140 and reconciled none.
+- **The whole ring read one chair along.** 0 of 1,557 hands have every
+  impossible seat sitting on its neighbour's stack in the same direction. The
+  per-seat figures invite the opposite conclusion and must not be trusted: the
+  floor is the next seat's opening stack on 4.4% and the previous seat's on
+  4.6% against 10.7% for ANY other seat, but the median hand has three paying
+  seats, so both "others" ARE the neighbours.
+- **A few bad recordings.** The top 3 of 37 hold 30% of it and the top 10 hold
+  54%; every recording has some. The per-recording table is bimodal -- one
+  band at 70-95% over with 3-15% reconciling, another at 14-35% over with
+  50-82% -- and the bad band is not the small recordings (two of the largest,
+  540 and 449 hands, sit at 78.0% and 74.4%).
+- **Trimming the money at a stack rise.** 4 wins against 204 costs; 0 against
+  56 when applied only to seats the pot calls impossible. See 42.3.
+- **Thinly-read long records.** Inverted: these are the SHORT records, 165
+  frames against 316, read once per 4.2 frames against 6.8. The thin-reading
+  tail is not where the overshoot lives -- its top decile is 14.5 frames per
+  read against 14.2 for hands that reconcile. Capture sparseness is not the
+  explanation.
+- **Two windows filed under one table.** The density gap made this the only
+  candidate that PREDICTED a doubled reading rate rather than merely
+  coexisting with it, and it is flat zero: no outcome has a single hand whose
+  session read its table twice in one frame, verified a second time straight
+  off the notes over the three worst recordings. The density is not a doubling
+  at all -- the read COUNT is about 40 either way and it is the span that
+  halves.
+
+### 43.3 Where it has to go next
+
+Every lead the stored notes can answer is now spent. What is left is a
+question about pixels: for roughly half the impossible seats the floor is
+bet-sized rather than stack-sized, which is what reading a seat's CHIPS label
+in place of its stack would produce, and `SeatCommitment.chips` cannot test it
+-- the label is read on only 19% of seats, so "the floor is what this seat's
+chips were read at" measuring 0.2% is a statement about the label's read rate
+and not about the hypothesis. Deciding it needs the frames, which means
+evidence crops or a re-parse rather than a replay.
+
+## 44. One table, two windows: 357 hands sharing an id (2026-12-17)
+
+Found while chasing two anomalies that turned out to be one bug. After the
+validity fix (section 43's round), the corpus loaded `23,773 hands` and the
+`hands` table held `23,416` — 357 short, the same number twice — and 35 hands
+were still `validity = 'ok'` while carrying a demoting fault.
+
+**Both are one cause.** GG lets a table be open in two windows at once, and
+`table_sessions` groups observations by the TABLE's identity, so both windows'
+readings of one frame land in the same session **with the same frame index**.
+`build_hands` cut a group wherever an observation's frame was a boundary and
+tested every observation, so the second reading of a boundary frame opened a
+second group: a one-frame phantom hand whose `frame_start` is the real hand's.
+`hand_id` is `sha1(video_id, table_session_id, frame_start)` — so the phantom
+and the real hand got the SAME id.
+
+Downstream, `db/load.py` upserts `hands` on that primary key and inserts
+`occlusions` rows plainly, so one row survived with whichever validity loaded
+last while BOTH hands' faults piled under its id. That is how a hand with
+nothing wrong with it came back `ok` carrying its twin's `incomplete record`.
+
+Measured on the corpus before the fix:
+
+    duplicated ids            357   (of 23,773 hands)
+    extra rows                357
+    all in one recording      ce5375402ccd65cd
+    pairs sharing frame_start 357 of 357
+    pairs with one one-frame hand  357 of 357
+    pairs with consecutive hand_no 357 of 357
+    the 35 `ok`-with-a-fault hands that are such a pair:  35 of 35
+
+So every duplicate had the predicted shape, and the 35 are a strict subset.
+
+**Fixed in `tracker._one_per_frame`:** one reading per frame per session. Which
+reading survives is decided by what the window shows and not by its slot — a
+window cut off at the capture edge loses plates and cards (docs/capture.md), so
+an unclipped reading wins, then the one that read more stacks, more seats, and
+a pot. A synthetic test draws one table in two windows across a boundary and
+asserts the hands and their spans are identical to the one-window parse, with
+unique ids; it fails against the parent.
+
+**`load_hands` now returns the number of ROWS written** rather than the records
+offered. Counting the records reported a total the table does not hold, with
+nothing to say where the difference went — the loader could not have surfaced
+this, and now it would.
+
+Two things this does NOT say. It is not the "two windows filled one table
+session" hypothesis the overshoot census tested and found flat zero (section
+43): that asked whether a session's spans came from two windows and was
+measured per hand, which is blind to two readings of the same frame. And the
+duplicate readings were doubling the per-frame series feeding the money and
+action channels on that recording — `actions sampled at 34 frames over 25` is
+its signature — so anything measured on `ce5375402ccd65cd` before this fix is
+suspect, and that recording is recent (the `new4` batch).
