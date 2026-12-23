@@ -4522,3 +4522,39 @@ duplicate readings were doubling the per-frame series feeding the money and
 action channels on that recording — `actions sampled at 34 frames over 25` is
 its signature — so anything measured on `ce5375402ccd65cd` before this fix is
 suspect, and that recording is recent (the `new4` batch).
+
+## 45. Why a clean hand scores nothing postflop, by reason (2026-12-23)
+
+The postflop half of the battery sits below its own `min_n` even for the
+hero on the whole corpus (CBet Flop n~61 against 93), and the diagnosis
+stopped at four counts per street: reached, bounded, reconciled, replayed
+(section 16.4, `scripts/path_census.py`). Those say a street was lost. They
+do not say to what, and the two halves of "to what" were both invisible:
+
+* **`path_void` is one number covering eight clauses.** `paths.read`
+  answered Path-or-None, so a street refused for an all-in it cannot
+  represent and a street refused because the frames contradict its raiser
+  were the same fact. They want opposite repairs.
+* **Most ways a street is lost never reach `path_void` at all.** It is
+  written only where `paths.read` was CALLED. A street whose money did not
+  reconcile, whose presence flags show fewer than two seats, whose money
+  comes from a seat the cards say was gone, or a hand with no corroborated
+  button, all drop out above it leaving no mark.
+
+So the instrument first, no repair yet:
+
+* `paths.read_why` returns `(path, reason)` with the reason named from
+  `paths.REFUSALS`; `read` is unchanged and still answers Path-or-None, so
+  nothing downstream moves.
+* `post.flags` takes an optional `trace` list and appends one row per street
+  saying how far it got (`post.DROPS` plus the refusal names). Diagnostics
+  only -- no column, no schema change.
+* `scripts/postflop_census.py` ranks the reasons over the stored JSONL. No
+  video, no database, no re-parse.
+
+One distinction the census makes that the funnel could not: a street with no
+money channel is split into a hand that ENDED earlier, which is not a loss,
+and a street the presence flags say was PLAYED with no channel on it, which
+is a board-read loss and is counted.
+
+NOT YET MEASURED -- there is no corpus in the container this was written in.

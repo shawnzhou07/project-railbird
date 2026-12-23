@@ -110,12 +110,30 @@ FLAGS = tuple(
     for k in ("read", "void"))
 
 
+# The ways a street is lost BEFORE the replay is even asked. Four of the five
+# leave no mark on the record at all: `path_<letter>_void` is written only
+# where `paths.read` was called and refused.
+DROPS = ("no ring", "hand ended before this street",
+         "street played, no money channel", "money refused",
+         "fewer than two seats seen", "money from an absent seat")
+
+# The one entry of DROPS that is not a defect: a hand that ended on the turn
+# never had a river to lose.
+NOT_A_LOSS = "hand ended before this street"
+
+
+def _trace(trace: list[dict] | None, street: str | None, why: str) -> None:
+    if trace is not None:
+        trace.append({"street": street, "why": why})
+
+
 def _blank(hand: m.Hand) -> dict[int, dict]:
     return {s.seat: {k: None for k in FLAGS} for s in hand.seats}
 
 
 def flags(hand: m.Hand, ring: list[int] | None,
-          preflop: paths.Path | None) -> dict[int, dict]:
+          preflop: paths.Path | None,
+          trace: list[dict] | None = None) -> dict[int, dict]:
     """Postflop flags per seat. Pure; every value is 1, 0 or None.
 
     `ring` is the dealt seats button-first (`db/stats.ring`) and `preflop` the
@@ -126,9 +144,18 @@ def flags(hand: m.Hand, ring: list[int] | None,
     small blind. The preflop path is needed too: with no named preflop
     aggressor there is no such thing as a continuation bet, so the flop's
     flags are withheld rather than scored against a guess.
+
+    `trace`, when a list is passed, collects one row per street saying how far
+    that street got and what stopped it (`why`, one of `DROPS` or a
+    `paths.REFUSALS` name, '' where it was scored). Nothing in the record
+    depends on it: `path_<letter>_void` says a street was refused but not by
+    what, and four of the ways a street is lost never reach that column at
+    all, so there was no way to rank the repairs. Diagnostics only --
+    scripts/postflop_census.py is the caller.
     """
     out = _blank(hand)
     if ring is None or len(ring) < 2:
+        _trace(trace, None, "no ring")
         return out
     aggressor = preflop.raisers[-1] if (preflop and preflop.raisers) else None
     # Small blind first, button last -- the postflop order is the ring rotated
@@ -145,10 +172,22 @@ def flags(hand: m.Hand, ring: list[int] | None,
 
     for street in ("flop", "turn", "river"):
         c = _street(hand, street)
-        if c is None or not c.trusted:
+        if c is None:
+            # No money channel for this street. Two very different facts:
+            # a hand that ended earlier owes nothing, while a street the
+            # presence flags say was PLAYED and the channel never ran on is
+            # a street lost to the board read.
+            played = any(_saw(hand, s.seat, street) is True for s in hand.seats)
+            _trace(trace, street,
+                   "street played, no money channel" if played
+                   else "hand ended before this street")
+            continue
+        if not c.trusted:
+            _trace(trace, street, "money refused")
             continue
         live = [s for s in base if _saw(hand, s, street) is True]
         if len(live) < 2:
+            _trace(trace, street, "fewer than two seats seen")
             continue
         letter = LETTERS[street]
         totals = {s: 0.0 for s in live}
@@ -163,8 +202,10 @@ def flags(hand: m.Hand, ring: list[int] | None,
             totals[sc.seat] = sc.amount
             levels[sc.seat] = [(st.amount, st.frame) for st in sc.steps]
         if not totals:
+            _trace(trace, street, "money from an absent seat")
             continue
-        path = paths.read(live, {s: 0.0 for s in live}, totals, levels)
+        path, why = paths.read_why(live, {s: 0.0 for s in live}, totals,
+                                   levels)
         if path is not None and _folded_a_survivor(hand, street, live, path):
             # A seat with no money and nothing owed reads as a CHECK; with
             # money owed it reads as a FOLD. So a seat whose stack was never
@@ -173,8 +214,9 @@ def flags(hand: m.Hand, ring: list[int] | None,
             # independent witness: if the next street still shows that seat
             # holding cards, the replay's story is wrong, and the street is
             # refused rather than scored on a fold nobody saw.
-            path = None
+            path, why = None, "folded a survivor"
         if path is None:
+            _trace(trace, street, why)
             for seat in live:
                 out[seat][f"path_{letter}_void"] = 1
             # The aggressor cannot be carried through a street that was not
@@ -184,6 +226,7 @@ def flags(hand: m.Hand, ring: list[int] | None,
             prev = None
             prev_letter = None
             continue
+        _trace(trace, street, "")
         for seat in live:
             out[seat][f"path_{letter}_read"] = 1
             out[seat][f"path_{letter}_void"] = 0

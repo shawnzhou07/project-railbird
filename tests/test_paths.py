@@ -534,3 +534,30 @@ def test_a_blind_is_not_a_limper_even_though_its_chips_are_in():
     assert f[SB]["limp_fold_opp"] is None, f[SB]["limp_fold_opp"]
     assert f[BB]["limp_fold_opp"] is None, f[BB]["limp_fold_opp"]
     assert f[BB]["defend_bb_opp"] == 1
+
+
+# ------------------------------------------- what refused the replay, by name
+
+def test_a_closing_replay_gives_no_reason_and_a_refused_one_names_a_clause():
+    """`read` keeps its Path-or-None answer; `read_why` says which clause of
+    the self-check refused, so the refusals can be ranked instead of counted
+    as one undivided number."""
+    order = [1, 2]
+    levels = {1: [(2.0, 1)], 2: [(2.0, 3)]}
+    path, why = paths.read_why(order, {1: 0.0, 2: 0.0},
+                               {1: 2.0, 2: 2.0}, levels)
+    assert path is not None and why == ""
+
+    # Seat 1's second level is a fall the betting order cannot explain: the
+    # only other seat folded to the first one.
+    path, why = paths.read_why(order, {1: 0.0, 2: 0.0},
+                               {1: 5.0, 2: 0.0},
+                               {1: [(2.0, 1), (5.0, 5)], 2: []})
+    assert path is None
+    assert why in paths.REFUSALS and why != ""
+
+
+def test_an_all_in_for_less_is_refused_under_its_own_name():
+    path, why = paths.read_why([1, 2], {1: 0.0, 2: 0.0}, {1: 4.0, 2: 1.5},
+                               {1: [(4.0, 1)], 2: [(1.5, 3)]})
+    assert path is None and why == "all-in for less"
