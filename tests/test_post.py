@@ -20,7 +20,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from railbird import commitments as C
-from railbird.db import post, stats
+from railbird.db import paths, post, stats
 from railbird.frame import SeatState, TableState
 from railbird.model import (Commitments, Hand, Seat, SeatCheck,
                             SeatCommitment, Step, TableId)
@@ -791,3 +791,46 @@ def test_no_barrel_is_claimed_where_the_previous_street_was_not_read():
     f = post.flags(hand, stats.ring(hand), _Path(agg))
     assert f[3]["barrel_t_opp"] is None, f[3]["barrel_t_opp"]
     print("barrel                   ok (and withheld where the flop was not read)")
+
+
+# ------------------------------------------------- why a street was lost
+
+def test_the_trace_names_what_stopped_each_street():
+    """`path_void` says a street was refused but not by what, and four of the
+    five ways a street is lost never reach that column at all. The trace is
+    the only thing that can rank the repairs, so each reason is pinned."""
+    hand, agg = _hand({"flop": {3: [2.5], 4: [2.5]}}, aggressor=3,
+                      live={3: True, 4: True})
+    trace: list[dict] = []
+    post.flags(hand, stats.ring(hand), _Path(agg), trace)
+    assert {r["street"]: r["why"] for r in trace}["flop"] == ""
+
+    hand.street_commitments[0].trusted = False
+    trace = []
+    post.flags(hand, stats.ring(hand), _Path(agg), trace)
+    assert {r["street"]: r["why"] for r in trace}["flop"] == "money refused"
+
+    hand.button_seat = None
+    trace = []
+    post.flags(hand, stats.ring(hand), _Path(agg), trace)
+    assert trace == [{"street": None, "why": "no ring"}]
+
+
+def test_a_refused_street_carries_the_clause_that_refused_it():
+    hand, agg = _hand({"flop": {3: [2.0, 5.0]},
+                       "turn": {3: [3.0], 4: [3.0]}}, aggressor=3,
+                      live={3: True, 4: True})
+    trace: list[dict] = []
+    post.flags(hand, stats.ring(hand), _Path(agg), trace)
+    by = {r["street"]: r["why"] for r in trace}
+    assert by["flop"] in paths.REFUSALS
+    assert by["turn"] == ""
+
+
+def test_a_street_whose_money_comes_from_an_absent_seat_says_so():
+    hand, agg = _hand({"flop": {3: [2.5], 5: [2.5]}}, aggressor=3,
+                      live={3: True, 4: True})
+    trace: list[dict] = []
+    post.flags(hand, stats.ring(hand), _Path(agg), trace)
+    assert {r["street"]: r["why"]
+            for r in trace}["flop"] == "money from an absent seat"
