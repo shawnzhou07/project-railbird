@@ -51,6 +51,40 @@ def _by_frame(session) -> dict[int, object]:
     return {o.frame: o.table for o in session.observations}
 
 
+def _flicker(c, boards: list[int]) -> None:
+    """Where `street_spans` stops, and what stopped it.
+
+    It walks the board lengths and breaks the moment a street it has already
+    seen comes round again. 1 and 2 cards are skipped as unreadable, but ZERO
+    is `preflop`, so a single frame whose board read came back empty ends
+    every street after it. This counts how long the backwards run actually
+    lasts, which is what says whether a flicker can be told from a real
+    second hand inside the record.
+    """
+    seen: list[str] = []
+    cur = None
+    for i, n in enumerate(boards):
+        street = {0: "preflop", 3: "flop", 4: "turn", 5: "river"}.get(n)
+        if street is None:
+            continue
+        if street != cur:
+            if street in seen:
+                c["breaks"] += 1
+                c[f"break: back to {'nothing' if n == 0 else n}"] += 1
+                run = 0
+                for m in boards[i:]:
+                    if m != n:
+                        break
+                    run += 1
+                c[f"break: run of {run if run < 4 else '4+'}"] += 1
+                c["break: board returns higher"] += int(
+                    any(m > n for m in boards[i + run:]))
+                c["break: frames lost"] += len(boards) - i
+                return
+            seen.append(street)
+            cur = street
+
+
 def main(argv: list[str]) -> int:
     files = [Path(a) for a in argv[1:] if ".notes." in Path(a).name]
     if not files:
@@ -73,6 +107,7 @@ def main(argv: list[str]) -> int:
                       if h.frame_start <= fr <= h.frame_end]
             if not boards:
                 continue
+            _flicker(c, boards)
             for street in STREETS:
                 n = NEED[street]
                 played = any(getattr(s, post.SAW[street]) is True
@@ -110,6 +145,11 @@ def main(argv: list[str]) -> int:
                   f"{street}: under two seats, seats never read",
                   f"{street}: under two seats, everyone else folded"):
             print(f"  {k.split(': ', 1)[1]:38} {c[k]:6}")
+    print("\nWHERE street_spans STOPS")
+    for k, v in sorted(c.items()):
+        if k.startswith("break"):
+            print(f"  {k.split('break: ')[-1]:38} {v:6}")
+
     print("\n'length never read' is the card detector; 'board went back' is "
           "street_spans refusing to\nstitch across a flicker, which costs "
           "every later street too. 'everyone else folded' is\nnot a loss.")
