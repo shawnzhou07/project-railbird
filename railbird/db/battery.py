@@ -342,8 +342,8 @@ STREET_NOTE = (
     "From the money on this street, replayed: the street opens with nobody "
     "owing anything, so a stack fall is a commitment outright and a bet is a "
     "raise over nothing. Read only where its commitments reconciled against "
-    "the pot caption and the button was corroborated. Not yet measured on "
-    "footage.")
+    "the pot caption. Where the button is unknown, only the cells no seating "
+    "order could change are filled.")
 
 
 # PT4 asks three of its flop questions again with the pot shape as a

@@ -266,12 +266,40 @@ def test_money_from_a_seat_the_cards_say_was_gone_voids_the_street():
     assert all(v is None for v in f[3].values())
 
 
-def test_without_a_corroborated_button_there_is_no_postflop_order():
+def test_without_a_button_a_street_fills_only_what_the_button_cannot_change():
+    """Unique closure was measured and refused -- every rotation of the live
+    seats closes every time, because postflop nobody owes anything at the
+    start. What the same run showed is that most streets come out the SAME
+    whichever rotation is taken, so each column is filled where the rotations
+    agree and withheld where they differ (docs/stats.md 46).
+
+    A bet and a call agrees on who bet, who called and who folded. It cannot
+    agree on whether the caller CHECKED first or was simply not asked before
+    the bet landed, so that column alone comes back None.
+    """
     hand, agg = _hand({"flop": {3: [2.5], 4: [2.5]}}, aggressor=3,
                       live={3: True, 4: True})
     hand.button_seat = None
     f = post.flags(hand, stats.ring(hand), _Path(agg))
-    assert all(v is None for v in f[3].values())
+    assert f[3]["bet_f"] == 1 and f[4]["call_bet_f"] == 1
+    assert f[4]["fold_bet_f"] == 0 and f[3]["path_f_read"] == 1
+    assert f[4]["af_f_check"] is None
+    # No position, so no stat that needs the preflop aggressor.
+    assert f[3]["cbet_f"] is None and f[3]["donk_f"] is None
+
+
+def test_a_buttonless_street_carries_nothing_to_the_next_one():
+    """The float, the barrel and the carried aggressor all ask who did
+    something LAST street, which is what a rotation-invariant reading does
+    not claim to know."""
+    hand, agg = _hand({"flop": {3: [2.5], 4: [2.5]},
+                       "turn": {3: [3.0], 4: [3.0]}}, aggressor=3,
+                      live={3: True, 4: True})
+    hand.button_seat = None
+    f = post.flags(hand, stats.ring(hand), _Path(agg))
+    assert f[3]["bet_t"] == 1                 # the turn is read on its own
+    assert f[3]["float_t"] is None and f[3]["barrel_t"] is None
+    assert f[3]["cbet_t"] is None
 
 
 def test_with_no_preflop_aggressor_there_is_no_continuation_bet():
@@ -811,6 +839,8 @@ def test_the_trace_names_what_stopped_each_street():
     assert {r["street"]: r["why"] for r in trace}["flop"] == "money refused"
 
     hand.button_seat = None
+    for s in hand.seats:
+        s.dealt_in = None                     # nothing to rotate either
     trace = []
     post.flags(hand, stats.ring(hand), _Path(agg), trace)
     assert trace == [{"street": None, "why": "no ring"}]

@@ -4647,3 +4647,86 @@ which for this row would name the wrong seat.
 New column, so it fills on the next load. Nothing in it is gated beyond what
 3Bet% already is -- a seat-hand with a 3bet opportunity has a corroborated
 button, which is what gives it a position to record.
+
+## 46. A street read without knowing who had the button (2026-12-23)
+
+Section 45's census, over 4,318 clean hands:
+
+```
+  no ring (button not corroborated)    1531    35.5%
+  preflop aggressor named               662    15.3%
+
+FLOP  2787 street-hands reached the funnel
+  hand ended before this street        1682   60.4%
+  SCORED                                661   23.7%
+  money refused                         179    6.4%
+  fewer than two seats seen             127    4.6%
+  folded a survivor                      64    2.3%
+  street played, no money channel        57    2.0%
+  level unconsumed                       14    0.5%
+  chips unplaced / all-in for less        3    0.1%
+
+RANKED over all three streets -- street-hands lost
+  money refused                         295
+  street played, no money channel       276
+  fewer than two seats seen             254
+  folded a survivor                     110
+  level unconsumed                       18
+  chips unplaced / all-in / absent seat    7
+```
+
+Three findings, in order of size:
+
+1. **The biggest loss in the postflop funnel is the BUTTON, and it is not
+   postflop.** 1,531 clean hands (35.5%) score nothing after the flop because
+   `stats.ring` refuses, before any street is looked at.
+2. **The replay itself is not the problem.** 25 street-hands over the whole
+   corpus fail its self-check, against 295 to the money and 276 to a street
+   played with no money channel. The pt4-gap note that "the replay refuses as
+   many reconciled streets as the money channel refuses streets" is from
+   2026-12-13 and no longer holds: `refused by presence` (110) is most of
+   what `path_void` now counts, and that is the `_folded_a_survivor` veto
+   doing its job rather than a defect.
+3. **60% of clean hands end preflop**, which is normal poker and not a fault.
+   The census separates it from a street the presence flags say was PLAYED
+   with no channel on it, which is a board-read loss and is counted.
+
+### Unique closure: REFUTED, with numbers
+The postflop replay does not need to know who the button is. It needs to know
+where the lap starts, and that is one of a handful of rotations of the live
+seats (dealt seats sorted ascending are already clockwise). The first rule
+tried was: accept the street where exactly ONE rotation closes.
+
+`scripts/rotation_probe.py`, over the 1,208 streets that score today with a
+corroborated button, where the true rotation is known:
+
+```
+  unique + right                    0    0.0%
+  unique + WRONG                    0    0.0%
+  ambiguous, flags AGREE          663   54.9%
+  ambiguous, flags DIFFER         545   45.1%
+  none                              0    0.0%
+```
+
+Zero in both directions. EVERY rotation closes EVERY time, and the reason is
+structural rather than a tuning failure: postflop every seat starts owing
+nothing, so any starting seat tells a legal story, and `_deferring` reads who
+moved first off the FRAMES, not off the order. Do not re-run this rule.
+
+### What replaced it: fill the cells the button cannot change
+The same run says 54.9% of those streets come out with the same flags
+whichever rotation is taken. On those the button is not a missing input: it
+cannot change the answer. So `post._invariant` replays every rotation and
+keeps a column where they all agree, withholding one where they differ.
+
+Column by column, not all-or-nothing. All-or-nothing was tried first and is
+worse for no gain in honesty: an ordinary bet-and-call disagrees only on
+`af_<street>_check`, because the seat that did not bet either checked first or
+was simply not asked before the bet landed, and voiding the street over that
+throws away the fold and call columns every rotation agrees on.
+
+Withheld entirely on a buttonless street, by construction: everything needing
+the preflop aggressor (the whole cbet family, donk, probe, delayed cbet) and
+everything carried from the street before (float, barrel), because those ask
+WHO did something, which is what this reading does not claim to know. Nothing
+is carried out of such a street either.

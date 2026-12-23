@@ -155,13 +155,24 @@ def flags(hand: m.Hand, ring: list[int] | None,
     scripts/postflop_census.py is the caller.
     """
     out = _blank(hand)
-    if ring is None or len(ring) < 2:
-        _trace(trace, None, "no ring")
-        return out
-    aggressor = preflop.raisers[-1] if (preflop and preflop.raisers) else None
-    # Small blind first, button last -- the postflop order is the ring rotated
-    # by one, which is the whole difference from the preflop lap.
-    base = ring[1:] + ring[:1]
+    buttonless = ring is None or len(ring) < 2
+    if buttonless:
+        # The button is not known, so WHERE THE LAP STARTS is not known --
+        # but the seats clockwise are (`db/stats.ring`), so the order is one
+        # of a handful of rotations of them, and `_invariant` asks whether
+        # the answer depends on which. See its docstring for the measurement
+        # that made this the rule rather than unique closure.
+        base = sorted(s.seat for s in hand.seats if s.dealt_in is True)
+        if len(base) < 2:
+            _trace(trace, None, "no ring")
+            return out
+        aggressor = None
+    else:
+        aggressor = (preflop.raisers[-1]
+                     if (preflop and preflop.raisers) else None)
+        # Small blind first, button last -- the postflop order is the ring
+        # rotated by one, which is the whole difference from the preflop lap.
+        base = ring[1:] + ring[:1]
     # The previous street's replay, for the float -- None where that street
     # was never read, which withholds the float rather than guessing at what
     # the seat did last street.
@@ -205,18 +216,17 @@ def flags(hand: m.Hand, ring: list[int] | None,
         if not totals:
             _trace(trace, street, "money from an absent seat")
             continue
-        path, why = paths.read_why(live, {s: 0.0 for s in live}, totals,
-                                   levels)
-        if path is not None and _folded_a_survivor(hand, street, live, path):
-            # A seat with no money and nothing owed reads as a CHECK; with
-            # money owed it reads as a FOLD. So a seat whose stack was never
-            # read is quietly folded by the replay, and `_closes` is happy
-            # because a fold explains everything. The presence channel is the
-            # independent witness: if the next street still shows that seat
-            # holding cards, the replay's story is wrong, and the street is
-            # refused rather than scored on a fold nobody saw.
-            path, why = None, "folded a survivor"
-        if path is None:
+        witness = {w.seat for w in c.checks}
+        path = None
+        if buttonless:
+            rows, why = _invariant(hand, street, letter, live, totals, levels,
+                                   c.pot_base, witness)
+            ok = rows is not None
+        else:
+            rows = None
+            path, why = _replay(hand, street, live, totals, levels)
+            ok = path is not None
+        if not ok:
             _trace(trace, street, why)
             for seat in live:
                 out[seat][f"path_{letter}_void"] = 1
@@ -231,8 +241,21 @@ def flags(hand: m.Hand, ring: list[int] | None,
         for seat in live:
             out[seat][f"path_{letter}_read"] = 1
             out[seat][f"path_{letter}_void"] = 0
-        _score(out, letter, live, path, aggressor, prev, c.pot_base,
-               {w.seat for w in c.checks})
+        if buttonless:
+            # Every rotation agreed on these, so they are the answer whoever
+            # had the button. The path columns are set above and are not the
+            # rotations' to withhold: the street WAS replayed.
+            for seat in live:
+                rows[seat][f"path_{letter}_read"] = 1
+                rows[seat][f"path_{letter}_void"] = 0
+            # Nothing is carried to the next street: the float, the barrel and
+            # the aggressor all ask WHO did something last street, and that is
+            # exactly what a rotation-invariant reading does not claim to
+            # know.
+            for seat in live:
+                out[seat].update(rows[seat])
+            continue
+        _score(out, letter, live, path, aggressor, prev, c.pot_base, witness)
         _barrel(out, letter, prev_letter, live)
         prev = path
         prev_letter = letter
@@ -241,6 +264,76 @@ def flags(hand: m.Hand, ring: list[int] | None,
         if path.raisers:
             aggressor = path.raisers[-1]
     return out
+
+
+def _replay(hand: m.Hand, street: str, order: list[int],
+            totals: dict[int, float], levels
+            ) -> tuple[paths.Path | None, str]:
+    """One replay of one street, with the presence veto applied."""
+    path, why = paths.read_why(order, {s: 0.0 for s in order}, totals, levels)
+    if path is not None and _folded_a_survivor(hand, street, order, path):
+        # A seat with no money and nothing owed reads as a CHECK; with money
+        # owed it reads as a FOLD. So a seat whose stack was never read is
+        # quietly folded by the replay, and `_closes` is happy because a fold
+        # explains everything. The presence channel is the independent
+        # witness: if the next street still shows that seat holding cards, the
+        # replay's story is wrong, and the street is refused rather than
+        # scored on a fold nobody saw.
+        return None, "folded a survivor"
+    return path, why
+
+
+def _invariant(hand: m.Hand, street: str, letter: str, live: list[int],
+               totals: dict[int, float], levels, pot_base, witness: set[int]
+               ) -> tuple[dict[int, dict] | None, str]:
+    """This street's flags where they do not depend on the unknown button.
+
+    MEASURED, and it is the second answer rather than the first
+    (docs/stats.md 46). The first was unique closure: try every rotation of
+    the live seats and accept the street where exactly one of them closes.
+    That is REFUTED -- over 1,208 streets that score with a known button,
+    `unique` came back ZERO in both directions. Every rotation closes every
+    time, and the reason is structural: postflop every seat starts owing
+    nothing, so any starting seat tells a legal story, and `_deferring` reads
+    who acted first off the FRAMES rather than off the order.
+
+    What the same run did show is that 54.9% of those streets come out with
+    the SAME flags whichever rotation is taken. On those the button is not a
+    missing input at all -- it cannot change the answer -- so the street is
+    read, and on the rest nothing is scored.
+
+    Agreement is asked COLUMN BY COLUMN rather than over the whole row. A
+    column every rotation fills the same way is one the button cannot change;
+    one that differs is withheld. All-or-nothing was tried first and is worse
+    for no gain in honesty: an ordinary bet-and-call disagrees only on
+    `af_<street>_check`, because the seat that did not bet either checked
+    first or was never asked before the bet, and voiding the street over that
+    throws away the fold and call columns it does agree on.
+    """
+    ring = sorted(live)
+    agreed: dict[int, dict] | None = None
+    why = ""
+    for i in range(len(ring)):
+        order = ring[i:] + ring[:i]
+        path, this_why = _replay(hand, street, order, totals, levels)
+        if path is None:
+            why = why or this_why
+            continue
+        rows = {s: {k: None for k in FLAGS} for s in order}
+        _score(rows, letter, order, path, None, None, pot_base, witness)
+        if agreed is None:
+            agreed = rows
+            continue
+        for seat, row in agreed.items():
+            other = rows[seat]
+            for k, v in row.items():
+                if other[k] != v:
+                    row[k] = None
+    if agreed is None:
+        return None, why or "no decisions"
+    if all(v is None for row in agreed.values() for v in row.values()):
+        return None, "rotations disagree"
+    return agreed, ""
 
 
 def _barrel(out: dict[int, dict], letter: str, prev_letter: str | None,
