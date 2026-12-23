@@ -4849,3 +4849,53 @@ touch the superlinearity, which is `_reconcile`'s group scan.
 
 The test for the next attempt is the curve above, not a full load: the
 48-file point takes two minutes and shows any improvement immediately.
+
+### 50.2 APPLIED, and what it cost the flop
+
+Corpus rebuilt and loaded 2026-12-23 at 01c3d44. 23,037 hands, validity
+unchanged again (18,306 partial / 4,318 ok / 413 invalid) -- like the
+buttonless read, this recovers no hand from `partial`, it was never a
+validity question. Seat-hands with a street read:
+
+```
+                  before    after   change
+  path_f_read      5,309    4,862     -447
+  path_t_read      2,648    2,845     +197
+  path_r_read      1,349    1,572     +223
+```
+
+Street-hands SCORED moved the other way: flop 766 -> 733, turn 410 -> 441,
+river 211 -> 253, net +40. The two disagree because the flop's loss is
+spread over more seats than the river's gain.
+
+**The mechanism, and it is not a regression in the replay.** A record that
+used to stop at the blank board had the flop as its LAST street, so the
+flop's pot target was `TARGET_LAST` -- its own largest caption. Now a turn
+follows it, so the target is `TARGET_OPENS`, the turn's opening caption less
+the flop's. Same frames, same money, different question, and where the two
+caption readings disagree the flop no longer reconciles. The flop's 33
+street-hands went almost exactly to `money refused` (265 -> 295).
+
+KEPT, for a reason that is about which stats are starved rather than about
+the totals: the turn and river are the cells below `min_n`, the flop is the
+one with a usable sample already, and the river's ENTIRE missing-money loss
+was this stitch (142 of 142). Trading flop sample for turn and river sample
+is the trade this whole section exists to make.
+
+OPEN, and not answerable by more counting: whether the flops that stopped
+reconciling were always wrong to reconcile. A handful of them on the manual
+review page settles it. Backup before this: `~/railbird-data/before-blank-board`
+(75 files, 465 MB).
+
+### 51.1 MEASURED: 1.76x, and the 2-hour load is gone
+
+48-file A/B at 01c3d44 against its parent, same artifacts, scratch database
+deleted between runs: **115.07s -> 65.40s**, with 6,581 hands and 1,040
+players BOTH sides -- exactness preserved, which is what the test asserts
+and what a clustering change has to show. The full corpus then loaded in
+**about 10 minutes** at 100% CPU, resolving to 2,177 players, the same count
+as the database it replaced. Two runs before it were killed at a 2-hour cap
+having written nothing.
+
+Still open: the superlinearity itself (`_reconcile`'s group scan). The test
+for it is the 48-file point, two minutes, not a full load.
