@@ -34,6 +34,17 @@ export const api = {
   hero: (videoId) => request(
     `/api/hero${videoId ? `?video_id=${encodeURIComponent(videoId)}` : ''}`),
   hand: (id) => request(`/api/hands/${id}`),
+  // The seat-hands one number on the stats page counted. `playerId` for an
+  // opponent, nothing for the hero; `position` is the raw buckets behind one
+  // PT4 column.
+  statHands: (key, { playerId, videoId, position } = {}) => {
+    const q = new URLSearchParams()
+    if (playerId) q.set('player_id', playerId)
+    if (videoId) q.set('video_id', videoId)
+    if (position && position.length) q.set('position', position.join(','))
+    const s = q.toString()
+    return request(`/api/stat-hands/${encodeURIComponent(key)}${s ? `?${s}` : ''}`)
+  },
   // Manual review. The only calls in this app that WRITE user data, which is
   // why they are POST/DELETE against an explicit hand rather than a bulk save.
   verifyQueue: (videoId) => request(`/api/verify/${encodeURIComponent(videoId)}`),

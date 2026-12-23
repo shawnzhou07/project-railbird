@@ -4558,3 +4558,33 @@ and a street the presence flags say was PLAYED with no channel on it, which
 is a board-read loss and is counted.
 
 NOT YET MEASURED -- there is no corpus in the container this was written in.
+
+## 45. The hands behind a number (2026-12-22)
+
+Every value on the stats page is now a link to the seat-hands it counted.
+`db/battery.stat_hands` answers it and `server.app` serves it at
+`/api/stat-hands/{key}`; the panel is `HandsBehind` in `web/src/components.jsx`
+and opens over the page rather than inside the grid.
+
+Three things about it are deliberate.
+
+**The list is the DENOMINATOR's rows, not the numerator's.** A rate is only
+checkable against the opportunities it declined: a list of the hands somebody
+3bet says nothing about whether the other hands were really chances to 3bet,
+which is where a flag-model bug would be. Each row says what it contributed —
+yes or no for a rate, its two counts for AF, its value for a count or a mean.
+
+**It is gated from the same terms as the aggregate.** `_hand_terms` builds the
+`IS NOT NULL` pair that `Rate.select` filters on, and the query repeats
+`validity = 'ok'`, `vpip_opp = 1` and the table size that `_battery` uses, with
+the same subject predicate (`player_subject` / `hero_subject`, factored out of
+the two batteries for this). The rows therefore sum back to the `k` and `n`
+printed above them, and `test_stat_hands_lists_the_hands_behind_a_number`
+pins the two together. A hand list that quietly disagrees with its number is
+worse than none, because both look authoritative.
+
+**A positional cell passes its raw buckets, not its PT4 column.** Our
+`position` is seats off the button and PT4's columns are groups of those
+(section 38, `lib/pt4.POS_GROUPS`); the browser already knows the mapping, so
+the click sends the bucket list and the server filters `s.position IN (...)`
+rather than learning the grouping a second time.

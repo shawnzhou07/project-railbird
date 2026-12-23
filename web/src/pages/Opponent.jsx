@@ -77,7 +77,7 @@ export default function Opponent() {
             ? `, though ${stats.excluded.other_table_size} were dealt at other table sizes`
             : ''}.</p>
         ) : <Battery stats={stats} tab={tab} onTab={setTab}
-            subject={p.display_name || '(unnamed)'} />}
+            subject={p.display_name || '(unnamed)'} source={{ playerId: id }} />}
 
         {(!!stats.excluded.flagged || !!stats.excluded.not_dealt
           || !!stats.excluded.other_table_size) && (

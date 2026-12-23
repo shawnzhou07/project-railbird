@@ -1168,6 +1168,22 @@ def tabs() -> list[dict]:
     ]
 
 
+def player_subject(player_id: str) -> tuple[str, list]:
+    """The seat-hands of one resolved opponent. [REGISTRY SEAM.]"""
+    return "s.player_id = ?", [player_id]
+
+
+def hero_subject(video_id: str | None = None) -> tuple[str, list]:
+    """The hero's own seat-hands, which need no registry -- see
+    `hero_battery` for why the seat rather than an identity."""
+    subject = "h.hero_seat IS NOT NULL AND s.seat = h.hero_seat"
+    args: list = []
+    if video_id:
+        subject += " AND h.video_id = ?"
+        args.append(video_id)
+    return subject, args
+
+
 def player_battery(conn: sqlite3.Connection, player_id: str,
                    max_seats: int = 9) -> dict:
     """Every computable stat for one opponent, at ONE table size.
@@ -1177,7 +1193,8 @@ def player_battery(conn: sqlite3.Connection, player_id: str,
     is what VPIP is a judgement about, so the same number means different
     things at 6-max and 9-max. Mixing them would describe neither.
     """
-    return _battery(conn, "s.player_id = ?", [player_id], max_seats)
+    subject, args = player_subject(player_id)
+    return _battery(conn, subject, args, max_seats)
 
 
 def hero_battery(conn: sqlite3.Connection, max_seats: int = 9,
@@ -1197,11 +1214,7 @@ def hero_battery(conn: sqlite3.Connection, max_seats: int = 9,
     subject without an OCR'd string anywhere in the chain. It is the one
     player in the corpus whose identity is not a guess.
     """
-    subject = "h.hero_seat IS NOT NULL AND s.seat = h.hero_seat"
-    args: list = []
-    if video_id:
-        subject += " AND h.video_id = ?"
-        args.append(video_id)
+    subject, args = hero_subject(video_id)
     return _battery(conn, subject, args, max_seats)
 
 
@@ -1302,6 +1315,76 @@ def _positions(conn: sqlite3.Connection, subject: str, args: list,
                      "stats": [_served(it.read(by_pos[p])) for it in rates]}
                     for p in order],
         "unpositioned": (by_pos[None]["dealt"] if None in by_pos else 0),
+    }
+
+
+# ---------------------------------------------------------------------
+# The hands behind one number.
+# ---------------------------------------------------------------------
+
+def _hand_terms(item) -> tuple[str, str, str]:
+    """Which seat-hands one statistic counted, and what each contributed.
+
+    The rows are the DENOMINATOR's, not the numerator's, and each carries
+    its own `k`: a rate is only readable next to the opportunities it
+    declined, and a list of hits alone cannot be checked against anything.
+    The predicate is the same `IS NOT NULL` pair the aggregate filters on,
+    so the rows returned here sum back to the `k` and `n` on the page.
+    """
+    if item.kind in ("rate", "ratio"):
+        where = f"{item.num} IS NOT NULL AND {item.den} IS NOT NULL"
+        if item.kind == "ratio":
+            # AF: both terms are counts rather than flags, and a seat-hand
+            # that neither bet nor called is not an observation of anything.
+            where += f" AND ({item.num} > 0 OR {item.den} > 0)"
+        return where, item.num, item.den
+    if item.kind == "count":
+        return f"{item.col} = 1", item.col, "NULL"
+    return f"{item.col} IS NOT NULL", item.col, "NULL"      # mean
+
+
+def stat_hands(conn: sqlite3.Connection, subject: str, args: list,
+               max_seats: int, key: str, positions: list[int] | None = None,
+               limit: int = 300) -> dict | None:
+    """The seat-hands behind one statistic, newest recording first.
+
+    Gated identically to `_battery` -- same subject, same `validity = 'ok'`,
+    same dealt-in and table-size conditions. If this list and the number
+    above it ever disagree, one of the two is wrong, so they are written
+    from the same terms.
+    """
+    item = next((it for t in tabs() for it in t["stats"] if it.key == key), None)
+    if item is None:
+        return None
+    where, k_expr, n_expr = _hand_terms(item)
+    pos = ""
+    if positions:
+        pos = f" AND s.position IN ({','.join('?' * len(positions))})"
+    gate = (f"WHERE {subject} AND h.validity = 'ok'"
+            f"   AND s.vpip_opp = 1 AND ts.max_seats = ?"
+            f"   AND ({where}){pos}")
+    params = (*args, max_seats, *(positions or []))
+    total = conn.execute(f"""
+        SELECT COUNT(*) FROM hand_player_stats s
+          JOIN hands h ON h.hand_id = s.hand_id
+          JOIN table_sessions ts ON ts.table_session_id = h.table_session_id
+        {gate}""", params).fetchone()[0]
+    rows = conn.execute(f"""
+        SELECT h.hand_id, h.video_id, h.board, h.t_start_ms,
+               ts.pool, ts.table_no, s.seat, s.position,
+               {k_expr} AS k, {n_expr} AS n
+          FROM hand_player_stats s
+          JOIN hands h ON h.hand_id = s.hand_id
+          JOIN table_sessions ts ON ts.table_session_id = h.table_session_id
+          JOIN videos v ON v.video_id = h.video_id
+        {gate}
+     ORDER BY v.created_at DESC, h.t_start_ms DESC
+        LIMIT ?""", (*params, limit)).fetchall()
+    return {
+        "key": item.key, "label": item.label, "kind": item.kind,
+        "total": total, "shown": len(rows),
+        "hands": [dict(r, position_label=position_label(r["position"]))
+                  for r in rows],
     }
 
 
