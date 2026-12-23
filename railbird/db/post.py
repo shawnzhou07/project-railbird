@@ -289,7 +289,7 @@ def _invariant(hand: m.Hand, street: str, letter: str, live: list[int],
     """This street's flags where they do not depend on the unknown button.
 
     MEASURED, and it is the second answer rather than the first
-    (docs/stats.md 46). The first was unique closure: try every rotation of
+    (docs/stats.md 49). The first was unique closure: try every rotation of
     the live seats and accept the street where exactly one of them closes.
     That is REFUTED -- over 1,208 streets that score with a known button,
     `unique` came back ZERO in both directions. Every rotation closes every

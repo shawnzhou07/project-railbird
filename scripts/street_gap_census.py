@@ -1,6 +1,6 @@
 """The two board-shaped reasons a street is lost, split by cause.
 
-After the buttonless read (docs/stats.md 46) the ranked cost of a street is
+After the buttonless read (docs/stats.md 49) the ranked cost of a street is
 
     money refused                          421
     fewer than two seats seen              395

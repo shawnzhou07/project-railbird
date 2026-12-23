@@ -4648,7 +4648,7 @@ New column, so it fills on the next load. Nothing in it is gated beyond what
 3Bet% already is -- a seat-hand with a 3bet opportunity has a corroborated
 button, which is what gives it a position to record.
 
-## 46. A street read without knowing who had the button (2026-12-23)
+## 49. A street read without knowing who had the button (2026-12-23)
 
 Section 45's census, over 4,318 clean hands:
 
