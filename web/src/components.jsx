@@ -1,5 +1,8 @@
-import { Component } from 'react'
-import { sessionName } from './lib/format.js'
+import { Component, createContext, useContext, useState } from 'react'
+import { Link } from 'react-router-dom'
+import { api } from './lib/api.js'
+import { hms, sessionName } from './lib/format.js'
+import { useAsync } from './lib/useAsync.js'
 import * as PT4 from './lib/pt4.js'
 
 export class ErrorBoundary extends Component {
@@ -263,13 +266,27 @@ function tip(stat, note) {
   return bits.join('\n\n')
 }
 
-export function Val({ stat }) {
+// Clicking a number opens the seat-hands it counted. The handler is a
+// context rather than a prop because every number on the page goes through
+// `Val`, three layouts deep.
+const PickStat = createContext(null)
+
+export function Val({ stat, pick }) {
+  const onPick = useContext(PickStat)
   const v = value(stat)
-  return (
-    <span className="pt4-v">
+  const body = (
+    <>
       <b className={v.dim ? 'dim' : 'hit'}>{v.main}</b>
       {!!v.sub && <i>{v.sub}</i>}
-    </span>
+    </>
+  )
+  const key = pick ? pick.key : stat && stat.key
+  if (!onPick || !key || !(stat.n || stat.k)) {
+    return <span className="pt4-v">{body}</span>
+  }
+  return (
+    <button type="button" className="pt4-v linked"
+      onClick={() => onPick({ key, label: stat.label, ...pick })}>{body}</button>
   )
 }
 
@@ -331,7 +348,9 @@ function Matrix({ rows, by, positions }) {
               {groups.map((g) => (
                 <td key={g.key} className="num">
                   {i === undefined ? <span className="dim">—</span>
-                    : <Val stat={cellStat(positions, g, i)} />}
+                    : <Val stat={cellStat(positions, g, i)}
+                      pick={{ key: r.key, label: `${r.label}, ${g.label}`,
+                        position: buckets(positions, g) }} />}
                 </td>
               ))}
             </tr>
@@ -345,6 +364,12 @@ function Matrix({ rows, by, positions }) {
 function cellStat(positions, group, i) {
   const c = PT4.groupCell(positions, group.test, i)
   return c ? { ...c, kind: 'rate', min_n: positions.stats[i].min_n } : null
+}
+
+// The raw seats-off-the-button buckets that make up one PT4 column.
+function buckets(positions, group) {
+  return positions.buckets.map((b) => b.position)
+    .filter((p) => p != null && group.test(p))
 }
 
 function flatten(stats) {
@@ -463,12 +488,14 @@ function byReason(blocked) {
 // them -- an opponent sets hands aside for not being dealt in, the hero for
 // its seat never being found -- so each page writes its own heading and its
 // own exclusions around this. `subject` is only the name in the header band.
-export function Battery({ stats, tab, onTab, subject }) {
+export function Battery({ stats, tab, onTab, subject, source }) {
   const by = flatten(stats)
   const spec = Object.fromEntries(stats.tabs.map((t) => [t.key, t]))
   const active = PT4.TABS.some((t) => t.key === tab) ? tab : 'tools'
+  const [picked, setPicked] = useState(null)
 
   return (
+    <PickStat.Provider value={source ? setPicked : null}>
     <div className="pt4-wrap">
       <div className="pt4-tabs">
         {PT4.TABS.map((t) => (
@@ -487,7 +514,68 @@ export function Battery({ stats, tab, onTab, subject }) {
         )}
       </div>
     </div>
+    {picked && <HandsBehind source={source} picked={picked}
+      onClose={() => setPicked(null)} />}
+    </PickStat.Provider>
   )
+}
+
+// The hands behind one number, in a panel beside the page.
+//
+// It lists the DENOMINATOR's seat-hands and says what each one did, because
+// a rate is only checkable against the opportunities it declined. The server
+// gates it exactly as it gates the number (db/battery.stat_hands).
+function HandsBehind({ source, picked, onClose }) {
+  const pos = (picked.position || []).join(',')
+  const { data, loading, error, reload } = useAsync(
+    () => api.statHands(picked.key, { ...source, position: picked.position }),
+    [picked.key, pos, source.playerId, source.videoId])
+
+  return (
+    <aside className="behind">
+      <div className="behind-top">
+        <h4>{picked.label}</h4>
+        <button type="button" className="chip" onClick={onClose}>close</button>
+      </div>
+      {loading && <Loading what="Loading hands" />}
+      {error && <Failed error={error} onRetry={reload} />}
+      {!!data && (!data.hands.length ? <p className="dim">No hands.</p> : (
+        <>
+          <p className="note">{data.shown} of {data.total} seat-hands this
+          number counted, newest first.</p>
+          <table className="grid">
+            <thead><tr>
+              <th>hand</th><th>table</th><th className="num">seat</th>
+              <th>position</th><th>board</th><th className="num">did</th><th>at</th>
+            </tr></thead>
+            <tbody>
+              {data.hands.map((h) => (
+                <tr key={`${h.hand_id}-${h.seat}`}>
+                  <td><Link className="mono" to={`/hand/${h.hand_id}`}>
+                    {h.hand_id.slice(0, 8)}</Link></td>
+                  <td>{h.pool} {h.table_no}</td>
+                  <td className="num">{h.seat}</td>
+                  <td>{h.position_label}</td>
+                  <td className="mono">{h.board || '—'}</td>
+                  <td className="num">{did(data.kind, h)}</td>
+                  <td className="dim mono">{hms(h.t_start_ms)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
+      ))}
+    </aside>
+  )
+}
+
+// What one seat-hand contributed. A rate's row is a yes or a no; AF's row is
+// its two counts; a count or a mean is the value itself.
+function did(kind, h) {
+  if (kind === 'ratio') return `${h.k}/${h.n}`
+  if (kind === 'mean') return h.k == null ? '—' : h.k.toFixed(1)
+  if (kind === 'count') return h.k
+  return h.k ? 'yes' : <span className="dim">no</span>
 }
 
 // The band across the top of PT4's popup: who this is, and the handful of

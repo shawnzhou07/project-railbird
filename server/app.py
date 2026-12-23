@@ -226,6 +226,42 @@ def api_hero(max_seats: int = queries.DEFAULT_TABLE_SIZE,
 
 
 # ---------------------------------------------------------------------
+# The hands behind one number on the stats page.
+# ---------------------------------------------------------------------
+
+@app.get("/api/stat-hands/{key}")
+def api_stat_hands(key: str, player_id: str | None = None,
+                   video_id: str | None = None, position: str = "",
+                   max_seats: int = queries.DEFAULT_TABLE_SIZE):
+    """Every seat-hand one statistic counted, for the hero or one opponent.
+
+    `position` narrows it to the PT4 column that was clicked, as the raw
+    seats-off-the-button buckets behind that column.
+    """
+    if not 2 <= max_seats <= 10:
+        raise HTTPException(400, "max_seats must be between 2 and 10")
+    try:
+        positions = [int(p) for p in position.split(",") if p != ""]
+    except ValueError:
+        raise HTTPException(400, "position must be a list of integers")
+    conn = db()
+    try:
+        if player_id:
+            subject, args = battery.player_subject(player_id)
+        else:
+            if video_id and queries.session(conn, video_id) is None:
+                raise HTTPException(404, "no such session")
+            subject, args = battery.hero_subject(video_id)
+        out = battery.stat_hands(conn, subject, args, max_seats, key,
+                                 positions=positions)
+        if out is None:
+            raise HTTPException(404, "no such statistic")
+        return out
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------------
 # Pot shape. NOT behind the registry seam: every figure is a property of a
 # hand rather than of a player, so this is the one statistics page that still
 # works with identity resolution switched off.

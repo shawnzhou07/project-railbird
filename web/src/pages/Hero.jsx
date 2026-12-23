@@ -61,7 +61,8 @@ export default function Hero() {
           seat found{stats.excluded.other_table_size
             ? `, though ${stats.excluded.other_table_size} were at other table sizes`
             : ''}.</p>
-        ) : <Battery stats={stats} tab={tab} onTab={setTab} subject="me" />}
+        ) : <Battery stats={stats} tab={tab} onTab={setTab} subject="me"
+            source={{ videoId: video }} />}
 
         {/* In a disclosure: read once. Not dropped -- a rate quoted
             without its exclusions is biased where occlusion clusters. */}

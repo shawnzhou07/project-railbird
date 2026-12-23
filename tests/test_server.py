@@ -1283,3 +1283,46 @@ def test_a_stale_front_end_rebuilds_itself():
     assert (appmod.DIST / "index.html").stat().st_mtime \
         >= appmod._newest_source()
     print("stale front end          ok (rebuilt when older than web/src)")
+
+
+def test_stat_hands_lists_the_hands_behind_a_number():
+    """The list under a stat and the stat itself are the same query.
+
+    They are built from one set of terms in `db/battery` for exactly this
+    reason: a number whose hand list disagrees with it is worse than no
+    hand list, because both look authoritative.
+    """
+    _seed()
+    conn = connect(appmod.paths.db)
+    # The seeded seats carry no dealt flag, so the battery scores nobody
+    # until one row is made an observation (see test_hero_api).
+    conn.execute("""UPDATE hand_player_stats
+                       SET vpip_opp = 1, vpip = 1, position = 0
+                     WHERE hand_id = 'hand000000000000' AND seat = 0""")
+    conn.commit()
+    conn.close()
+    client = TestClient(appmod.app)
+
+    body = client.get("/api/stat-hands/vpip").json()
+    assert body["total"] == 1 and body["shown"] == 1
+    row = body["hands"][0]
+    assert row["hand_id"] == "hand000000000000" and row["k"] == 1 and row["n"] == 1
+    assert row["position_label"] == "BTN"
+
+    stats = {s["key"]: s for t in client.get("/api/hero").json()["stats"]["tabs"]
+             for s in t["stats"]}
+    assert stats["vpip"]["n"] == body["total"] == 1
+    assert stats["vpip"]["k"] == row["k"]
+
+    # One PT4 column, and a column this seat was never in.
+    assert client.get("/api/stat-hands/vpip?position=0").json()["total"] == 1
+    assert client.get("/api/stat-hands/vpip?position=8,9").json()["total"] == 0
+
+    # The opponent at the same table has no observation, so the same stat
+    # over them is empty rather than borrowing the hero's.
+    pid = client.get("/api/opponents?q=Stepanyan").json()["players"][0]["player_id"]
+    assert client.get(f"/api/stat-hands/vpip?player_id={pid}").json()["total"] == 0
+
+    assert client.get("/api/stat-hands/nosuchstat").status_code == 404
+    assert client.get("/api/stat-hands/vpip?position=x").status_code == 400
+    print("stat hands               ok (list agrees with the number)")
