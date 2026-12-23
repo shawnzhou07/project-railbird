@@ -118,6 +118,10 @@ TITLE_ROW_SPAN = 6       # rows either side of the seed also walked; see
 TITLE_TOL = 6            # per-channel tolerance for "same flat title-bar grey"
 BORDER_UNIFORMITY = 6    # p90-p10 of a border row
 BORDER_MIN_MEAN = 40     # a border row is brighter than table felt (~17-26)
+# ...but it is only JUST brighter, and on a dim table it falls under 40. A
+# flat row this much above the felt directly above it is the border too.
+BORDER_MIN_RISE = 12
+BORDER_BACKDROP = 24     # rows above a candidate that count as "the felt"
 EDGE_INSET = 10          # ignore the window's own side chrome when row-scanning
 # Rows per band in the bottom-edge scan. 64 covers the usual hit (the border
 # sits ~20 rows under the title bar) in one pass, and costs ~1/25th of the
@@ -299,7 +303,16 @@ def _title_band_extent(frame: np.ndarray, rx: int, ry: int, scale: float = 1.0):
 
 def _bottom_edge(frame: np.ndarray, left: int, right: int, title_bottom: int,
                  scale: float = 1.0):
-    """First border row below the title bar, or None if the window is clipped."""
+    """First border row below the title bar, or None if the window is clipped.
+
+    The border is a FLAT, BRIGHT line drawn against the felt above it, and
+    both halves of that matter. `BORDER_MIN_MEAN` alone decided it, and the
+    line measures either side of 40 -- MEASURED 2026-12-22 on recording
+    ae703399803a5480, where one window's border row read 42.0 in one frame
+    and 39.2 in the next, with the felt above it at 18 in both. The second
+    frame found no border at all, so the window was run to the bottom of the
+    capture and came back 1,031 rows tall instead of 469.
+    """
     h = frame.shape[0]
     inset = max(1, int(round(EDGE_INSET * scale)))
     x0 = min(left + inset, right)
@@ -310,27 +323,37 @@ def _bottom_edge(frame: np.ndarray, left: int, right: int, title_bottom: int,
     # From `start`, not from row 0: the rows above the title bar were averaged
     # and then thrown away, which is most of the frame.
     #
-    # Every row's percentiles in one numpy call, then the first row that
-    # passes. The row-at-a-time loop this replaces asked numpy for two
-    # percentiles of a thousand floats per row, ~1600 rows per window, which
-    # profiled at 12.6% of the whole frame read -- all of it call overhead.
-    # Same rows, same thresholds, same answer: verified identical over 127
-    # frames.
+    # Two passes, and the order is the whole saving. Pass one takes each row's
+    # MEAN, which is one cheap reduction; pass two asks for the percentiles
+    # that say whether a row is flat, and asks only about the rows that are
+    # bright enough to be a border at all -- a handful, where the version this
+    # replaces took two percentiles of every row of every window of every
+    # frame and profiled at 12.6% of the whole frame read.
     #
-    # In BANDS of rows rather than all of them, because the answer is the
-    # FIRST row that passes and the window border sits a few rows under the
-    # title bar: the whole-band version partitioned ~1600x1100 float64s --
-    # 14 MB and ~40ms per window per frame -- to use row 20 of it. Each row's
-    # test depends only on that row, so banding cannot change the answer, and
-    # a window that is genuinely clipped still scans every row.
+    # Still in BANDS, because a window that is genuinely clipped scans every
+    # row to the bottom of the capture and the whole slice at once was 14 MB
+    # per window per frame.
     view = frame[start:, x0 : x1 + 1]
-    for top in range(0, view.shape[0], BOTTOM_EDGE_BAND):
-        rows = view[top : top + BOTTOM_EDGE_BAND].mean(axis=2)
-        p10, p90 = np.percentile(rows, (10, 90), axis=1)
-        passes = ((p90 - p10) <= BORDER_UNIFORMITY) & (rows.mean(axis=1) >= BORDER_MIN_MEAN)
-        hit = np.flatnonzero(passes)
-        if hit.size:
-            return int(start + top + hit[0])
+    means = np.concatenate([
+        view[top : top + BOTTOM_EDGE_BAND].mean(axis=2).mean(axis=1)
+        for top in range(0, view.shape[0], BOTTOM_EDGE_BAND)
+    ]) if view.shape[0] else np.zeros(0)
+    back = max(1, int(round(BORDER_BACKDROP * scale)))
+    for i in range(means.size):
+        if means[i] < BORDER_MIN_MEAN:
+            # Not bright on its own terms. It is still the border if it stands
+            # clear of the felt directly above it -- the MEDIAN of those rows,
+            # not their brightest, so one lit row up there cannot hide the
+            # line below.
+            if i == 0:
+                continue
+            backdrop = float(np.median(means[max(0, i - back):i]))
+            if means[i] - backdrop < BORDER_MIN_RISE:
+                continue
+        row = view[i].mean(axis=1)
+        p10, p90 = np.percentile(row, (10, 90))
+        if p90 - p10 <= BORDER_UNIFORMITY:
+            return int(start + i)
     return None
 
 

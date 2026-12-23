@@ -214,3 +214,63 @@ def test_blob_filtering_keeps_the_same_components_the_loop_kept():
         assert _blob_candidates(mask) == by_loop(mask), density
     assert _blob_candidates(np.zeros((40, 40), np.uint8)) == []
     print("blob filter              ok (same survivors as the loop)")
+
+
+# What the bottom border and the felt above it actually measure. Taken from
+# recording ae703399803a5480 at ~128s, where the SAME window's border row read
+# 42.0 in one frame and 39.2 in the next, over felt at 18 in both.
+FELT = (18, 18, 18)
+BORDER_BRIGHT = (42, 42, 42)
+BORDER_DIM = (39, 39, 39)
+
+
+def _table_frame(border, *, left=40, right=560, top=10, bottom=50,
+                 edge=300, height=600, width=600):
+    """A window: title bar, felt below it, one border row, clutter under that.
+
+    `border` is the colour of that row -- the only thing that differs between
+    the two frames this is drawn from. Below the border the desktop is drawn
+    MOTTLED, because that is what is really down there: wallpaper, other
+    windows, a dock. A flat grey fill would itself read as a border row and
+    the fixture would prove nothing.
+    """
+    f = np.zeros((height, width, 3), np.uint8)
+    rng = np.random.default_rng(7)
+    f[:, :] = rng.integers(40, 140, size=(height, width, 1), dtype=np.uint8)
+    f[top:bottom + 1, left:right + 1] = BAR
+    f[bottom + 1:edge, left:right + 1] = FELT
+    if border is not None:
+        f[edge, left:right + 1] = border
+    return f
+
+
+def _bottom_of(f, left=40, right=560, top=10):
+    from railbird.windows import _bottom_edge
+    return _bottom_edge(f, left, right, top + TITLE_SEED_DY + 14)
+
+
+def test_a_border_row_a_shade_under_the_threshold_is_still_the_border():
+    """The defect this fixes, and it cost whole tables.
+
+    A window's bottom border is a flat line drawn against the felt, and
+    `BORDER_MIN_MEAN` alone decided it at 40. MEASURED on recording
+    ae703399803a5480 at ~128s: one window's border read 42.0 in one frame and
+    39.2 in the next, with the felt at 18 in both. The dim frame found no
+    border, so the window ran to the bottom of the capture and came back 1,031
+    rows tall against a true 469 -- every seat anchor in it squashed off the
+    calibrated ring, the ring match lost, and the seats then numbered by RANK,
+    which renumbers the whole table the moment one plate goes unread.
+    """
+    bright = _bottom_of(_table_frame(BORDER_BRIGHT))
+    dim = _bottom_of(_table_frame(BORDER_DIM))
+    assert bright == 300, bright
+    assert dim == 300, dim
+
+
+def test_felt_alone_is_not_a_border_however_flat_it_is():
+    """The felt is flatter than the border -- drawn here with no variation at
+    all -- so flatness cannot be what picks the row out. Only a row standing
+    clear of the felt above it may end the window.
+    """
+    f = _table_frame(None)          # no border row at all: felt to the clutter
+    assert _bottom_of(f) is None, _bottom_of(f)
