@@ -66,3 +66,38 @@ cross the boundary of the captured area.
   when it was recorded, read from the file container's `creation_time`.
   Re-encoding or exporting through another app can drop that, and then the
   recording has no date.
+
+## The black strip on the left (2026-12-12 onward)
+
+Every recording from `2026-12-12 at 5.13.45 PM` on carries a dead black band
+down its left side, for the whole duration. Measured with `cropdetect` at
+three points in each of the 110 files on disk:
+
+| recordings | frame | live content | band |
+|---|---|---|---|
+| 12-03 → 12-12 11.58 AM | 1432–1922 wide | fills the frame | none |
+| 12-12 5.13 PM | 2566x1038 | 1920x998 at x=646 | 646 px |
+| 12-13 → 12-15 | 3294x1034/1038 | 1920x998 at x=1374 | 1374 px |
+| 12-16 → 12-18 | 3212x1038 | 1920x998 at x=1292 | 1292 px |
+| 12-19 → 12-22 | 3204x1038 | 1920x998 at x=1284 | 1284 px |
+
+In every case the live content is exactly 1920 wide and flush to the right
+edge of the frame, and the band is empty (boosting it 3.5x in contrast shows
+nothing). The machine has a built-in 3024x1964 Retina display and an external
+1920x1080. The tables are on the external, captured 1:1. The band is the part
+of the capture rectangle that was dragged off that display's left edge, and
+there is a matching 40px band at the bottom from dragging past its bottom
+edge. macOS fills off-display area with black; it does not composite the
+other display in.
+
+**Nothing visible was lost.** The six table windows tile 3x2 inside the
+1920x998 area and none of them is cut. Across the 73 ingested recordings,
+before and after the band appeared, the most tables ever live at once is 7,
+usually 5–6. What the files cannot say is whether more tables were open on the
+*built-in* display: that area was never recorded, so if tables were there they
+are gone and there is no trace of them.
+
+**To record so everything shows:** keep every table on the external display
+and capture that whole display rather than dragging a selection. A single
+macOS recording cannot span two displays, so tables on the laptop screen will
+never appear no matter how the rectangle is drawn.
