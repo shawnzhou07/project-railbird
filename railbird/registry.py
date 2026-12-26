@@ -219,6 +219,67 @@ def _counts(s: str) -> collections.Counter:
     return collections.Counter(s)
 
 
+@functools.lru_cache(maxsize=1 << 16)
+def _fold(s: str) -> str:
+    return s.casefold()
+
+
+def _upper_bound(a: str, b: str, floor: float = 0.0) -> float:
+    """The most `similarity(a, b)` could possibly be, without matching.
+
+    `SequenceMatcher.ratio()` is 2*(matching characters)/(total length), and
+    two quantities bound it from ABOVE without doing the matching: the shorter
+    string's length, and the characters the two strings have in common counted
+    as multisets. Neither can be beaten by any arrangement, so a pair they
+    rule out is ruled out exactly, not approximately -- this is difflib's own
+    `real_quick_ratio`/`quick_ratio` pair, computed without building a matcher
+    per pair. Both arguments must already be casefolded.
+
+    `floor` is the lowest bound worth knowing exactly. The length bound is a
+    division and the multiset bound is a walk over one string's characters,
+    so the cheap one answers first and the expensive one is skipped where it
+    cannot change the verdict. Leaving it out cost 27 seconds of a 145-second
+    resolution: the bound was being computed in full ten million times.
+    """
+    la, lb = len(a), len(b)
+    total = la + lb
+    if not total:
+        return 1.0              # two empty strings: difflib calls that 1.0
+    bound = 2 * min(la, lb) / total
+    if bound < floor:
+        return bound
+    ca, cb = _counts(a), _counts(b)
+    if len(ca) > len(cb):
+        ca, cb = cb, ca         # walk the shorter alphabet
+    shared = sum(min(n, cb[ch]) for ch, n in ca.items() if ch in cb)
+    return min(bound, 2 * shared / total)
+
+
+def best_similarity(name: str, against, floor: float) -> float:
+    """The best `similarity(name, x)` over `against`, or anything under
+    `floor` where none of them reaches it.
+
+    `resolve`'s greedy pass needs the best SCORE and not just a verdict, so
+    `_at_least` cannot serve it and it ran `ratio()` against every distinct
+    name of every group: 153,780 calls through `max`, half the cost of a
+    corpus load, with `difflib.find_longest_match` the largest single leaf in
+    the profile. The bounds that make `_at_least` cheap work here too, and
+    the floor is what makes the answer interchangeable: every caller compares
+    the score with a threshold it can never fall below, so a pair the bounds
+    rule out needs no number, only a small one.
+    """
+    folded = _fold(name)
+    best = 0.0
+    for other in against:
+        other = _fold(other)
+        # Anything at or below the best so far cannot win either, so the
+        # floor rises as the walk goes on.
+        if _upper_bound(folded, other, max(floor, best)) <= max(floor, best):
+            continue
+        best = max(best, _ratio(folded, other))
+    return best
+
+
 def _at_least(a: str, b: str, threshold: float) -> bool:
     """Is `similarity(a, b)` at least `threshold`? Two cheap bounds first.
 
@@ -236,15 +297,7 @@ def _at_least(a: str, b: str, threshold: float) -> bool:
     again on names that share almost nothing. Nearly every pair is two
     strangers, and a stranger is refused by counting characters.
     """
-    la, lb = len(a), len(b)
-    total = la + lb
-    if not total:
-        return True             # two empty strings: difflib calls that 1.0
-    if 2 * min(la, lb) < threshold * total:
-        return False
-    cb = _counts(b)
-    shared = sum(min(n, cb[ch]) for ch, n in _counts(a).items() if ch in cb)
-    if 2 * shared < threshold * total:
+    if _upper_bound(a, b, threshold) < threshold:
         return False
     return _ratio(a, b) >= threshold
 
@@ -257,7 +310,7 @@ def _names_match(a: tuple[str, ...], b: tuple[str, ...],
     threshold. Only the comparison was ever wanted, so the first pair over the
     line now ends it.
     """
-    return any(_at_least(x.casefold(), y.casefold(), threshold)
+    return any(_at_least(_fold(x), _fold(y), threshold)
                for x in a for y in b)
 
 
@@ -490,7 +543,7 @@ def resolve(observations: list[Observation], *,
             if hit is not None and hit[0] == version[i]:
                 score = hit[1]
             else:
-                score = max(similarity(obs.consensus, g) for g in names[i])
+                score = best_similarity(obs.consensus, names[i], threshold)
                 scores[(obs.consensus, i)] = (version[i], score)
             if score >= best_score:
                 best, best_score, best_i = group, score, i

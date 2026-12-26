@@ -1136,7 +1136,8 @@ def _who_raised(out: Commitments, level: list[float]
 
 # --------------------------------------------------------------- postflop
 
-def street_spans(tables, frames) -> list[tuple[str, list, list]]:
+def street_spans(tables, frames, stops: list[dict] | None = None
+                 ) -> list[tuple[str, list, list]]:
     """The frames of each street, cut by how many board cards are showing.
 
     The board length is the street boundary and needs no detector: three cards
@@ -1146,6 +1147,11 @@ def street_spans(tables, frames) -> list[tuple[str, list, list]]:
     turn rather than stitching the two together, which would put turn money
     on the flop.
 
+    `stops`, when a list is passed, gets one row where the walk stopped --
+    diagnostics for scripts/street_gap_census.py, which used to carry its own
+    copy of this walk and so went on reporting the old rule after the rule
+    changed. One rule, one place.
+
     This is why the channel was preflop-only for no reason but scope
     (docs/stats.md 11.2, item 5): `preflop_span` stops at the first board
     card, and everything after it is the same arithmetic over a later slice.
@@ -1153,12 +1159,26 @@ def street_spans(tables, frames) -> list[tuple[str, list, list]]:
     out: list[tuple[str, list, list]] = []
     cur: str | None = None
     for frame, t in zip(frames, tables):
-        street = BY_BOARD.get(len(t.board))
+        n = len(t.board)
+        street = BY_BOARD.get(n)
         if street is None:
+            continue
+        if n == 0 and cur not in (None, "preflop"):
+            # An EMPTY board read once the board has come down is a failed
+            # read, not a return to preflop, and it is treated like the 1-
+            # and 2-card reads above: skipped. It used to end the record's
+            # streets outright, and that was 388 of 595 stops over the corpus
+            # -- two thirds of them, with the board coming back higher
+            # afterwards four times in five (docs/stats.md 50). A record that
+            # really does hold a second hand is still caught: its money will
+            # not reconcile against the pot caption, so the street is refused.
             continue
         if street != cur:
             if out and any(s == street for s, _, _ in out):
-                break           # the board went backwards; stop rather than stitch
+                # The board went backwards; stop rather than stitch.
+                if stops is not None:
+                    stops.append({"frame": frame, "cards": n, "back_to": street})
+                break
             out.append((street, [], []))
             cur = street
         out[-1][1].append(t)

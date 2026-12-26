@@ -4648,7 +4648,7 @@ New column, so it fills on the next load. Nothing in it is gated beyond what
 3Bet% already is -- a seat-hand with a 3bet opportunity has a corroborated
 button, which is what gives it a position to record.
 
-## 46. A street read without knowing who had the button (2026-12-23)
+## 49. A street read without knowing who had the button (2026-12-23)
 
 Section 45's census, over 4,318 clean hands:
 
@@ -4730,3 +4730,172 @@ the preflop aggressor (the whole cbet family, donk, probe, delayed cbet) and
 everything carried from the street before (float, barrel), because those ask
 WHO did something, which is what this reading does not claim to know. Nothing
 is carried out of such a street either.
+
+## 50. One blank board read ends every street after it (2026-12-23)
+
+Section 49 left three board-shaped reasons ahead of the money check.
+`scripts/street_gap_census.py` splits them over the 74 stored recordings:
+
+```
+FLOP   no channel 95   (length never read 87, board went back 8)
+       under two seats 222 (seats never read 101, everyone else folded 121)
+TURN   no channel 147  (length never read 73, board went back 74)
+       under two seats 118 (57 / 61)
+RIVER  no channel 142  (length never read 0, board went back 142)
+       under two seats 90  (49 / 41)
+
+WHERE street_spans STOPS            595 breaks
+  back to nothing 388   back to 3 135   back to 4 66   back to 5 6
+  board returns higher 484
+  run of 1 173   run of 2 58   run of 3 37   run of 4+ 327
+  frames lost 83,127
+```
+
+Three things fall out:
+
+1. **The two causes trade places down the streets.** The flop's missing
+   channel is the card detector (87 of 95). The river's is entirely the
+   stitch (142 of 142, zero detector). The turn is half and half. A stop
+   costs every LATER street, so the further down the hand, the more of the
+   loss is inherited rather than its own.
+2. **`under two seats` is mostly not a loss at all.** 223 of 430 are
+   `everyone else folded` -- a street that really was heads-up. The real
+   loss is the 207 where seats were never read.
+3. **Two thirds of the stops are a board read that came back EMPTY.** 388
+   of 595, against 207 for a genuine regression to 3, 4 or 5 cards. And 484
+   of 595 see the board come back higher afterwards, so four times in five
+   the record goes on to show the street that was thrown away.
+
+### The fix: zero cards is a failed read, not a return to preflop
+`BY_BOARD` maps 0 to `preflop`, so an empty board read once the board has
+come down looked like the hand rewinding and `street_spans` stopped. One and
+two cards were ALREADY skipped as unreadable -- the asymmetry was not a
+decision, it is that 0 happens to be a legal board length. So zero is now
+skipped too, once a later street has begun.
+
+No frame threshold, deliberately. A "tolerate a run shorter than N frames"
+rule was the obvious alternative and the census argues against it: 327 of
+595 runs are 4+ frames, so a short-flicker tolerance buys under half of them
+and needs a number nobody can defend. The empty-read rule needs no number.
+
+What stops this merging two hands that the boundary detector missed: the
+money. A street is read only where its commitments reconcile against the
+DIFFERENCE of two pot captions, and two hands' chips in one span do not.
+A real board regression (4 cards then 3) still stops the walk; a test pins
+both halves.
+
+### 50.1 The census was reporting the old rule
+
+A/B of cc5c143 against its parent over the 74 recordings, `board went back`:
+flop 8 -> 1, turn 74 -> 2, river 142 -> 67, **224 -> 70**. Netting out
+`everyone else folded`, the genuine street losses fell on every street:
+flop 196 -> 189, turn 204 -> 135, river 191 -> 128, **591 -> 452**.
+`seats never read` rose by 15 on the turn and river: streets that used to
+die at the stitch now survive far enough to be judged on their seat reads,
+and some fail there. Reclassification, and paid for many times over.
+
+The `WHERE street_spans STOPS` block did not move at all, because
+`scripts/street_gap_census.py` carried its OWN COPY of the walk. This is the
+third time a measurement has been made against a copied rule in this
+project (`tracker.post_deal_button`, twice). `street_spans` now takes an
+optional `stops` list and the census asks the real walk. One rule, one
+place -- do not copy it into a script again.
+
+## 51. The slow load is name matching, not the loader (2026-12-23)
+
+Loading the corpus after the section 50 rebuild was killed twice at a 2-hour
+cap, against about 13 minutes before. Profiled on three artifacts rather than
+guessed at:
+
+```
+  cmd_load 3.512s -> pipeline.relink 3.041 -> registry.resolve 2.885
+    builtins.max        153,780 calls   1.753 cumulative
+    registry.similarity 101,877 calls   1.677
+    difflib.ratio        74,583 calls   1.168
+    find_longest_match  187,634 calls   0.518 tottime  <- largest leaf
+  db/load.py:load_hands  0.456s of 3.512   _load_hand 0.449 over 374 hands
+```
+
+**The loader is not the cost. Identity resolution is.** Three facts settle
+what it is and is not:
+
+1. **It is not any change made today.** Same three artifacts, same
+   interpreter: cc5c143 1.51s, its parent 0078527 1.48s, 703ee67 1.52s. The
+   blank board read and the other threads' new stat columns cost nothing
+   here.
+2. **It is superlinear in PLAYERS, not hands.** files/hands/players/seconds:
+   3/816/243/3.56, 6/1856/505/13.24, 12/3222/690/35.55, 24/4705/947/70.62,
+   48/6581/1040/115.04. Between the 6- and 12-file runs the players rise 37%
+   and the time 169%; hands per second falls from 229 to 57.
+3. On that curve the full 2,177-player corpus is 8-20 minutes, which matches
+   the 13-minute load that worked. **So the 2-hour runs are not explained by
+   the curve** and something further bites above ~1,000 players.
+
+### What was done about it
+`resolve`'s greedy pass asked `ratio()` of every distinct name of every
+group. `_at_least` already had difflib's two exact upper bounds for
+`_reconcile`'s verdict question, but the greedy pass needs a SCORE and so
+could not use it. `best_similarity` is that question with a floor: every
+caller compares the score against a threshold it can never fall below, so a
+pair the bounds rule out needs no number, only a small one. The bounds are
+`real_quick_ratio`/`quick_ratio` -- exact, not approximate -- and a test
+asserts the bounded answer equals a plain max over every pair, or is under
+the threshold on both sides.
+
+Measured on a synthetic 5,400-observation corpus in the cloud container, 897
+players out both ways: **71.4s -> 53-57s**. That container is noisy and
+few-cored, so read it as "about a quarter off", not as a figure. It does not
+touch the superlinearity, which is `_reconcile`'s group scan.
+
+The test for the next attempt is the curve above, not a full load: the
+48-file point takes two minutes and shows any improvement immediately.
+
+### 50.2 APPLIED, and what it cost the flop
+
+Corpus rebuilt and loaded 2026-12-23 at 01c3d44. 23,037 hands, validity
+unchanged again (18,306 partial / 4,318 ok / 413 invalid) -- like the
+buttonless read, this recovers no hand from `partial`, it was never a
+validity question. Seat-hands with a street read:
+
+```
+                  before    after   change
+  path_f_read      5,309    4,862     -447
+  path_t_read      2,648    2,845     +197
+  path_r_read      1,349    1,572     +223
+```
+
+Street-hands SCORED moved the other way: flop 766 -> 733, turn 410 -> 441,
+river 211 -> 253, net +40. The two disagree because the flop's loss is
+spread over more seats than the river's gain.
+
+**The mechanism, and it is not a regression in the replay.** A record that
+used to stop at the blank board had the flop as its LAST street, so the
+flop's pot target was `TARGET_LAST` -- its own largest caption. Now a turn
+follows it, so the target is `TARGET_OPENS`, the turn's opening caption less
+the flop's. Same frames, same money, different question, and where the two
+caption readings disagree the flop no longer reconciles. The flop's 33
+street-hands went almost exactly to `money refused` (265 -> 295).
+
+KEPT, for a reason that is about which stats are starved rather than about
+the totals: the turn and river are the cells below `min_n`, the flop is the
+one with a usable sample already, and the river's ENTIRE missing-money loss
+was this stitch (142 of 142). Trading flop sample for turn and river sample
+is the trade this whole section exists to make.
+
+OPEN, and not answerable by more counting: whether the flops that stopped
+reconciling were always wrong to reconcile. A handful of them on the manual
+review page settles it. Backup before this: `~/railbird-data/before-blank-board`
+(75 files, 465 MB).
+
+### 51.1 MEASURED: 1.76x, and the 2-hour load is gone
+
+48-file A/B at 01c3d44 against its parent, same artifacts, scratch database
+deleted between runs: **115.07s -> 65.40s**, with 6,581 hands and 1,040
+players BOTH sides -- exactness preserved, which is what the test asserts
+and what a clustering change has to show. The full corpus then loaded in
+**about 10 minutes** at 100% CPU, resolving to 2,177 players, the same count
+as the database it replaced. Two runs before it were killed at a 2-hour cap
+having written nothing.
+
+Still open: the superlinearity itself (`_reconcile`'s group scan). The test
+for it is the 48-file point, two minutes, not a full load.
