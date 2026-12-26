@@ -130,7 +130,16 @@ SPANS_PER_WORKER = 4
 # A span's results are held whole -- a future cannot stream -- so a very long
 # recording is cut into more spans than the rule above asks for rather than
 # into bigger ones.
-SPAN_MAX_FRAMES = 1600
+#
+# It is also what PROGRESS is reported in. A span's frames all arrive at once,
+# so the bar moves in steps of this size and says nothing at all until the
+# first span lands: at 1600 frames that was four minutes of a parse looking
+# hung before the first tick, on a machine whose owner has been caught out by
+# a parse that really was asleep. 240 frames is thirty seconds of footage at
+# INGEST_FPS, which keeps the cache locality that matters -- the crops that
+# repeat are seconds apart, not minutes -- and costs about 4% more CPU than
+# spans four times as long (measured: 15 spans 1271s, 30 spans 1329s).
+SPAN_MAX_FRAMES = 240
 
 
 def _read_span(job):
