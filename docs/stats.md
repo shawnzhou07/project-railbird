@@ -4899,3 +4899,84 @@ having written nothing.
 
 Still open: the superlinearity itself (`_reconcile`'s group scan). The test
 for it is the 48-file point, two minutes, not a full load.
+
+## 52. Eight workers were doing the same OCR twice (2026-12-25)
+
+The parse farms frames out to a process pool and the pool was capped at
+`min(8, cpu_count - 1)`, which on this machine is 8 of 12 cores. The obvious
+question was whether to use the other four. The answer is no, and the real
+finding is underneath it.
+
+MEASURED over one 30s span, 240 frames, identical output digest both ways:
+
+```
+  workers   wall    CPU (user)
+     1     81.6s      92.5s
+     8     25.7s     178.3s
+```
+
+**Eight workers burn 1.93x the CPU of one worker for byte-identical output.**
+The pool was not doing extra work, it was doing the SAME work twice.
+`ocr._CACHE` lives in a process; 75% of the crops on a frame are
+byte-identical to one already read (`ocr.ocr_batch`); and frames were handed
+out four to a batch, so worker k saw frames 32i+4k..32i+4k+4 and between its
+batches the footage moved on 28 frames -- three and a half seconds at 8 fps.
+The repeats were in another worker's cache. That is why eight workers bought
+3.2x wall and not 8x, and why adding efficiency cores did nothing: 11 workers
+ran 26.4s and 12 ran 24.4s against 8 at 23.5s-25.7s, inside the noise.
+
+### The repair: a worker opens the video at its own span
+Each task is now a contiguous span of footage, and the worker decodes it
+itself with `iter_frames(start=, duration=)`. The parent decodes nothing.
+A/B over one 300s span of recording 2026-12-16 9.07.46 PM, 2400 frames,
+digest `caf119ab1e511b477312a7a1` both ways:
+
+```
+                   wall     CPU
+  frame batches    311s    1788s
+  spans            223s    1271s     -28% wall, -29% CPU
+```
+
+Three details that are not free choices:
+
+* **Boundaries land on the sampling grid.** A span holds a whole number of
+  frames at `fps`, so the next begins exactly where this one's samples stop.
+  VERIFIED against ffmpeg -- 128 of 128 frames identical in `t_ms` and in
+  pixels across a split -- and pinned by a test that tiles four shapes.
+* **Four spans per worker, not one.** Seven spans over eight workers ran 249s
+  against a 178s average: 40% of the wall waiting on one straggler. Fifteen
+  spans over the same footage ran 223s for the same CPU. Shorter spans do not
+  cost the cache, because a pool process is reused and `_CACHE` outlives the
+  span that filled it (30 spans: 1329s CPU, 213s wall).
+* **A span is capped at 240 frames** -- thirty seconds of footage -- because
+  it is also the step the progress bar moves in. A span's frames all arrive
+  together, so at 1600 frames the first tick came 253s into a recording with
+  nothing on screen before it, and a parse that looks hung is the one failure
+  this project has already been caught by (the Mac asleep mid-parse).
+
+### Three repairs measured and refuted -- do not rebuild them
+* **Raising `BATCH_BYTES`.** 128 MB a batch read 22.6s against 24.0s, inside
+  the noise, and 256 MB read 26.8s -- worse. It cannot reach span-length
+  locality anyway: a batch is held in memory twice, so 64 frames a batch is
+  768 MB a batch and ten in flight is the machine.
+* **Pinning tesseract to one OpenMP thread.** `OMP_THREAD_LIMIT=1` with 8
+  workers read 23.6s against 23.5s. This build is not thread-parallel, so
+  there was no oversubscription to fix.
+* **Using all twelve cores.** Above. The extra four are efficiency cores.
+
+### Also: one reduction instead of two
+`windows._bottom_edge` took each row's mean as `.mean(axis=2).mean(axis=1)`,
+which materialises a float64 array the size of the band and throws it away at
+once. Reducing both axes in one call is 5.4x on that step (11.3ms against
+2.1ms on a 1000x1170 band stack) and the two forms differ by 4e-14, which no
+threshold in that function can see. It is 1% of the parse on its own -- the
+profile that pointed at it was inflated by the profiler -- and it is in
+because it is free.
+
+### What is left
+At 8 workers the machine is saturated: 199s of CPU against 27s of wall is
+7.4x on 8 workers. The remaining gap to a single process's CPU/frame is span
+boundaries, and the way to close it is a longer span, which trades against
+the progress bar. Past that, the work itself has to shrink -- tesseract is
+~90% of a frame -- and the cache is already removing three quarters of the
+crops.
