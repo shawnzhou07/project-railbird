@@ -11,6 +11,7 @@ neither should be baked in here.
 from __future__ import annotations
 
 import collections
+import math
 import os
 from collections.abc import Callable, Iterator
 from concurrent.futures import ProcessPoolExecutor
@@ -91,15 +92,95 @@ BATCH_BYTES = 48 << 20
 BATCH_MAX = 8
 
 
-def _read_batch(job):
-    """Worker body. Must be module level so it can be pickled to a subprocess."""
-    shape, items = job
-    import numpy as _np
-    states = read_frames([(_np.frombuffer(buf, _np.uint8).reshape(shape), index)
-                          for index, _t, buf in items])
-    for state, (_i, t_ms, _buf) in zip(states, items):
+# How long a span one worker reads on its own, in seconds of footage.
+#
+# MEASURED 2026-12-25 on 30s of recording 6.37.43 PM, 240 frames, same digest
+# both ways: one worker burned 92.5s of CPU and eight workers burned 178.3s --
+# 1.93x the CPU for byte-identical output. The pool was not doing extra work,
+# it was doing the SAME work twice, because `ocr._CACHE` lives in a process and
+# the frames were handed out in four-frame batches. Worker k saw frames
+# 32i+4k..32i+4k+4, so between its batches the footage moved on 28 frames --
+# three and a half seconds at 8 fps -- and the 75% of crops that are
+# byte-identical to one already read (ocr.ocr_batch) were identical to a crop
+# in ANOTHER worker's cache. Eight workers therefore bought 3.2x wall, not 8x.
+#
+# The repair is to hand each worker a long CONTIGUOUS span and let it decode
+# its own frames, so its cache sees consecutive footage the way a single
+# process does. Raising BATCH_BYTES instead was measured and is not the same
+# thing: a batch is held in memory twice, so 64 frames a batch is 768 MB a
+# batch, and ten in flight is the whole machine.
+#
+# Decode moves into the workers with it, which is a small bonus -- 11ms of the
+# ~100ms a frame cost, and it was serial in the parent.
+#
+# A/B over one 300s span of recording 2026-12-16 9.07.46 PM, 2400 frames,
+# digest caf119ab1e511b477312a7a1 both ways:
+#
+#                        wall     CPU
+#     frame batches     311s    1788s
+#     spans             223s    1271s     -28% wall, -29% CPU
+SPAN_MIN_S = 20.0
+# Spans per worker. More than one, because a worker that draws a busy span is
+# otherwise the one everybody waits for: on the A/B below, SEVEN spans over
+# eight workers ran 249s against a 178s average, 40% of the wall spent on one
+# straggler, and cutting the same footage into fifteen took it to 223s for the
+# same CPU. The cache does not pay for it, because a pool process is reused
+# and `ocr._CACHE` outlives the span that filled it.
+SPANS_PER_WORKER = 4
+# A span's results are held whole -- a future cannot stream -- so a very long
+# recording is cut into more spans than the rule above asks for rather than
+# into bigger ones.
+SPAN_MAX_FRAMES = 1600
+
+
+def _read_span(job):
+    """Worker body: decode a contiguous span and read every frame of it.
+
+    Must be module level so it can be pickled to a subprocess. The worker
+    opens the video itself, so the parent never holds a raw frame and the
+    child's OCR cache sees consecutive footage.
+    """
+    path, fps, start, duration, base = job
+    items: list = []
+    stamps: list[int] = []
+    for i, t_ms, buf in iter_frames(path, fps=fps, start=start,
+                                    duration=duration):
+        items.append((buf.copy(), base + i))
+        stamps.append(t_ms)
+    states = read_frames(items)
+    for state, t_ms in zip(states, stamps):
         state.t_ms = t_ms
     return states
+
+
+def _spans(start: float, span: float, fps: float, workers: int
+           ) -> list[tuple[float, float, int]]:
+    """Cut [start, start+span) into contiguous pieces, one per worker task.
+
+    Each piece is (its own start, its duration, the global index of its first
+    sampled frame). Piece boundaries land on the sampling grid, so the frames
+    are the ones a single continuous read would have produced -- VERIFIED by
+    digest, 128 of 128 frames identical in t_ms and pixels across a split.
+    """
+    if span <= 0:
+        return [(start, span, 0)]
+    want = max(1, min(int(math.ceil(span / SPAN_MIN_S)),
+                      workers * SPANS_PER_WORKER))
+    per = span / want
+    if per * fps > SPAN_MAX_FRAMES:
+        want = max(1, int(math.ceil(span * fps / SPAN_MAX_FRAMES)))
+        per = span / want
+    # On the grid: a span holds a whole number of sampled frames, so the next
+    # one begins exactly where this one's samples stop.
+    step = max(1, int(round(per * fps)))
+    out = []
+    base = 0
+    total = int(math.ceil(span * fps))
+    while base < total:
+        n = min(step, total - base)
+        out.append((start + base / fps, n / fps, base))
+        base += n
+    return out or [(start, span, 0)]
 
 
 def read_states(path: str | Path, *, fps: float = INGEST_FPS, start: float = 0.0,
@@ -147,15 +228,16 @@ def read_states(path: str | Path, *, fps: float = INGEST_FPS, start: float = 0.0
                 yield state
         return
 
+    # The parent decodes nothing: each worker opens the video at its own span.
+    # `frames` above is only consulted on the single-worker path, so it is
+    # closed here rather than left to decode a video nobody reads.
+    frames.close()
     with ProcessPoolExecutor(max_workers=workers) as pool:
         # NOT pool.map. Executor.map builds every future before it yields the
         # first result, so it drains this generator to the end of the video
-        # before any frame comes back -- holding one raw frame per SAMPLED
-        # FRAME in the parent. At 1 fps that is ~12 MB x 700 frames for a
-        # twelve-minute recording, which exhausted memory, had the pool's
-        # children killed under it, and left the parse hung with its progress
-        # still on zero. Submitting into a bounded window keeps the promise
-        # the docstring makes.
+        # before any frame comes back. Submitting into a bounded window keeps
+        # the promise the docstring makes: with spans the bound is on RESULTS
+        # rather than on raw frames, which is why a span is capped in frames.
         inflight: collections.deque = collections.deque()
         window = max(2, workers + 2)
 
@@ -169,10 +251,9 @@ def read_states(path: str | Path, *, fps: float = INGEST_FPS, start: float = 0.0
                                               len(state.tables)))
             return states
 
-        for held in _batches():
-            shape = held[0][2].shape
+        for s_start, s_dur, base in _spans(start, span, fps, workers):
             inflight.append(pool.submit(
-                _read_batch, (shape, [(i, t, f.tobytes()) for i, t, f in held])))
+                _read_span, (str(path), fps, s_start, s_dur, base)))
             # Results are taken in submission order, so frames still come out
             # in video order however the workers interleave.
             if len(inflight) >= window:

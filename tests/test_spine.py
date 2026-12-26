@@ -1,6 +1,7 @@
 """End-to-end check of the deterministic spine, with no CV involved:
 fixture hands -> JSONL -> SQLite -> query -> text render."""
 
+import math
 import sqlite3
 import sys
 from pathlib import Path
@@ -121,23 +122,24 @@ class _FakeFrame:
         return b"\0" * 192
 
 
-def _fake_read_batch(job):
-    """Stand-in for the CV worker. Module level because a pool pickles it."""
+def _fake_read_span(job):
+    """Stand-in for the span worker: decodes nothing, reads nothing."""
     import time
 
     from railbird.frame import FrameState
-    _shape, items = job
+    _path, fps, start, duration, base = job
+    n = int(round(duration * fps))
     out = []
-    for i, t_ms, _buf in items:
-        time.sleep(0.005)      # make the workers lag the feeder
-        state = FrameState(frame_index=i, width=8, height=8, tables=[])
-        state.t_ms = t_ms
+    for k in range(n):
+        time.sleep(0.002)
+        state = FrameState(frame_index=base + k, width=8, height=8, tables=[])
+        state.t_ms = int(round((start + k / fps) * 1000))
         out.append(state)
     return out
 
 
 def test_frames_are_not_all_held_in_memory_before_the_first_result(monkeypatch):
-    """read_states must keep only a bounded window of frames in flight.
+    """read_states must keep only a bounded amount of the video in flight.
 
     It used to use ProcessPoolExecutor.map, which builds EVERY future before
     yielding the first result -- so it drained the frame generator to the end
@@ -151,11 +153,12 @@ def test_frames_are_not_all_held_in_memory_before_the_first_result(monkeypatch):
     The symptom is invisible to a correctness test: the output was right, just
     unreachable. So the bound itself is what is pinned here.
 
-    Frames now travel to the workers in batches rather than one at a time, so
-    the window is a constant number of BATCHES and the bound is bigger than it
-    was -- but it is still a constant, and that is the whole claim. It is
-    checked against a video long enough that buffering it whole would blow the
-    bound by an order of magnitude.
+    The parent now decodes NOTHING -- each worker opens the video at its own
+    span (docs/stats.md 52) -- so the strongest form of the old bound holds:
+    not one raw frame is pulled in the parent, however long the video. What is
+    bounded instead is the number of SPANS in flight, and that is a constant
+    too. Both halves are checked, against a video long enough that buffering it
+    whole would blow either bound by an order of magnitude.
     """
     import railbird.pipeline as P
     from railbird.video import VideoInfo
@@ -169,25 +172,54 @@ def test_frames_are_not_all_held_in_memory_before_the_first_result(monkeypatch):
             yield i, i * 1000, _FakeFrame()
 
     monkeypatch.setattr(P, "iter_frames", fake_frames)
-    monkeypatch.setattr(P, "_read_batch", _fake_read_batch)
+    monkeypatch.setattr(P, "_read_span", _fake_read_span)
     info = VideoInfo(path="x", width=8, height=8, fps=1.0, duration=float(length),
                      sha256="a" * 64)
 
     workers = 4
     it = P.read_states("x", fps=1.0, info=info, workers=workers)
     first = next(it)
-    # The window is workers + 2 batches, each of at most BATCH_MAX frames, plus
-    # the batch being filled. What matters is that it is a small constant and
-    # not the length of the video.
-    cap = (workers + 3) * P.BATCH_MAX
-    assert len(pulled) <= cap, (
-        f"{len(pulled)} of {length} frames read before the first result "
-        f"(bound {cap}) -- the whole video is being buffered again")
+    assert pulled == [], (
+        f"{len(pulled)} frames decoded in the parent -- the workers are "
+        f"supposed to open the video themselves")
 
     states = [first] + list(it)
     assert [s.frame_index for s in states] == list(range(length)), \
         "frames must come back in video order whatever the workers do"
-    print("frame window             ok (bounded, ordered)")
+    assert [s.t_ms for s in states] == [i * 1000 for i in range(length)], \
+        "a span's frames must carry their position in the SOURCE video"
+    assert len(P._spans(0.0, float(length), 1.0, workers)) \
+        <= workers * P.SPANS_PER_WORKER, \
+        "the video is cut into a bounded number of spans, not one per frame"
+    print("frame window             ok (parent decodes nothing, ordered)")
+
+
+def test_spans_tile_the_video_exactly_once():
+    """Every sampled frame belongs to exactly one span, in order.
+
+    A span boundary off by one frame either drops a frame or reads it twice,
+    and neither shows up as an error -- the artifact just quietly has a hole
+    in it. The sampling grid is what makes the cut safe: a span holds a whole
+    number of frames at `fps`, so the next one begins exactly where this one's
+    samples stop (VERIFIED against ffmpeg: 128 of 128 frames identical in t_ms
+    and pixels across a split).
+    """
+    import railbird.pipeline as P
+
+    for span, workers, fps in ((600.0, 4, 1.0), (300.0, 8, 8.0),
+                               (7.0, 8, 8.0), (3600.0, 8, 8.0)):
+        pieces = P._spans(100.0, span, fps, workers)
+        total = int(math.ceil(span * fps))
+        seen = []
+        for s_start, s_dur, base in pieces:
+            n = int(round(s_dur * fps))
+            assert base == len(seen), "spans must tile without a gap or overlap"
+            for k in range(n):
+                seen.append(round(s_start + k / fps, 6))
+        assert len(seen) == total, f"{len(seen)} frames over {total} for {span}s"
+        want = [round(100.0 + i / fps, 6) for i in range(total)]
+        assert seen == want, "a span's frames must sit on the sampling grid"
+    print("span tiling              ok (no gap, no overlap, on the grid)")
 
 
 def test_an_artifact_written_by_an_older_parser_still_replays():
