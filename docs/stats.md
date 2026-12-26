@@ -4980,3 +4980,61 @@ boundaries, and the way to close it is a longer span, which trades against
 the progress bar. Past that, the work itself has to shrink -- tesseract is
 ~90% of a frame -- and the cache is already removing three quarters of the
 crops.
+
+## 53. The two-deal residue is 0.1% of records (2026-12-25)
+
+Section 38.1 named "two deals in one record" as the bucket of the button
+audit's residue wanting a BOUNDARY repair rather than a read repair, and
+measured it at 57 pairs on 2026-12-15. `scripts/two_deal_probe.py` asks what
+became of the second deal in each such record. Over a fixed 25-artifact
+subset, 7,431 records and 4,877 hands:
+
+```
+  10 records hold two or more deals inside their own span   (0.1%)
+     an edge IS within MERGE_S of the second deal                 4
+     empty felt at the deal, collapsed into the sweep             3
+     dropped: board not empty, no empty felt behind it            3
+```
+
+Three dropped candidates in 4,877 hands. `clean_census.py` over the same
+subset agrees from the other side: the fault "the button settles in N places,
+so this is more than one hand in one record" is the SOLE reason 27 hands are
+dirty, against 489 for the button audit.
+
+**The 57 was real and has been paid off since**, by the stack-rise boundary
+signal (41), the blank-board fix (50) and the buttonless-street work (49) --
+not by anything aimed at it. Do not open it again without re-running the
+probe.
+
+### The trap in measuring it
+The dealing animation lights the plates in two steps and reads as two rises
+about a second apart, so `_deal_indices` returns two deals for almost every
+ordinary hand. A probe that does not coalesce them reports nearly every
+record as a two-deal record: on the twelve smallest artifacts, before
+coalescing, every single "two deal" record was such a pair 8 to 12 frames
+apart with its boundary correctly placed. The probe coalesces anything closer
+together than MERGE_S, which is the same distance `hand_boundaries` merges
+candidates at.
+
+### The ranking it leaves, same 25 artifacts, 4,714 hands, 1,234 clean (26.2%)
+Hands where the fault is the SOLE reason the hand is dirty:
+
+```
+  button read as seat N, not one seat on from the hand before      489
+  only one of two hole cards read                                  282
+  seats present but unreadable                                     158
+  button seat never read                                           123
+  hand begins before the observed span                             117
+  hand ends after the observed span                                106
+  board shows N cards, which no street deals                        61
+  N players holding cards with no showdown                          60
+  no action of any kind was observed                                55
+  hero seat never read                                              45
+  card read in two places at once                                   28
+  the button settles in N places (two hands in one record)          27
+```
+
+The button is still the top gate and is now worth more than twice the next
+thing (`the-button-is-the-top-gate`). The two session-edge flags together are
+223, but they are a census of SESSION EDGES rather than of hands (40), and
+the 60s rejoin has already taken the cheap part of them (`edge-rejoin-census`).
