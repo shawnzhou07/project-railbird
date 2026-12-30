@@ -5038,3 +5038,53 @@ The button is still the top gate and is now worth more than twice the next
 thing (`the-button-is-the-top-gate`). The two session-edge flags together are
 223, but they are a census of SESSION EDGES rather than of hands (40), and
 the 60s rejoin has already taken the cheap part of them (`edge-rejoin-census`).
+
+## 54. The postflop ranking on the whole corpus, rebuilt (2026-12-30)
+
+Section 45's census had never run on footage and section 49 ran it over the
+74 recordings as their artifacts stood. Both of those read the STORED JSONL,
+which is written at parse time, so they report the parser that wrote the
+artifact rather than the code in the checkout -- which is why the numbers did
+not move when the blank-board fix (50) landed. This is the census after a
+`rebuild` of every artifact from its notes through current code, over 112
+recordings: 27,372 hands, 5,122 clean.
+
+```
+  no ring (button not corroborated)     299     5.8%
+  preflop aggressor named               824    16.1%
+
+RANKED over all three streets -- street-hands lost
+  money refused                         589
+  fewer than two seats seen             519
+  street played, no money channel       287
+  folded a survivor                     143
+  level unconsumed                       41
+  chips unplaced / all-in / absent seat   11
+```
+
+**The button gate has collapsed.** 35.5% of clean hands could score nothing
+postflop in section 49 because `stats.ring` refused; it is 5.8% now. That is
+the buttonless-street work (49) doing what it was built for, and it is the
+largest single movement the postflop funnel has recorded.
+
+What that promotes: the money check is the top loss at 589, and the presence
+read is second at 519 -- though section 50 splits the second roughly in half
+into streets that really were heads-up, which cost nothing, and seats that
+were never read, which do. So the honest order is the money check, then about
+250 presence-read misses, then 287 board reads.
+
+**The rebuild did not move the clean count**: 27,410 hands and 5,124 clean
+before, 27,372 and 5,122 after. It was never going to -- the blank-board and
+buttonless-street fixes change what a clean hand can SCORE, not whether a
+hand is clean. Both numbers belong in any report of a rebuild, because the
+clean count alone reads as "nothing happened".
+
+### The new footage reads like the old
+38 recordings from Dec 16 to Dec 27, ingested 2026-12-25 to 30: 4,373 hands,
+806 clean, 18.4%, against 18.7% over the 74 recordings to Dec 15. The two
+frame-read fixes that have never been measured on the corpus -- the half-read
+hole card and the window bottom border -- are in the parser that read the new
+footage and are not in the artifacts of the old. If they were worth much, the
+new recordings would come out visibly cleaner. They do not. It is a
+comparison between different sessions and not proof, but it is evidence
+against a reingest being the next thing to spend a day on.
