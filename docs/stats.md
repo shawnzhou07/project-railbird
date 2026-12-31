@@ -5412,3 +5412,39 @@ too small a denominator for the money check; that measurement needs the
 corpus. And 4,242 readings land on no seat's ray against 591 before -- refused,
 not misattributed, but a reminder that a loose mask finds text that is not a
 bet.
+
+### 57.5 The one thing that got worse was the showdown, and it is fixed
+57.3's cost line -- `card read in two places` 6 hands -> 9 -- is a real read
+fault and not just newly visible. Per duplicated card, with where the two
+copies sat:
+
+```
+                        before  cards+bets  + radius
+  board + a seat             4           6         2
+  two seats                  0           2         2
+  twice at one seat          1           2         2
+  twice on the board         1           2         2
+  hands flagged              6           9         7
+```
+
+**`board + a seat` is the showdown animation.** When a hand ends GG slides the
+board upward, and the two chairs at the top of the ring are what it slides
+toward. The notes show the trajectory outright -- the same card, the same x,
+y falling 0.5139 to 0.4132 over eighty frames, read as a board card the whole
+way and then as chair 4's hole card for the last seventeen. 70 of 152 such
+readings sat 0.146-0.149 from a chair, just inside `HOLE_RADIUS`'s 0.15.
+
+Nothing has to track the movement. Over 17,168 hole-card readings only 73 sit
+above 0.13 and 70 of those are the drift, against a real spread topping out at
+0.119 (1,437 assigned cards) and 0.1237 at the 99.5th percentile. `HOLE_RADIUS`
+is 0.13. Re-parsed on the same four recordings: `board + a seat` 6 -> 2, below
+where it started, with clean hands, scored streets and every other flag
+unmoved.
+
+The residue is two shapes that are newly VISIBLE rather than newly wrong, and
+both are small: a pair given to two adjacent chairs, and a card read twice in
+one place. The second has a known cause worth stating and not worth fixing
+yet -- `split_cards` gives a run of more than two cards to the board wherever
+it sits, so a seat's own pair plus one stray grouped with it puts a player's
+card on the board. It is 74 of 32,247 board readings, and it was 86 before
+any of this work.

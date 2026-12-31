@@ -63,7 +63,18 @@ POT_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*[B8]{2}\s*$", re.I)
 # 0.181 up. 0.20 was left over from the old spread and reached well past any
 # real hole card; at 0.15 every one of the 512 hole cards is still kept while
 # the board cards wrongly pulled into a seat halve, 18 to 9.
-HOLE_RADIUS = 0.15
+#
+# 0.15 then turned out to reach the SHOWDOWN. When a hand ends GG slides the
+# board upward, and the two chairs at the top of the ring are what it slides
+# toward: over four recordings, 70 readings of a board card drifting up landed
+# 0.146-0.149 from chair 4 or chair 5 and were recorded as those players' hole
+# cards, which is how one card came to be in two places at once (docs/stats.md
+# 57.5). The drift is visible as a trajectory -- the same card read at the same
+# x, y falling 0.51 -> 0.40 over eighty frames -- but nothing has to track it:
+# 0.13 separates the two populations outright. Of 17,168 hole-card readings
+# only 73 sit above it and 70 of those are the drift, while the real spread
+# tops out at 0.119 and 0.1237 at the 99.5th percentile.
+HOLE_RADIUS = 0.13
 MAX_HOLE_CARDS = 2
 # Measured: the two cards of a hand sit 0.050-0.058 apart as a fraction of
 # window width, board cards 0.084-0.087. The threshold goes in that gap.

@@ -921,3 +921,38 @@ def test_a_dim_chip_label_reads_and_a_stack_line_is_not_one():
     assert [l.amount for l in got] == [5.0], [(l.text, l.anchor) for l in got]
     assert got[0].anchor[1] < 0.6, got[0].anchor
     print("dim chip label           ok (read, and the stack line is not a bet)")
+
+
+def test_a_board_sliding_up_at_showdown_is_not_the_top_seats_hand():
+    """When a hand ends GG slides the board upward, toward chairs 4 and 5.
+
+    Measured over four recordings: 70 readings of a board card on that journey
+    came to rest 0.146-0.149 from one of those two chairs and were filed as
+    that player's hole cards, so the record held the same card twice -- once on
+    the board and once in a hand. The same x, the same card, y falling from
+    0.51 to 0.40 over eighty frames.
+
+    Nothing needs to follow the movement. A hole card sits 0.065-0.119 from its
+    own chair (1,437 assigned cards) and 0.1237 at the 99.5th percentile over
+    17,168 readings, so the drift and the real thing do not overlap and the
+    radius alone separates them.
+    """
+    from railbird.cards import Card
+    from railbird.frame import split_cards
+
+    chairs = [(4, (0.40, 0.29)), (5, (0.60, 0.29)), (0, (0.50, 0.91))]
+
+    def card(rank, x, y):
+        return Card(rank=rank, suit="h", confidence=1.0, rel=(x, y), box=(0, 0, 1, 1))
+
+    # Two stragglers of a board part-way up: 0.147 from chairs 4 and 5.
+    drifting = [card("7", 0.4243, 0.4232), card("6", 0.5960, 0.4242)]
+    board, hole = split_cards(drifting, chairs)
+    assert hole == {}, hole
+    assert [str(c) for c in board] == ["7h", "6h"], board
+
+    # The same two chairs' real hole cards, a pair each, still land on them.
+    pair = [card("A", 0.374, 0.218), card("K", 0.426, 0.218)]
+    board, hole = split_cards(pair, chairs)
+    assert list(hole) == [4], (board, hole)
+    print("showdown drift           ok (the board is not the top seats' hand)")
