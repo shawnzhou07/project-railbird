@@ -45,6 +45,14 @@ therefore DEFERRED, not v1 — for existing footage, label those tables
 blue, clubs green. Get suit from hue, rank from template match on the
 glyph. Do not OCR cards.
 
+**Every "white text" gate in here was measured on 2x footage and is wrong
+for 1x.** White print blends into whatever is behind it, so on a coloured
+card back or on green felt the stroke's own pixels are dim and saturated.
+A cap of S<=60 ate 18% of a rank's ink and read one chip label in 965
+windows; a spade, being white on near-black, lost nothing, which is why
+the fault read as "one hole card of two" (docs/stats.md 57). Before
+tuning any colour gate here, check which capture scale it was set on.
+
 **Unverified:** one colour probe of seat stack text came back near-grey
 (BGR ~142,142,144) rather than the cyan it appears to be — the sample
 coords may have been off. Re-check before anchoring seat detection on

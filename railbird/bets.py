@@ -11,10 +11,12 @@ the felt until the street is collected, so the bet SIZE is readable from any
 frame in that street, and a seat's committed amount rising between two frames
 is itself evidence that they acted.
 
-Measured on a real frame: these labels are pure white (S=0, V>250) against felt
-at V~31-41, while seat stack text is cyan (S~167). A bright, unsaturated mask
-therefore separates bet labels from stack text with no overlap, and the same
-"N BB" grammar that validates a stack line validates these.
+These labels are white against felt at V~31-41, while seat stack text is cyan.
+On a 2x capture the stroke is wide enough that colour alone separates the two;
+on a 1x capture it is not, and the mask that assumed it did read one label in
+965 windows. The mask is therefore loose and the separation is positional --
+a box overlapping a cyan stack line is never a bet. The same "N BB" grammar
+that validates a stack line validates these.
 """
 
 from __future__ import annotations
@@ -25,13 +27,28 @@ import cv2
 import numpy as np
 
 from .ocr import _prep, drive
-from .seats import parse_stack
+from .seats import parse_stack, stack_candidates
 
-# Measured: label glyphs peak at V 251-253 with S 0; felt sits at V 31-41 and
-# stack text at S~167. The gate is wide enough to survive antialiasing and
-# still exclude both.
-BET_S_MAX = 60
-BET_V_MIN = 190
+# The mask that finds a chip label: bright and unsaturated.
+#
+# It was S <= 60 and V >= 190, from one 2x frame where "label glyphs peak at
+# V 251-253 with S 0". That is true of the middle of a stroke on a 2x capture
+# and of almost nothing else. On a 1x recording the same text is drawn half as
+# tall, so nearly every pixel of it is a blend of white and the green felt
+# behind it -- dimmer and saturated. Measured over 965 windows of one 1x
+# recording, the old gate read ONE chip label in all of them and never once
+# read the pot pile; the whole committed-chips channel was dark on that
+# footage, which is why `SeatCommitment.chips` could corroborate nothing
+# (docs/stats.md 43.3).
+#
+# Widened to V >= 150, S <= 130 the same 965 windows give up 1,296 labels.
+# What that costs, and why the veto below is not optional: at V >= 170 no
+# label is ever a seat's own cyan stack line, and at V >= 150 a further 724
+# of them are -- the blend at the edge of cyan text clears a saturation gate
+# this loose. That is "a bet read as a stack" exactly, and it is cheap to
+# refuse: the cyan lines have already been found by the pixels.
+BET_S_MAX = 130
+BET_V_MIN = 150
 
 # Glyphs are joined into a line before they are boxed, because "0.5 BB" is six
 # separate components. The kernel is a fraction of window width so it survives
@@ -59,8 +76,23 @@ def _mask(win: np.ndarray) -> np.ndarray:
                        np.array((180, BET_S_MAX, 255), np.uint8))
 
 
+def _overlap(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> bool:
+    ax, ay, aw, ah = a
+    bx, by, bw, bh = b
+    return not (ax + aw <= bx or bx + bw <= ax or ay + ah <= by or by + bh <= ay)
+
+
 def label_boxes(win: np.ndarray) -> list[tuple[int, int, int, int]]:
-    """Candidate text lines on the felt, before any are read."""
+    """Candidate text lines on the felt, before any are read.
+
+    A seat's stack line is excluded by where it is rather than by its colour.
+    Cyan text blends at its edges too, so a mask loose enough to catch a chip
+    label on a 1x capture also catches the rim of a stack, and a stack read as
+    a bet is money counted twice -- it is the shape `assign_bets` cannot tell
+    from a real bet, since it sits on that seat's own ray. `stack_candidates`
+    already boxes every cyan line in the window from the pixels, so the two
+    channels are separated there and not by a threshold neither can hold.
+    """
     wh, ww = win.shape[:2]
     mask = _mask(win)
     # Blank everything outside the felt rather than cropping, so the boxes that
@@ -82,8 +114,9 @@ def label_boxes(win: np.ndarray) -> list[tuple[int, int, int, int]]:
             continue
         if not (LABEL_W_MIN * ww <= w <= LABEL_W_MAX * ww):
             continue
-        out.append((x, y, w, h))
-    return out
+        out.append((int(x), int(y), int(w), int(h)))
+    cyan = stack_candidates(win)
+    return [b for b in out if not any(_overlap(b, c) for c in cyan)]
 
 
 def read_labels(win: np.ndarray) -> list[ChipLabel]:

@@ -818,3 +818,106 @@ def test_a_neighbours_face_does_not_claim_a_cards_corner():
     got = sorted(str(c) for c in read_cards(frame, win))
     assert got == ["8s", "Ks"], got
     print("corner dedupe            ok (a neighbour's face claims nothing)")
+
+
+def test_a_rank_on_a_COLOURED_card_survives_the_white_mask():
+    """White text bleeds into the card it is printed on, and the mask felt it.
+
+    GG's deck is four-coloured, so a rank glyph is white on a saturated blue,
+    green or red body -- except a spade's, which is white on near-black. Where
+    the stroke meets the body the pixels blend, and the blend is saturated.
+    The glyph mask asked for S <= 60 and so ate the edges of every coloured
+    card's rank while leaving a spade's untouched: measured over 955 coloured
+    cards, 18% of the bright ink inside a rank's own box sits above 60.
+
+    That is the half-read hole card. The hero holds two cards side by side; the
+    dark one reads and the coloured one breaks into pieces that fit no
+    template, so the hand comes back holding one card in every frame of it.
+    Swept on three recordings, the hero read both cards in 1, 39 and 296
+    seat-frames before and 490, 724 and 321 after, with the number of SPADE
+    hole cards read unchanged to the card on all three.
+
+    This draws the same card twice -- once black, once blue -- with the glyph
+    antialiased into the body as the client draws it, and asks for both.
+    """
+    import cv2
+    import numpy as np
+    from railbird.cards import CORNER_TO_FACE, read_cards, templates
+    from railbird.windows import TableWindow
+
+    # A 1x capture's window, where the corner rank is 12px tall and a stroke
+    # is two pixels wide -- the size the fault was measured at.
+    wh, ww = 461, 612
+    frame = np.zeros((wh, ww, 3), np.uint8)
+    win = TableWindow(lights=((0, 0), (0, 0), (0, 0)), title_strip=(0, 0, 0, 0),
+                      bbox=(0, 0, ww, wh))
+    blue = cv2.cvtColor(np.uint8([[[105, 255, 210]]]), cv2.COLOR_HSV2BGR)[0, 0]
+
+    def card(cx, cy, rank, body):
+        """A card body with its corner rank and suit pip, antialiased on."""
+        frame[int(cy) - 20:int(cy) + 80, int(cx) - 16:int(cx) + 40] = body
+        for h, ox, oy, corner in (
+                (12, 0.0, 0.0, True),
+                (26, CORNER_TO_FACE[0] * ww, CORNER_TO_FACE[1] * wh, False)):
+            g = (templates(corner)[rank] * 255).astype(np.uint8)
+            a = cv2.resize(g, (int(h * 0.7), h), interpolation=cv2.INTER_AREA)
+            a = (cv2.GaussianBlur(a, (3, 3), 0.8).astype(np.float32) / 255)[..., None]
+            x, y = int(cx + ox - a.shape[1] / 2), int(cy + oy - a.shape[0] / 2)
+            patch = frame[y:y + a.shape[0], x:x + a.shape[1]].astype(np.float32)
+            frame[y:y + a.shape[0], x:x + a.shape[1]] = (
+                patch * (1 - a) + 255 * a).astype(np.uint8)
+        frame[int(cy) + 8:int(cy) + 20, int(cx) - 6:int(cx) + 6] = 255
+
+    card(200.0, 160.0, "8", (12, 12, 12))        # a spade: white on near-black
+    card(360.0, 160.0, "K", blue)                # a diamond: white on blue
+
+    got = sorted(str(c)[0] for c in read_cards(frame, win))
+    assert got == ["8", "K"], got
+    print("coloured card's rank     ok (the mask no longer eats its edges)")
+
+
+def test_a_dim_chip_label_reads_and_a_stack_line_is_not_one():
+    """The felt's chip labels on a 1x capture, and the line that is not one.
+
+    The mask that finds them asked for V >= 190 and S <= 60, measured off a 2x
+    frame where the middle of a stroke really is that bright and that white. A
+    1x capture draws the same text half as tall, so almost every pixel of it
+    is white blended with green felt: dimmer, and saturated. Measured over 965
+    windows of one 1x recording, the old gate read ONE chip label in all of
+    them and never read the pot pile at all -- the committed-chips channel was
+    dark, which is why nothing could corroborate a seat's money.
+
+    Loose enough to catch that text, the mask also catches the blended rim of
+    the CYAN stack line on a seat plate: at V >= 150, 724 of 2,020 readings
+    were a seat's own stack. That is a bet read as a stack, and it lands on
+    that seat's own ray where `assign_bets` cannot tell it from a real bet. So
+    a candidate overlapping a cyan line is refused by position.
+    """
+    import cv2
+    import numpy as np
+    from railbird.bets import read_labels
+    from railbird.seats import stack_candidates
+
+    wh, ww = 461, 612
+    win = np.full((wh, ww, 3), (44, 74, 44), np.uint8)          # felt
+    win[388:432, 215:405] = (32, 32, 32)                        # a seat plate
+
+    def text(s, x, y, colour, th=1):
+        layer = np.zeros((wh, ww), np.uint8)
+        cv2.putText(layer, s, (x, y), cv2.FONT_HERSHEY_SIMPLEX, 0.42, 255, th,
+                    cv2.LINE_AA)
+        a = (cv2.GaussianBlur(layer, (3, 3), 0.7).astype(np.float32) / 255)[..., None]
+        win[:] = (win * (1 - a) + np.array(colour, np.float32) * a).astype(np.uint8)
+
+    cyan = cv2.cvtColor(np.uint8([[[100, 210, 245]]]), cv2.COLOR_HSV2BGR)[0, 0]
+    text("5 BB", 210, 210, (255, 255, 255))             # a bet, out on the felt
+    # A stack line, drawn as the client draws one this small: a cyan stroke
+    # whose core washes out toward white, which is what clears the gate.
+    text("99.5 BB", 240, 418, cyan, th=2)
+    text("99.5 BB", 240, 418, (255, 255, 255))
+
+    assert stack_candidates(win), "the stack line should be found as cyan"
+    got = read_labels(win)
+    assert [l.amount for l in got] == [5.0], [(l.text, l.anchor) for l in got]
+    assert got[0].anchor[1] < 0.6, got[0].anchor
+    print("dim chip label           ok (read, and the stack line is not a bet)")

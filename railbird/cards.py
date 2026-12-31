@@ -91,7 +91,26 @@ PIP_MIN_H, PIP_MAX_H = 0.004, 0.036
 GLYPH_MIN_H, GLYPH_MAX_H = 0.045, 0.080
 GLYPH_MIN_W, GLYPH_MAX_W = 0.012, 0.050
 GLYPH_FILL_MIN = 0.25          # ink / bbox area, drops hollow UI shapes
-WHITE_LO, WHITE_HI = (0, 0, 170), (180, 60, 255)
+# Every rank glyph, corner and face alike, is found in this mask: bright and
+# unsaturated. The saturation cap was 60, and that was the single largest
+# cause of a seat coming back holding one card of two.
+#
+# A rank is white text drawn ON the card, and GG's deck is four-coloured, so
+# the glyph's edge pixels blend into a saturated blue, green or red body while
+# a spade's blend into dark grey. Measured over 955 coloured cards, the bright
+# pixels inside a rank's own box run S 29 at the median, 78 at the 90th and
+# 125 at the 99th, so a cap of 60 threw away 18% of the glyph's own ink --
+# enough to break a thin stroke into pieces that fit no template. A spade lost
+# nothing, which is why the fault read as "one card of two": the dark card of
+# the pair was read and the coloured one vanished.
+#
+# 95 keeps 95% of that ink. Swept over three recordings, old capture and new,
+# the hero reading BOTH cards went 1 -> 490 of 762 seat-frames, 39 -> 724 of
+# 843 and 296 -> 321 of 764, while the count of SPADE hole cards read did not
+# move by one on any of them -- 321, 0 and 236 before and after -- which is
+# the control: the looser mask adds coloured cards and nothing else. Above
+# about 110 it reverses, as neighbouring ink merges into one blob.
+WHITE_LO, WHITE_HI = (0, 0, 170), (180, 95, 255)
 
 # A ten's two glyphs sit closer together than two different cards do.
 TEN_MAX_GAP = 0.40             # multiples of glyph width

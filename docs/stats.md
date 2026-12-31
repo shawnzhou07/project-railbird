@@ -5317,3 +5317,98 @@ The reason is in 55: the old artifacts' splitting is seat RENUMBERING in the
 frame reads, and a median record of 6.8 seconds is what that leaves. No
 boundary rule reaches a read. The recommendation is unchanged, and stronger:
 a rebuild is the cheap layer and it recovers 7% of this.
+
+## 57. White text is not white, and three faults were one gate (2026-12-31)
+
+Three of the top read faults -- the half-read hole card (39, 55.2), the board
+of one or two cards, and `SeatCommitment.chips` reading almost nothing (43.3)
+-- turn out to be the same mistake made in two files. Every reader that looks
+for white text gates on the pixel being nearly unsaturated, and on this
+footage almost no pixel of white text is.
+
+### 57.1 The cards: a spade reads, a diamond does not
+A rank is white print ON the card, and GG's deck is four-coloured, so where
+the stroke meets the body the pixels blend and the blend is saturated. A
+spade's blend is toward near-black and loses nothing. Measured over 955
+coloured cards, the bright pixels inside a rank's own box run S 29 at the
+median, 78 at the 90th and 125 at the 99th, so `WHITE_HI`'s cap of 60 threw
+away 18% of the glyph's own ink -- enough to break a thin stroke into pieces
+that fit no template.
+
+That is the half-read hole card, and it explains the shape 39 could not: the
+hero holds two cards side by side, the dark one reads and the coloured one
+does not, in every frame of the hand. Swept over three recordings, old
+capture and new, at S<=60 against S<=95:
+
+```
+  hero read BOTH cards       1 -> 490 of 762 seat-frames
+                            39 -> 724 of 843
+                           296 -> 321 of 764
+  SPADE hole cards read    321 -> 321,  0 -> 0,  236 -> 236
+```
+
+The spade column is the control: the looser mask adds coloured cards and
+nothing else. Above about 110 it reverses as neighbouring ink merges, so 95,
+which keeps 95% of the ink.
+
+**This retires the corner dedupe as a suspect.** 39 found a real bug and 55.3
+measured it as worth nothing on footage. Both stand; the fault underneath it
+was the mask. When a fault concentrates on one seat and never flickers, the
+next suspect is a threshold, not a rule.
+
+### 57.2 The felt: the chips channel was dark, not thin
+`bets.BET_S_MAX`/`BET_V_MIN` were set from one 2x frame -- "label glyphs peak
+at V 251-253 with S 0". A 1x recording draws the same text half as tall, so
+nearly every pixel of it is white blended with green felt: dimmer, and
+saturated. Over 965 windows of one 1x recording the old gate read **one** chip
+label and never once read the pot pile. 43.3 read `chips` at 19% of seats and
+concluded the field could not test its own hypothesis; on this footage it was
+1.6%.
+
+At V>=150, S<=130 the same 965 windows give up 1,296 labels. The cost is real
+and is why the veto is not optional: at V>=170 no label is ever a seat's own
+cyan stack line, and at V>=150 a further 724 are. **That is "a bet read as a
+stack" exactly** -- and it lands on that seat's own ray, where `assign_bets`
+cannot tell it from a real bet. `label_boxes` now refuses any box overlapping
+a `seats.stack_candidates` box: the cyan lines are already found from the
+pixels, so the two channels separate by position rather than by a threshold
+neither can hold.
+
+### 57.3 A/B, four recordings, three arms, same frames
+b7cfbc9b, d7d007c1 and a370bd4d (new, 1x) and ad133615 (old), re-parsed from
+video at each arm: before, the card gate alone, and both gates.
+
+```
+                                        before  cards  both
+  hand records                             105    101   101
+  clean                                     11     21    21
+  only one of two hole cards read (hands)   38     12    12
+  board shows N cards no street deals       17      5     5
+  no action of any kind observed            11      9     7
+  button not one seat on                    17     13    13
+  card read in two places at once            6      9     9
+  the button settles in TWO places           3      6     6
+  SCORED street-hands (flop/turn/river)  3/2/0  8/4/3 8/4/3
+  chips in front read                    2,418      -  30,452
+  pot pile read                          4,486      -  17,934
+```
+
+**Clean hands double, 11 to 21.** The impossible board was the same fault:
+a flop whose coloured cards did not read is a board of one. The cards arm and
+the both arm are identical on every validity flag, which is the check that the
+bet work changes the money channel and not what a hand is.
+
+What got worse, stated plainly: `card read in two places` 6 -> 9 hands and the
+button settling in two places 3 -> 6. Some of that is newly VISIBLE rather than
+newly wrong -- a card misfiled onto the board could not contradict a hole card
+nobody read -- but it is not measured, and it is 3 hands either way against 10
+clean ones gained.
+
+### 57.4 What this does NOT say
+The money did not move. 3 of 11 clean hands overshot the pot before and 8 of
+21 after, and the two fix arms are identical, so the chips channel going from
+1.6% to 20% of seat reads bought nothing measurable **on 21 hands**. It is far
+too small a denominator for the money check; that measurement needs the
+corpus. And 4,242 readings land on no seat's ray against 591 before -- refused,
+not misattributed, but a reminder that a loose mask finds text that is not a
+bet.
