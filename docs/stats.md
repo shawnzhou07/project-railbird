@@ -5088,3 +5088,108 @@ footage and are not in the artifacts of the old. If they were worth much, the
 new recordings would come out visibly cleaner. They do not. It is a
 comparison between different sessions and not proof, but it is evidence
 against a reingest being the next thing to spend a day on.
+
+## 55. The reingest pays, but in hand COUNT and not in the clean rate (2026-12-30)
+
+Section 54 closed with the new footage reading 18.4% clean against the old
+18.7% and called that evidence against a reingest. This is the same question
+asked three ways instead of one, and the conclusion reverses.
+
+### 55.1 Which parser read what, from the database rather than the docs
+`videos.parser_version` settles the attribution the comparison rests on:
+
+```
+  v1-5a8c0a07  70 recordings  run Dec 14-15   NEITHER fix
+  v1-b02b73a6   4 recordings  run Dec 16      hole-card fix only
+  v1-9ec7ddfd  17 recordings  run Dec 26      both
+  v1-9ae0ab00  21 recordings  run Dec 28-30   both
+```
+
+So "the old 74" is 70 + 4, and 70 of them have neither the hole-card corner
+dedupe (7196f05) nor the window bottom border (1a8c60b).
+
+### 55.2 The clean rate is flat because the two sets are not comparable
+Replayed through current code, 74 old against 38 new: 18.7% against 18.4%,
+which is section 54's number. But the captures differ -- 2634x1041 mean
+against 3041x1026, and 1701s mean duration against 594s. Restricted to the
+captures that match (OLD 41 recordings at ~3294x1036, NEW 33 at ~3208x1038):
+
+```
+  OLD  10644 hands  1637 clean  15.4%
+  NEW   3463 hands   632 clean  18.3%
+```
+
+The flat rate was a mix of capture sizes. Matched, the new footage is three
+points cleaner, and the per-family deltas point at ONE of the two fixes --
+sole-reason flags per 1,000 hands:
+
+```
+  button not one seat on (position)    114.5 -> 88.9
+  seats present but unreadable         48.6  -> 23.7
+  hero seat never read                 17.0  -> 7.8
+  only one of two hole cards read      36.6  -> 80.9   WRONG WAY
+```
+
+The first three are the window-height signature exactly: a squashed window
+loses the ring match, `assign_seat_indices` falls back to RANKING plates, and
+the table is renumbered (`seat-numbers-shift-on-a-missed-plate`). The fourth
+is the fix that was supposed to help.
+
+### 55.3 The same-footage A/B, which is the only one that proves anything
+Four old recordings (881121bc, 88aa0597, 532c2972, 820eeb2e; 203-297s,
+~3294x1036) re-parsed from video at HEAD into a scratch directory, censused
+against their own stored notes. Identical frames and identical table-reads --
+6592 both on the first -- and 13% more SEAT reads. Hands CARRYING each fault,
+absolute:
+
+```
+                                       before  after
+  seats present but unreadable            129     60
+  button not one seat on                   97     19
+  button seat never read                   54     41
+  hand begins before the observed span     54     41
+  only one of two hole cards read          53     57   <- flat
+  no action of any kind observed           46     23
+  board shows N cards no street deals      42     28
+  N players holding cards, no showdown     34     10
+  hero seat never read                     19     10
+```
+
+Every family falls except the hole card, which does not move. **The corner
+dedupe buys nothing measurable on this footage and the window border buys a
+great deal.** Do not spend another day on the corner rule.
+
+### 55.4 What the reingest actually recovers: the hand count
+The headline is not in the table above. On those four recordings the stored
+notes replay to **355 hands and the re-parse to 165**, over the same 7,936
+frames, with table SESSIONS almost unchanged (15 -> 14, 9 -> 7). The split is
+inside the session, not between sessions.
+
+165 is the right number. Clean hands in the database average 28.1s end to
+end, and 992 video-seconds at ~5 tables is 4,960 table-seconds, which at 28s
+is about 177 hands. 355 is twice the hand rate the corpus itself measures.
+
+Two things follow, and they matter more than the clean rate:
+- **The old corpus over-counts hands by roughly two to one.** Every
+  denominator taken from those 74 recordings is inflated by records that are
+  fragments of one hand. The clean COUNT is inflated the same way -- 61 of
+  355 before against 20 of 165 after, and some of that 61 is a fragment
+  wearing no flag.
+- **It is not fixable in the tracker.** The 355 came from replaying the old
+  notes through CURRENT code, boundaries and all. The over-split is in the
+  frame reads, so no tracker change reaches it. For the old 74 the boundary
+  problem needs the video; for the 38 new ones it does not.
+
+### 55.5 Cost, and how far this can be trusted
+Measured at 1.6x realtime per worker with four recordings parsed in parallel
+at `--workers 1` (the per-process OCR cache makes that the right shape --
+`ocr-cache-is-per-process`). The old 74 are 35 video-hours, so roughly 10 to
+14 hours of machine time, plus the corpus relink.
+
+Limits, stated plainly:
+- The A/B is 4 recordings and 165 hands. The direction is unambiguous and the
+  magnitudes are not.
+- It compares HEAD against 5a8c0a0, which is sixteen commits, not two. The
+  per-family signature is what attributes it to the window border; nothing
+  here isolates a single commit.
+- 55.2's comparison is still different sessions on different days.
