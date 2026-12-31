@@ -1,0 +1,16 @@
+Metadata-Version: 2.4
+Name: railbird
+Version: 0.1.0
+Summary: Extract structured poker hand data from screen recordings of GGPoker
+Requires-Python: >=3.11
+Requires-Dist: opencv-python
+Requires-Dist: numpy
+Requires-Dist: scipy
+Requires-Dist: scikit-learn
+Requires-Dist: pillow
+Provides-Extra: web
+Requires-Dist: fastapi; extra == "web"
+Requires-Dist: uvicorn; extra == "web"
+Requires-Dist: Jinja2; extra == "web"
+Requires-Dist: python-multipart; extra == "web"
+Requires-Dist: httpx; extra == "web"

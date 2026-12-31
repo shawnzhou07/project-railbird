@@ -1930,3 +1930,88 @@ def test_a_scrap_of_a_plate_is_not_a_name_two_seats_can_share():
     # is the shape the fold is for -- but two characters is not a username, so
     # the pair is left standing.
     assert sum(1 for s in hand.seats if s.name_raw == "ic") == 2, hand.seats
+
+
+def test_the_dealing_animation_is_one_deal_and_not_two():
+    """GG lights the plates in two steps, about a second and a half apart, so
+    the lit count rises TWICE for one deal (docs/stats.md 53, 56).
+
+    Measured at 8 fps over four recordings: of 166 short-tail records whose
+    successor deals again, 101 do so 10-16 frames later, in a tight peak at
+    11-15 -- the animation -- against 51 at 40 frames or more, which are real
+    next hands. Taken raw, the second rise cuts the hand it belongs to about
+    one and a half seconds after the cards go out.
+
+    `collapses_into` cannot reach it. Its chaining bound refuses a collapse
+    with a deal lying between the two boundaries, and here that intervening
+    deal IS the animation's own first rise. So the rule goes where the rises
+    are counted: a hand is dealt ONCE, so rises closer together than MERGE_S
+    are one deal.
+    """
+    from railbird.tracker import _deal_indices
+
+    # Two rises 2 frames apart: one animation, one deal.
+    assert _deal_indices([2, 2, 5, 5, 8, 8], merge=16) == {2}
+    # The same two rises with no merge window is the old, doubled answer.
+    assert _deal_indices([2, 2, 5, 5, 8, 8]) == {2, 4}
+    # A second hand far enough away stays a second deal.
+    lit = [2, 2, 9] + [9] * 30 + [2, 9]
+    assert _deal_indices(lit, merge=16) == {2, 34}
+
+
+def test_the_second_rise_does_not_cut_the_hand_it_belongs_to():
+    """End to end: a sweep, a deal that lights the table in two steps, and
+    play. One boundary, not two, and the hand keeps the frames after its own
+    deal -- which is what `post_deal_button` needs to read the disc at all.
+    """
+    rows = [_table(T1, seats=_lit_seats(9, k), dealer=None)
+            for k in (2, 2, 5, 5, 9, 9, 9, 9, 9, 9)]
+    s = table_sessions(_states(rows), "vid")[0]
+    bounds = hand_boundaries(s.observations)
+    assert [b.frame for b in bounds] == [3], [
+        (b.frame, b.reasons) for b in bounds]
+    assert bounds[0].reasons == ["seats dealt in 2->5"]
+
+
+def test_the_pot_landing_after_the_deal_does_not_cut_the_new_hand():
+    """A stack that grows is a between-hands event -- but the event can be
+    SEEN after the next hand is dealt, because GG deals while the pot is still
+    sliding to the winner.
+
+    Measured at 8 fps over 12 recordings (docs/stats.md 56): of 2,163
+    boundaries, 381 land within BUTTON_HOLD_S after a deal, 357 of them carry
+    a stack rise, and the gap is a tight 8 to 11 frames -- about a second. No
+    hand ends a second after the cards go out, so these are the PREVIOUS
+    hand's pot, and the disc advancing for the hand just dealt, both read
+    late.
+
+    This is the mirror of the sweep collapsing forward into the deal: between
+    the deal and a second later no poker has been played, so a hand that began
+    at the deal cannot begin again.
+    """
+    def row(lit, stacks, board=()):
+        return _table(T1, dealer=None, board=board, seats=[
+            SeatState(seat=i, anchor=(0.1 * i, 0.9), name=f"p{i}",
+                      name_text="", stack=stacks[i], stack_text="",
+                      is_hero=False, is_dealer=False, action=None,
+                      has_cards=i < lit)
+            for i in range(9)])
+
+    flat = [100.0] * 9
+    won = [100.0] * 9
+    won[3] = 160.0
+    board = ("Ah", "Kd", "2c", "5s", "9h")
+    # The old hand's board is out, so its sweep is seen and the deal that
+    # follows collapses INTO that sweep -- which is what leaves the new
+    # hand's own deal 25 frames inside the record and the stack rise out on
+    # its own, 40 frames from the boundary and past the plain merge window.
+    rows = [row(3, flat, board)] * 6
+    rows += [row(3, flat)] * 25                # swept, empty felt
+    rows += [row(9, flat)] * 10                # the deal, then a second of play
+    rows += [row(9, won)] * 30                 # and only THEN the pot lands
+    s = table_sessions(_states(rows), "vid")[0]
+    bounds = hand_boundaries(s.observations, fps=8.0)
+    assert len(bounds) == 1, [(b.frame, b.reasons) for b in bounds]
+    assert any("seats dealt in" in r for r in bounds[0].reasons)
+    assert any("stack grew" in r and "own deal" in r
+               for r in bounds[0].reasons), bounds[0].reasons

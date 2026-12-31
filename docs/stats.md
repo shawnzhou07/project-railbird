@@ -5193,3 +5193,101 @@ Limits, stated plainly:
   per-family signature is what attributes it to the window border; nothing
   here isolates a single commit.
 - 55.2's comparison is still different sessions on different days.
+
+## 56. One hand, one deal: the boundary that fires a second too late (2026-12-31)
+
+41.4 found that three quarters of the button audit's residue is a record
+whose post-deal span is a handful of frames, and read that as a legibility
+problem. It is not. Over the 38 new recordings `scripts/unexplained_census.py`
+says 115 of the refusals have ONE uncontradicted seat after the deal and
+**107 of those fail on the SPAN** -- the record simply ends before
+BUTTON_HOLD_S is up. A hand does not end two seconds after the cards go out,
+so the boundary is wrong, and the question is which signal placed it.
+
+### 56.1 The measurement, which names two causes and not one
+`scripts/short_tail_probe.py` (new) takes every record that ends inside
+BUTTON_HOLD_S of its own first deal and keeps no button, and asks what the
+NEXT record looks like. Over four recordings, 272 such records:
+
+```
+  successor deals again within MERGE_S      101
+  successor has NO deal of its own          102
+  successor deals again later                65
+
+  deal-to-next-deal gap, frames
+    10  #####
+    11  ##################
+    12  ####################
+    13  ##################
+    14  ###############
+    15  ################
+    16  #####
+    ...
+    40+ ###################################################
+```
+
+A tight peak at 11-15 frames against a long tail at 40 and more. The peak is
+the DEALING ANIMATION, which lights the plates in two steps (53); the tail is
+real next hands.
+
+Asking the other half -- which SIGNAL places a boundary within BUTTON_HOLD_S
+after a deal, over 12 recordings, 2,163 boundaries, 381 of them:
+
+```
+  button+stack      157   median gap 10 frames
+  stack              96               10
+  button+dealt+stack 37               11
+  button             23                9
+  ... 357 of the 381 carry a stack rise
+```
+
+### 56.2 Two rules, each in the one place it belongs
+**A hand is dealt once.** `_deal_indices` counted RISES, so the animation's
+second step was a second deal. It now coalesces rises closer together than
+MERGE_S, and the boundary candidate loop reads it rather than repeating the
+test. This cannot live in `collapses_into`: that guard refuses a collapse
+with a deal between the two boundaries, and for the second rise the
+intervening deal is the animation's own first rise, so the bound that stops
+an orbit of preflop hands from chaining is exactly what kept the sliver.
+
+**The pot can land after the next deal.** "A stack rise cannot occur inside a
+hand" is true of the award and false of when it is SEEN: GG deals while the
+pot is still sliding, and the disc advances over the same second.
+`collapses_back` is the mirror of `collapses_into` -- a boundary within
+MERGE_S after a deal is that deal's own hand start, read late. Three guards,
+all rules: the window is measured from the DEAL so it cannot chain; no second
+deal may lie between; and the deal and the boundary must share one run of
+empty felt, because a board between them is proof that poker was played
+(`test_two_hands_whose_boards_disagree_stay_two_records` catches that at
+2 fps, where MERGE_S is four frames and spans a whole synthetic hand).
+
+### 56.3 A/B, 12 recordings, same files, one commit apart
+```
+                                    before   after
+  hand records                        1846    1644
+  median record duration             18.0s   22.6s
+  records under 8s                     656     472
+  boundaries within 2s of a deal       462     117   (21.2% -> 6.0%)
+  the button audit refuses             489     340
+  button seat never read               302     270
+  seats present but unreadable         227     199
+  the button settles in TWO places      85      87
+  clean                                362     322
+```
+
+**The clean count falls by 40 and that is the honest headline.** What the
+rule removes is 202 records, 184 of them under eight seconds -- slivers that
+witnessed a deal and nothing else, and a sliver carrying no flag counted as a
+clean hand in every denominator it entered. The clean RATE is unchanged at
+19.6% and the records are hand-shaped where they were not.
+
+What says this is not over-merging: the two-deals-in-one-record fault holds
+at 85 against 87. Every earlier attempt here traded one fragment shape for
+the other (the "last empty frame" placement, the fresh-pot veto); this one
+does not. Position, the top gate, falls 114.8 to 73.6 per 1,000 sole.
+
+### 56.4 What it does not fix
+32 short-tail records survive on those 12 recordings, 27 of them a genuinely
+truncated record rather than a late signal, and `hand ends after the observed
+span` does not move at all. This is the within-record repair; the session
+edges are a different census (40, `edge-rejoin-census`).

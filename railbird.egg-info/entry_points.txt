@@ -1,0 +1,2 @@
+[console_scripts]
+railbird = railbird.cli:main

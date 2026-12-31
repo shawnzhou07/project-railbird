@@ -1,0 +1,12 @@
+opencv-python
+numpy
+scipy
+scikit-learn
+pillow
+
+[web]
+fastapi
+uvicorn
+Jinja2
+python-multipart
+httpx

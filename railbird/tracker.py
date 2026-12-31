@@ -661,11 +661,35 @@ def _risen(series: list[float | None], hold: int) -> list[int]:
     return out
 
 
-def _deal_indices(lit: list[int]) -> set[int]:
+def _deal_indices(lit: list[int], *, merge: int = 0) -> set[int]:
     """Frames at which cards were dealt: the lit count can only FALL within a
     hand, because folding is irreversible, so a rise of DEAL_RISE is a deal.
+
+    ONE DEAL, not one rise. GG lights the plates in two steps about a second
+    and a half apart, so an ordinary deal raises the count twice -- measured
+    at 8 fps, a tight peak at 11-15 frames apart against real next hands at 40
+    frames and more (docs/stats.md 56). `merge` is how close two rises may be
+    and still be the same animation, in frames; 0 keeps every rise, which is
+    what the callers that have no frame rate to hand get.
+
+    This is a rule rather than a threshold -- a hand is dealt once -- and it
+    has to live HERE rather than in `collapses_into`, whose chaining bound
+    refuses a collapse with a deal lying between the two boundaries. For the
+    second rise that intervening deal IS the animation's own first rise, so
+    the guard that stops an orbit of preflop hands from chaining is exactly
+    the guard that kept the sliver. `scripts/two_deal_probe.py` already
+    coalesced rises this way to measure them at all (53); the tracker did not.
     """
-    return {i for i in range(1, len(lit)) if lit[i] - lit[i - 1] >= DEAL_RISE}
+    rises = sorted(i for i in range(1, len(lit))
+                   if lit[i] - lit[i - 1] >= DEAL_RISE)
+    if merge <= 0:
+        return set(rises)
+    kept: list[int] = []
+    for i in rises:
+        if kept and i - kept[-1] <= merge:
+            continue
+        kept.append(i)
+    return set(kept)
 
 
 def hand_boundaries(obs: list[Observation], *,
@@ -762,9 +786,8 @@ def hand_boundaries(obs: list[Observation], *,
     # because it has no plates, and taken at face value it reads as the whole
     # table folding at once and then being dealt back in.
     lit = _lit_series([o.table for o in obs])
-    for i in range(1, len(lit)):
-        if lit[i] - lit[i - 1] >= DEAL_RISE:
-            reasons[obs[i].frame].append(f"seats dealt in {lit[i - 1]}->{lit[i]}")
+    for i in sorted(_deal_indices(lit, merge=merge)):
+        reasons[obs[i].frame].append(f"seats dealt in {lit[i - 1]}->{lit[i]}")
 
     # Also primary, and the one channel none of the signals above reads: the
     # STACKS. A seat's stack can only fall while a hand is being played --
@@ -938,7 +961,7 @@ def hand_boundaries(obs: list[Observation], *,
         if i == 0 or board[i - 1] != 0:
             rid += 1
         run_id.append(rid)
-    deals = _deal_indices(lit)
+    deals = _deal_indices(lit, merge=merge)
 
     def collapses_into(last_i: int | None, i: int) -> bool:
         """Is boundary `i` the deal of the hand that began at `last_i`?"""
@@ -951,6 +974,46 @@ def hand_boundaries(obs: list[Observation], *,
         if any(j in deals for j in range(last_i + 1, i)):
             return False
         return True
+
+    def collapses_back(last_i: int | None, i: int) -> bool:
+        """Is boundary `i` the hand that `last_i` already began, read late?
+
+        The mirror of `collapses_into`. That one handles the signals that fire
+        BEFORE the cards go out -- the sweep is only the preface to the deal,
+        so it collapses forward. This one handles the signals that fire just
+        AFTER, and the reason they do is the client: GG deals the next hand
+        while the previous pot is still sliding to the winner, and the disc
+        advances over the same second.
+
+        `_risen` therefore sees the winner's stack grow a second INTO the hand
+        that has already been dealt, and "a stack rise cannot land inside a
+        hand" -- true of the award itself -- is not true of when it is SEEN.
+        Measured at 8 fps over 12 recordings (docs/stats.md 56): 381 of 2,163
+        boundaries land within BUTTON_HOLD_S after a deal, 357 of them carry a
+        stack rise, and the gap is a tight 8 to 11 frames. No hand ends one
+        second after the cards go out.
+
+        Three guards, all of them rules rather than tolerances:
+          - the window is measured from the DEAL, never from the boundary
+            being collapsed, so this cannot chain: each deal absorbs what
+            lands in the second after it and nothing further.
+          - no second deal may lie between the deal and the boundary, which is
+            the same bound `collapses_into` carries for the same reason.
+          - the deal and the boundary must share ONE run of empty felt. A
+            board between them is proof that poker was played after all, and
+            at a low `--fps` the merge window is few enough frames to span a
+            whole short hand without it (`test_two_hands_whose_boards_
+            disagree_stay_two_records` catches exactly that at 2 fps).
+        """
+        if last_i is None or last_i >= i:
+            return False
+        cand = [d for d in deals if last_i <= d < i and i - d <= merge]
+        if not cand:
+            return False
+        d = max(cand)
+        if run_id[i] is None or run_id[i] != run_id[d]:
+            return False
+        return not any(j in deals for j in range(d + 1, i))
 
     empty = [i for i in range(len(board)) if board[i] == 0]
     frame_at = {o.frame: i for i, o in enumerate(obs)}
@@ -981,6 +1044,11 @@ def hand_boundaries(obs: list[Observation], *,
             placed[obs[last_i].frame].extend(
                 r + f" (seen at frame {f}, the same empty felt as the hand's"
                 f" own sweep)" for r in reasons[f])
+            continue
+        if collapses_back(last_i, at):
+            placed[obs[last_i].frame].extend(
+                r + f" (seen at frame {f}, within {MERGE_S:g}s of this hand's"
+                f" own deal)" for r in reasons[f])
             continue
         placed.setdefault(obs[at].frame, []).extend(
             r + note for r in reasons[f])
@@ -1073,7 +1141,8 @@ def _record_board(g: list[Observation]) -> list[str]:
     return max(cand, key=len, default=[])
 
 
-def _one_hand(a: list[Observation], b: list[Observation]) -> bool:
+def _one_hand(a: list[Observation], b: list[Observation],
+              fps: float = 1.0) -> bool:
     """Are these two adjacent records one hand that got cut in two?
 
     The button advances exactly one occupied seat per hand and never stands
@@ -1107,10 +1176,11 @@ def _one_hand(a: list[Observation], b: list[Observation]) -> bool:
     if list(after[:len(before)]) != list(before):
         return False
     tables = [o.table for o in a + b]
-    return len(_deal_indices(_lit_series(tables))) <= 1
+    return len(_deal_indices(_lit_series(tables),
+                             merge=_frames(MERGE_S, fps))) <= 1
 
 
-def _rejoin_one_hand(groups: list[list[Observation]]
+def _rejoin_one_hand(groups: list[list[Observation]], fps: float = 1.0
                      ) -> list[list[Observation]]:
     """Rejoin the records that `_one_hand` says are one hand.
 
@@ -1141,7 +1211,7 @@ def _rejoin_one_hand(groups: list[list[Observation]]
     """
     out: list[list[Observation]] = []
     for g in groups:
-        if out and _one_hand(out[-1], g):
+        if out and _one_hand(out[-1], g, fps):
             out[-1] = out[-1] + g
         else:
             out.append(g)
@@ -1160,7 +1230,7 @@ def build_hands(session: TableSession, *,
             groups.append([])
         groups[-1].append(o)
     groups = [g for g in groups if g]
-    groups = _rejoin_one_hand(groups)
+    groups = _rejoin_one_hand(groups, fps)
 
     # Was the hero sitting at this table at all? A recording can be made of
     # tables the hero is only watching -- on the waiting list, or just filming
@@ -1187,7 +1257,8 @@ def build_hands(session: TableSession, *,
     # audit below and the pot attribution under it both read adjacency.
     for i, hand in enumerate(hands, 1):
         hand.hand_no = i
-    _audit_buttons(hands, [bool(_deal_indices(_lit_series([o.table for o in g])))
+    _audit_buttons(hands, [bool(_deal_indices(_lit_series([o.table for o in g]),
+                                              merge=_frames(MERGE_S, fps)))
                            for g in groups])
     # Who won each hand, from the stack every seat shows at the NEXT hand's
     # deal. It has to happen here rather than in `_hand`, because a hand's
@@ -1563,7 +1634,8 @@ def post_deal_button(tables: list[TableState], fps: float
     variant with nothing but the read behind it; a test pins the refusal
     (docs/stats.md 41.6).
     """
-    deals = sorted(_deal_indices(_lit_series(tables)))
+    deals = sorted(_deal_indices(_lit_series(tables),
+                                 merge=_frames(MERGE_S, fps)))
     from_deal = tables[deals[0]:] if deals else tables
     hold = _frames(BUTTON_HOLD_S, fps)
     reads = [t.dealer_seat for t in from_deal]
@@ -1736,7 +1808,8 @@ def _hand(session: TableSession, g: list[Observation], *, truncated_start: bool,
     # go out holds its own beginning, and `deals` below is that evidence -- the
     # very signal `hand_boundaries` places a boundary on. Where no deal was
     # observed the edge stands, since nothing then says the start was seen.
-    deals = sorted(_deal_indices(_lit_series(tables)))
+    deals = sorted(_deal_indices(_lit_series(tables),
+                                 merge=_frames(MERGE_S, fps)))
     if tables[0].board and (len(tables) < 2 or tables[1].board):
         truncated_start = True
     elif truncated_start and deals:
