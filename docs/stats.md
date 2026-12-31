@@ -5291,3 +5291,29 @@ does not. Position, the top gate, falls 114.8 to 73.6 per 1,000 sole.
 truncated record rather than a late signal, and `hand ends after the observed
 span` does not move at all. This is the within-record repair; the session
 edges are a different census (40, `edge-rejoin-census`).
+
+### 56.5 A rebuild does NOT substitute for the reingest
+The obvious hope once 56 landed: the boundary rules target splitting, 55.4's
+over-count is splitting, so perhaps a `pipeline.rebuild` of the old
+artifacts recovers what the reingest was for. It does not. The same four
+recordings, both sides replayed through e141efb:
+
+```
+                              stored notes   re-parsed
+  hand records                        342         155
+  median record duration             6.8s       19.2s
+  records under 8s            193 (56.4%)  47 (30.3%)
+  the button audit refuses             92          10
+  seats present but unreadable        130          60
+  clean                                54          17
+```
+
+The rules take 13 records off the stored side (355 -> 342) and 10 off the
+re-parsed side (165 -> 155). The gap is untouched. 4,285 table-seconds at the
+re-parse's own record length is about 155 hands, so 155 is right and 342 is
+still more than double it.
+
+The reason is in 55: the old artifacts' splitting is seat RENUMBERING in the
+frame reads, and a median record of 6.8 seconds is what that leaves. No
+boundary rule reaches a read. The recommendation is unchanged, and stronger:
+a rebuild is the cheap layer and it recovers 7% of this.
