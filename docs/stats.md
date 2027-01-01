@@ -5448,3 +5448,99 @@ yet -- `split_cards` gives a run of more than two cards to the board wherever
 it sits, so a seat's own pair plus one stray grouped with it puts a player's
 card on the board. It is 74 of 32,247 board readings, and it was 86 before
 any of this work.
+
+## 58. The load's superlinearity is the greedy pass, not `_reconcile` (2027-01-01)
+
+Measured in a cloud container with no corpus, on synthetic stand-ins: an
+observation set of up to 1,200 players over 144,000 observations, and a
+SQLite database at corpus scale (112 recordings, 27,328 hands, 178,059
+seats). Synthetic names are random strings, which is a HARDER case than
+real OCR variants of one name, so what these numbers support is the shape
+of a curve and not a constant.
+
+### What was believed, and what the profile says
+
+`/improvement-scope.md` and 51 above both name `registry._reconcile`'s
+group scan as the superlinearity left in the corpus load. Profiled at 400
+players: of 45.0 seconds inside `resolve`, the greedy clustering pass is
+40 and `_reconcile` is 5.3. The belief was the wrong way round.
+
+It matters because the load is not paid once. `railbird ingest` relinks
+every `RELINK_EVERY = 10` recordings and again at the end, so a
+112-recording batch pays for a full corpus resolution TWELVE times, and
+every `railbird load` and every Rebuild button pays for one.
+
+### Why the greedy pass was slow
+
+For each observation it asked "how well does this name read like each
+group's?" of every group, in order. That is the corpus times the players:
+160,000 observations against 2,177 groups is 350 million turns of a Python
+loop. The `scores` cache already on it removed the ARITHMETIC from nearly
+every one of those turns and left the walk, which is what the cost was.
+
+### What replaced it
+
+`_NameIndex`. The two bounds `_upper_bound` uses — difflib's
+`real_quick_ratio` on lengths and `quick_ratio` on character multisets —
+are arithmetic, so they are computed for every group name at once as two
+numpy expressions. Group names are appended and never change, so a string
+already scored only looks at the names added since it was last asked.
+
+EXACT, not approximate. The prefilter keeps every name whose bound is
+strictly above the threshold, which is a superset of the names
+`best_similarity` looked at: a name it skipped had a bound at or below the
+running floor, so its ratio cannot beat the best either way. `_ratio` then
+decides every surviving pair, the same call on the same two folded
+strings. The old pass walked groups in index order and took the best with
+`>=`, so the LAST group holding the best score won; that tie-break is
+reproduced explicitly rather than left to dictionary order.
+
+        players    observations     before     after
+            400          48,000      18.9s      4.1s    4.6x
+            800          96,000      91.7s     13.3s    6.9x
+          1,200         144,000     232.6s     27.4s    8.5x
+
+Output compared against the old code field by field — player_id, name,
+confidence, is_hero, hand ids — identical at every size and at three seeds
+each. The corpus at 2,177 players is past the right-hand end of the table.
+
+After the change `_reconcile` is the larger half, as it was always going
+to be once the other half moved. Its own cross product (`_names_match`
+over two groups' name tuples) is the next thing in that file, and a
+group-level character bound would cut it; it was NOT built here, because
+random synthetic names make that bound look useless and real ones would
+not, so it cannot be judged without the corpus.
+
+### Three other things the machine was doing twice
+
+1. **Every parse span re-probed the video.** `_read_span` called
+   `iter_frames` without the parent's `VideoInfo`, so each worker probed
+   the file — and `probe` SHA-256s the whole recording. At one span per
+   30s of footage that is ~120 full reads and hashes of a multi-gigabyte
+   file per hour of footage, in the workers, against the OCR. Hashing
+   measured here at 1.2 GB/s.
+2. **`queries.session(video_id)` built the whole sessions list** and kept
+   one row: 83ms to answer a question about one recording, growing with
+   the corpus. 0.6ms now.
+3. **The opponents list walks `hand_players` whatever is typed**, because
+   LIMIT cannot shorten an aggregate. A covering index on
+   `(player_id, hand_id, is_hero)`: `search_players('')` 636ms → 244ms, a
+   typed search 320ms → 140ms. No rebuild; the schema runs on every open.
+
+### Ruled out, do not retry
+
+**ffmpeg thread oversubscription.** Decode moved into the workers with the
+span change (52 above), so eight workers each run their own ffmpeg, each
+threading its own decode. Eight parallel decodes of the same span finished
+in 10.2s with default threading and 10.1s with `-threads 1`. There is
+nothing there.
+
+### What the phase clock is for
+
+Ingest speed is priority one and exactly one of a parse's five phases has
+ever been timed. `railbird parse` and `railbird ingest` now print seconds
+and percent per phase. The next claim about ingest speed should quote it.
+The one already visible from the code: `evidence.collect` re-decodes the
+recording from the start, single process, and decoding a 2346×1736 file at
+8 fps measured here at 8.7x realtime — about seven minutes per hour of
+footage, spent on crops.
