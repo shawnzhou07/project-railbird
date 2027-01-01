@@ -112,6 +112,14 @@ CREATE INDEX IF NOT EXISTS ix_hp_player ON hand_players(player_id);
 -- row. Covering is_hero and player_id lets the opponent count per recording
 -- answer out of the index: 69ms -> 57ms on the sessions list above.
 CREATE INDEX IF NOT EXISTS ix_hp_hand ON hand_players(hand_id, is_hero, player_id);
+-- The opponents list aggregates EVERY hand_players row by player -- counts,
+-- distinct hands, distinct sessions -- and LIMIT cannot shorten an aggregate,
+-- so the whole table is walked whatever is being searched for. Grouping
+-- answers out of this index instead of the table: measured on a synthetic
+-- 112-recording, 27k-hand, 178k-seat database, queries.search_players('')
+-- 636ms -> 299ms and a typed search 320ms -> 140ms.
+CREATE INDEX IF NOT EXISTS ix_hp_player_hand
+    ON hand_players(player_id, hand_id, is_hero);
 
 CREATE TABLE IF NOT EXISTS actions (
     hand_id         TEXT NOT NULL REFERENCES hands(hand_id) ON DELETE CASCADE,

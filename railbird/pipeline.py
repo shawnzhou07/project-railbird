@@ -148,12 +148,18 @@ def _read_span(job):
     Must be module level so it can be pickled to a subprocess. The worker
     opens the video itself, so the parent never holds a raw frame and the
     child's OCR cache sees consecutive footage.
+
+    The parent's `VideoInfo` is handed over with the job. Without it every
+    span re-probed the file, and `probe` HASHES THE WHOLE RECORDING: one
+    span per 30s of footage means 120 full reads and SHA-256s of a
+    multi-gigabyte file per hour of footage, in the workers, competing with
+    the OCR they are there to do.
     """
-    path, fps, start, duration, base = job
+    path, fps, start, duration, base, info = job
     items: list = []
     stamps: list[int] = []
     for i, t_ms, buf in iter_frames(path, fps=fps, start=start,
-                                    duration=duration):
+                                    duration=duration, info=info):
         items.append((buf.copy(), base + i))
         stamps.append(t_ms)
     states = read_frames(items)
@@ -262,7 +268,7 @@ def read_states(path: str | Path, *, fps: float = INGEST_FPS, start: float = 0.0
 
         for s_start, s_dur, base in _spans(start, span, fps, workers):
             inflight.append(pool.submit(
-                _read_span, (str(path), fps, s_start, s_dur, base)))
+                _read_span, (str(path), fps, s_start, s_dur, base, info)))
             # Results are taken in submission order, so frames still come out
             # in video order however the workers interleave.
             if len(inflight) >= window:

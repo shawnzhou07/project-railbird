@@ -482,3 +482,44 @@ def test_the_bounded_best_score_agrees_with_a_plain_max():
         fast = R.best_similarity(one, against, t)
         slow = max(R.similarity(one, g) for g in against)
         assert fast == slow or (fast < t and slow < t), (one, against)
+
+
+def test_the_name_index_agrees_with_the_bound_it_replaces():
+    """`_NameIndex.candidates` is `_upper_bound`, computed all at once.
+
+    The greedy pass no longer walks the groups, so the array is the only
+    thing deciding which names are worth a `_ratio` call. It has to keep
+    exactly the names the one-at-a-time bound would have kept: a name it
+    drops is never compared, and a player split in two is not an error
+    anything downstream can see.
+    """
+    import random
+
+    from railbird.registry import _NameIndex, _fold, _upper_bound
+
+    rnd = random.Random(11)
+    alphabet = "abcdefgHIJK01_ Ä"
+    names = ["".join(rnd.choice(alphabet) for _ in range(rnd.randint(1, 14)))
+             for _ in range(400)]
+    index = _NameIndex()
+    for i, n in enumerate(names):
+        index.add(_fold(n), i)
+    for threshold in (0.0, 0.63, 0.9):
+        for query in names[:40] + ["", "zzzz", "abc"]:
+            folded = _fold(query)
+            want = [i for i, n in enumerate(names)
+                    if _upper_bound(folded, _fold(n), 0.0) > threshold]
+            assert index.candidates(folded, 0, threshold) == want
+
+
+def test_the_name_index_only_looks_at_names_added_since():
+    """A string asked twice rescans nothing it has already scanned."""
+    from railbird.registry import _NameIndex, _fold
+
+    index = _NameIndex()
+    for i, n in enumerate(["alice", "alicia", "bob"]):
+        index.add(_fold(n), i)
+    assert index.candidates("alice", 0, 0.63) == [0, 1]
+    assert index.candidates("alice", 2, 0.63) == []
+    index.add(_fold("alicee"), 3)
+    assert index.candidates("alice", 3, 0.63) == [3]

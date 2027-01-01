@@ -127,7 +127,7 @@ def _fake_read_span(job):
     import time
 
     from railbird.frame import FrameState
-    _path, fps, start, duration, base = job
+    _path, fps, start, duration, base, _info = job
     n = int(round(duration * fps))
     out = []
     for k in range(n):
@@ -247,3 +247,46 @@ def test_an_artifact_written_by_an_older_parser_still_replays():
     assert back.commitments.trusted is True
     assert back.commitments.seats[0].amount == 3.0
     assert not hasattr(back, "build_version")
+
+
+def test_a_span_worker_is_handed_the_video_info(monkeypatch):
+    """Every span job carries the parent's VideoInfo.
+
+    Without it `iter_frames` re-probes inside the worker, and `probe` reads
+    and SHA-256s the WHOLE file: one span per 30 seconds of footage turns a
+    3 GB recording into 120 full re-reads and hashes during the parse.
+    """
+    import concurrent.futures
+
+    import railbird.pipeline as P
+    from railbird.video import VideoInfo
+
+    info = VideoInfo(path="x.mov", width=8, height=8, fps=8.0, duration=4.0,
+                     sha256="ab" * 32)
+    seen = []
+
+    class _Pool:
+        def __init__(self, *a, **k):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def submit(self, fn, job):
+            seen.append(job)
+            fut = concurrent.futures.Future()
+            fut.set_result(_fake_read_span(job))
+            return fut
+
+    def _no_frames(*a, **k):
+        yield from ()
+
+    monkeypatch.setattr(P, "ProcessPoolExecutor", _Pool)
+    monkeypatch.setattr(P, "iter_frames", _no_frames)
+    list(P.read_states("x.mov", fps=8.0, duration=4.0, info=info, workers=2))
+    assert seen, "no span was submitted"
+    for job in seen:
+        assert job[-1] is not None and job[-1].sha256 == info.sha256

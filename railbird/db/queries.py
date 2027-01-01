@@ -370,8 +370,14 @@ def _ingest_state(r: dict) -> None:
                   else round(elapsed * (1 - done) / done))
 
 
-def sessions(conn: sqlite3.Connection) -> list[dict]:
+def sessions(conn: sqlite3.Connection,
+             video_id: str | None = None) -> list[dict]:
     """One row per recording, described as a SESSION rather than as a file.
+
+    `video_id` narrows it to one recording. The session page wants exactly
+    that, and asking for the whole list and throwing the rest away meant
+    every correlated count ran once per recording in the corpus: 83ms to
+    answer a question about one of them, growing with the corpus.
 
     A filename says nothing a player cares about. What identifies a session is
     when it was played, at what stakes, across how many tables, for how long --
@@ -417,7 +423,9 @@ def sessions(conn: sqlite3.Connection) -> list[dict]:
                     CAST(strftime('%s','now') - strftime('%s', v.heartbeat_at)
                          AS INTEGER) END AS since_beat_s
           FROM videos v
-      ORDER BY COALESCE(v.started_at, v.created_at) DESC, v.rowid DESC"""))
+         WHERE (:video IS NULL OR v.video_id = :video)
+      ORDER BY COALESCE(v.started_at, v.created_at) DESC, v.rowid DESC""",
+        {"video": video_id}))
     for r in rows:
         _ingest_state(r)
         total = r["hands"] or 0
@@ -442,7 +450,7 @@ def sessions(conn: sqlite3.Connection) -> list[dict]:
 
 
 def session(conn: sqlite3.Connection, video_id: str) -> dict | None:
-    rows = [r for r in sessions(conn) if r["video_id"] == video_id]
+    rows = sessions(conn, video_id)
     return rows[0] if rows else None
 
 

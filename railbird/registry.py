@@ -53,6 +53,8 @@ import functools
 import hashlib
 from dataclasses import dataclass, field
 
+import numpy as np
+
 from .model import Hand
 
 # Measured gap is 0.516 (highest different-player) to 0.750 (lowest same
@@ -280,6 +282,97 @@ def best_similarity(name: str, against, floor: float) -> float:
     return best
 
 
+class _NameIndex:
+    """Every distinct group name, in one array, so one string can be scored
+    against all of them at once.
+
+    THE REASON THIS EXISTS. The greedy pass asked, for every observation,
+    "how well does this name read like each group's?" -- and it asked it of
+    EVERY group, in Python, one at a time. That is the corpus times the
+    players: 160,000 observations against 2,177 groups is 350 million turns
+    of a loop, and caching the answer per (name, group) removed the
+    arithmetic but not the walk. Profiled here on a synthetic corpus, the
+    greedy pass was 40 of 45 seconds and `_reconcile` was 5 -- the opposite
+    of what the notes assumed.
+
+    What removes the walk is that the same two bounds `_upper_bound` uses are
+    pure arithmetic on lengths and character counts, so they can be computed
+    for every name at once. Names are appended and never change, so a string
+    that has already been scored only has to look at the names added since.
+
+    EXACT, not approximate. The prefilter keeps every name whose bound is
+    strictly above the threshold, which is a superset of the names
+    `best_similarity` would have looked at: a name it skipped had a bound at
+    or below the running floor, so its ratio cannot beat the best either way.
+    `_ratio` then decides, the same call on the same two folded strings.
+    """
+
+    def __init__(self) -> None:
+        self.names: list[str] = []        # folded, append-only
+        self.group: list[int] = []        # which group each name belongs to
+        self._col: dict[str, int] = {}
+        self._counts = np.zeros((0, 0), dtype=np.int32)
+        self._lens = np.zeros(0, dtype=np.int32)
+        self._pending: list[str] = []
+
+    def __len__(self) -> int:
+        return len(self.names)
+
+    def add(self, folded: str, group: int) -> None:
+        self.names.append(folded)
+        self.group.append(group)
+        self._pending.append(folded)
+
+    def _flush(self) -> None:
+        if not self._pending:
+            return
+        for name in self._pending:
+            for ch in name:
+                if ch not in self._col:
+                    self._col[ch] = len(self._col)
+        width = len(self._col)
+        rows = np.zeros((len(self._pending), width), dtype=np.int32)
+        for r, name in enumerate(self._pending):
+            for ch in name:
+                rows[r, self._col[ch]] += 1
+        if self._counts.shape[1] < width:
+            self._counts = np.pad(
+                self._counts,
+                ((0, 0), (0, width - self._counts.shape[1])))
+        self._counts = np.vstack([self._counts, rows]) if len(self._counts) \
+            else rows
+        self._lens = np.concatenate(
+            [self._lens, np.fromiter((len(n) for n in self._pending),
+                                     dtype=np.int32,
+                                     count=len(self._pending))])
+        self._pending = []
+
+    def candidates(self, folded: str, lo: int, threshold: float):
+        """Indices at or after `lo` whose upper bound beats `threshold`."""
+        self._flush()
+        if lo >= len(self.names):
+            return []
+        lens = self._lens[lo:]
+        total = lens + len(folded)
+        # difflib's real_quick_ratio: 2 * the shorter length / both lengths.
+        bound = 2.0 * np.minimum(lens, len(folded)) / total
+        live = np.flatnonzero(bound > threshold)
+        if not len(live):
+            return []
+        # difflib's quick_ratio: characters in common as multisets. Only
+        # computed where the cheap bound did not already settle it, which is
+        # the same order `_upper_bound` does it in and for the same reason.
+        vec = np.zeros(self._counts.shape[1], dtype=np.int32)
+        for ch in folded:
+            col = self._col.get(ch)
+            if col is not None:
+                vec[col] += 1
+        rows = self._counts[lo:][live]
+        shared = np.minimum(rows, vec).sum(axis=1)
+        keep = np.minimum(bound[live], 2.0 * shared / total[live]) > threshold
+        return (live[keep] + lo).tolist()
+
+
 def _at_least(a: str, b: str, threshold: float) -> bool:
     """Is `similarity(a, b)` at least `threshold`? Two cheap bounds first.
 
@@ -310,8 +403,7 @@ def _names_match(a: tuple[str, ...], b: tuple[str, ...],
     threshold. Only the comparison was ever wanted, so the first pair over the
     line now ends it.
     """
-    return any(_at_least(_fold(x), _fold(y), threshold)
-               for x in a for y in b)
+    return any(_at_least(x, y, threshold) for x in a for y in b)
 
 
 @dataclass
@@ -325,7 +417,11 @@ class _Facts:
     of times to answer the same question.
     """
 
-    names: tuple[str, ...]              # distinct consensus strings, in order
+    # Distinct consensus strings, in order, ALREADY CASEFOLDED: `_at_least`
+    # requires that, and folding inside the cross product meant one cache
+    # lookup per name per pair -- 4.8 million of them on a 800-player
+    # synthetic corpus, for a few thousand distinct strings.
+    names: tuple[str, ...]
     seats_by_hand: dict                 # hand_id -> {seat}
     session_seats: dict                 # session -> Counter(seat -> hands)
 
@@ -334,7 +430,9 @@ def _facts(group: list) -> _Facts:
     seats_by_hand: dict = {}
     for o in group:
         seats_by_hand.setdefault(o.hand_id, set()).add(o.seat)
-    return _Facts(names=_consensus_set(group), seats_by_hand=seats_by_hand,
+    return _Facts(names=tuple(dict.fromkeys(
+                      _fold(n) for n in _consensus_set(group))),
+                  seats_by_hand=seats_by_hand,
                   session_seats=_session_seats(group))
 
 
@@ -508,54 +606,66 @@ def resolve(observations: list[Observation], *,
     groups: list[list[Observation]] = []
     hero_group: list[Observation] = []
 
-    # Three indexes maintained alongside `groups`, all derived from it, so the
-    # inner loop stops rescanning every member of every group for every
-    # observation. `names` holds each group's DISTINCT consensus strings;
-    # `blocked` maps each session the group occupies to the seats it holds
-    # there, which is what the veto below actually asks -- a flat set of
-    # (session, seat) pairs made the veto a SEARCH whose cost grew with the
-    # group's own size, and a group is every hand a regular was ever seen in.
-    #
-    # `scores` is the third, and the one the greedy pass needed: the score
-    # between one name and one group is a pure function of the two, and the
-    # OCR error is systematic per seat (see the reads above), so a seat-session
-    # reads as a handful of distinct strings over hundreds of hands and nearly
-    # every observation asks a question already answered. `version` counts the
-    # strings a group holds, so an entry computed before the group grew is
-    # recognised as stale instead of being invalidated by sweeping the cache.
+    # Two indexes maintained alongside `groups`, both derived from it.
+    # `names` holds each group's DISTINCT consensus strings; `blocked` maps
+    # each session the group occupies to the seats it holds there, which is
+    # what the veto below actually asks -- a flat set of (session, seat)
+    # pairs made the veto a SEARCH whose cost grew with the group's own
+    # size, and a group is every hand a regular was ever seen in.
     names: list[dict[str, None]] = []
     blocked: list[dict[str, set]] = []
-    scores: dict[tuple[str, int], tuple[int, float]] = {}
-    version: list[int] = []
+    # One array of every group name (see _NameIndex), plus, per distinct
+    # consensus string, the groups it could join and how well it reads like
+    # each -- and how far down the array that answer is up to date. A string
+    # asked twice only looks at the names added in between, which is what
+    # takes the corpus-by-players walk out of the pass.
+    index = _NameIndex()
+    cands: dict[str, dict[int, float]] = {}
+    marks: dict[str, int] = {}
+
+    def _scored(consensus: str) -> dict[int, float]:
+        seen = cands.get(consensus)
+        if seen is None:
+            seen = cands[consensus] = {}
+        lo = marks.get(consensus, 0)
+        if lo < len(index):
+            folded = _fold(consensus)
+            for k in index.candidates(folded, lo, threshold):
+                score = _ratio(folded, index.names[k])
+                if score >= threshold:
+                    g = index.group[k]
+                    if score > seen.get(g, 0.0):
+                        seen[g] = score
+            marks[consensus] = len(index)
+        return seen
 
     for obs in observations:
         if obs.is_hero:
             hero_group.append(obs)
             continue
-        best, best_score, best_i = None, threshold, None
-        for i, group in enumerate(groups):
+        best_score, best_i = threshold, None
+        for i, score in _scored(obs.consensus).items():
             # Someone else at that table at that time: the group holds the
             # same session at a DIFFERENT seat.
             seats = blocked[i].get(obs.table_session_id)
             if seats and seats != {obs.seat}:
                 continue
-            hit = scores.get((obs.consensus, i))
-            if hit is not None and hit[0] == version[i]:
-                score = hit[1]
-            else:
-                score = best_similarity(obs.consensus, names[i], threshold)
-                scores[(obs.consensus, i)] = (version[i], score)
-            if score >= best_score:
-                best, best_score, best_i = group, score, i
-        if best is None:
+            # The old walk went through the groups in order and took the
+            # best with `>=`, so the LAST group holding the best score won.
+            # Kept, because the clustering's output is compared run to run.
+            if score > best_score or (score == best_score
+                                      and (best_i is None or i > best_i)):
+                best_score, best_i = score, i
+        if best_i is None:
+            index.add(_fold(obs.consensus), len(groups))
             groups.append([obs])
             names.append({obs.consensus: None})
-            version.append(1)
             blocked.append({obs.table_session_id: {obs.seat}})
         else:
-            best.append(obs)
-            names[best_i].setdefault(obs.consensus, None)
-            version[best_i] = len(names[best_i])
+            groups[best_i].append(obs)
+            if obs.consensus not in names[best_i]:
+                names[best_i][obs.consensus] = None
+                index.add(_fold(obs.consensus), best_i)
             blocked[best_i].setdefault(obs.table_session_id,
                                        set()).add(obs.seat)
 
