@@ -1326,3 +1326,23 @@ def test_stat_hands_lists_the_hands_behind_a_number():
     assert client.get("/api/stat-hands/nosuchstat").status_code == 404
     assert client.get("/api/stat-hands/vpip?position=x").status_code == 400
     print("stat hands               ok (list agrees with the number)")
+
+
+def test_one_session_is_not_the_whole_list(tmp_path):
+    """queries.session asks about ONE recording.
+
+    It used to build the entire sessions list -- five correlated counts per
+    recording, plus three queries each in Python -- and throw away every row
+    but one, so opening a session page cost the whole corpus.
+    """
+    from railbird.db import load as dbload, queries
+
+    conn = dbload.connect(str(tmp_path / "t.db"))
+    for v in ("aaa", "bbb"):
+        conn.execute("INSERT INTO videos (video_id, path) VALUES (?, ?)",
+                     (v, f"/x/{v}.mov"))
+    conn.commit()
+    assert queries.session(conn, "aaa")["video_id"] == "aaa"
+    assert queries.session(conn, "zzz") is None
+    assert len(queries.sessions(conn)) == 2
+    assert len(queries.sessions(conn, "bbb")) == 1

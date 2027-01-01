@@ -231,3 +231,24 @@ def test_identity_off_skips_the_corpus_pass_entirely(monkeypatch, capsys):
     assert passes == [], "identity is off; nothing should resolve"
     assert all(kw["link_players"] is False for _v, kw in calls), calls
     print("--no-link                ok (no corpus pass at all)")
+
+
+def test_the_phase_clock_splits_a_parse_by_phase():
+    """Phases are timed separately, and a ticking phase counts once.
+
+    The evidence pass reports its own progress through the same callback
+    ("saving evidence crops (3/40)"), so without cutting the bracket off
+    every tick would open a new phase and the report would be a list of
+    forty one-second entries instead of one.
+    """
+    from railbird import cli
+
+    written = []
+    clock = cli._PhaseClock(write=written.append)
+    clock("reading frames")
+    clock("saving evidence crops (1/3)")
+    clock("saving evidence crops (2/3)")
+    clock("saving evidence crops (3/3)")
+    names = [n for n, _t in clock.report()]
+    assert names == ["reading frames", "saving evidence crops"]
+    assert len(written) == 4, "every call still reaches the terminal"

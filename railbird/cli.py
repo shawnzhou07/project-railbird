@@ -62,8 +62,66 @@ def cmd_probe(args) -> int:
     return 0
 
 
+class _PhaseClock:
+    """Time each phase of a parse, so the ingest cost can be split up.
+
+    Ingest speed is the project's first priority and the only number anyone
+    has for it is the whole parse. Reading frames is one of five phases --
+    tracking, identity, the evidence pass (which re-decodes the video) and
+    the artifact write follow it -- and none of them had ever been timed
+    separately, so every speed argument has been about the one phase that was
+    visible. This costs a clock read per phase change.
+
+    Phases repeat their name with a counter in brackets while they run
+    ("saving evidence crops (3/40)"), so the name is cut at the bracket and
+    the time accumulates against the phase, not against each tick of it.
+    """
+
+    def __init__(self, write=None):
+        self._write = write if write is not None else (
+            lambda name: sys.stderr.write(f"\n{name}\n"))
+        self._elapsed: dict[str, float] = {}
+        self._order: list[str] = []
+        self._current: str | None = None
+        self._since = time.monotonic()
+
+    def __call__(self, name: str) -> None:
+        self._write(name)
+        short = name.split(" (")[0]
+        if short == self._current:
+            return
+        self._close()
+        self._current = short
+        if short not in self._elapsed:
+            self._elapsed[short] = 0.0
+            self._order.append(short)
+
+    def _close(self) -> None:
+        now = time.monotonic()
+        if self._current is not None:
+            self._elapsed[self._current] += now - self._since
+        self._since = now
+
+    def report(self) -> list[tuple[str, float]]:
+        self._close()
+        self._current = None
+        return [(n, self._elapsed[n]) for n in self._order]
+
+    def print_report(self, out=None) -> None:
+        rows = self.report()
+        total = sum(t for _n, t in rows)
+        if not rows or total <= 0:
+            return
+        out = out or sys.stdout
+        print("timing    %.0fs total" % total, file=out)
+        for name, t in rows:
+            print("            %-24s %6.0fs  %3.0f%%"
+                  % (name, t, 100 * t / total), file=out)
+
+
 def cmd_parse(args) -> int:
     started = time.monotonic()
+    clock = _PhaseClock()
     out = Path(args.out) if args.out else None
     # Videos get deleted; crops are the only way to audit a parse afterwards.
     evidence_dir = None if args.no_evidence else (
@@ -72,7 +130,7 @@ def cmd_parse(args) -> int:
                    duration=args.duration, on_progress=_progress(started),
                    workers=args.workers, link_players=not args.no_link,
                    evidence_dir=evidence_dir, resume=args.resume,
-                   on_phase=lambda name: sys.stderr.write(f"\n{name}\n"))
+                   on_phase=clock)
     sys.stderr.write("\n")
 
     counts = result.validity_counts
@@ -106,6 +164,7 @@ def cmd_parse(args) -> int:
         print("players   identity resolution off")
     if evidence_dir is not None:
         print("evidence  %d crops in %s" % (result.evidence_kept, evidence_dir))
+    clock.print_report()
     if out:
         print("wrote     %s" % out)
         if args.db:
@@ -311,6 +370,8 @@ def cmd_ingest(args) -> int:
         # running -- jobs.run writes the reason on the row and returns -- so
         # fifty recordings do not come down with one unreadable file.
         started = time.monotonic()
+        clock = _PhaseClock(
+            write=lambda name: sys.stderr.write(f"\n  {name}\n"))
         # Across processes, not just across this one's threads: two ingests
         # over the same folder oversubscribe the cores and rebuild the same
         # SQLite file underneath each other, and that has happened.
@@ -320,8 +381,9 @@ def cmd_ingest(args) -> int:
                      link_players=link, resume=not args.restart,
                      reload_corpus=False,
                      echo_progress=_progress(started),
-                     echo_phase=lambda name: sys.stderr.write(f"\n  {name}\n"))
+                     echo_phase=clock)
         sys.stderr.write("\n")
+        clock.print_report()
         row = _video_row(paths.db, video_id)
         print(f"  {row['status']}" + (f": {row['error']}" if row["error"] else ""))
         if row["status"] == "done":
