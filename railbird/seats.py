@@ -266,7 +266,19 @@ DEALER_ASPECT_MIN, DEALER_ASPECT_MAX = 0.6, 1.6
 DEALER_FILL_MIN = 0.5
 DEALER_INK_MAX = 90          # grayscale level below which a pixel is "ink"
 DEALER_GLYPH = 24            # template is DEALER_GLYPH square
-DEALER_ACCEPT = 0.15
+# The gap above was measured on 2x footage, and the D's own score moves with
+# the capture while the impostors' does not. A 1x window draws the disc 7-21px
+# across, so `_disc_ink` upscales it to the 24px template instead of shrinking
+# it, and the fit loosens by a fixed amount -- the same scale mis-fit that made
+# every hero card rank score 0.222 against cards.MATCH_ACCEPT.
+#
+# Re-measured over two 1x recordings, ~3,100 windows, best candidate in each:
+# the D scores 0.11-0.18 and nothing else gets under 0.23. Every miss on those
+# clips was a real button, visible on screen and boxed by the shape gates,
+# scoring 0.16 (299), 0.18 (121) or 0.17 (9) against an accept of 0.15 -- the
+# threshold was inside the D's own spread rather than in the gap. 0.20 puts it
+# back in the gap, which is now 0.20-0.23.
+DEALER_ACCEPT = 0.20
 
 # --- Seat layouts -------------------------------------------------------------
 # Calibrated from this corpus: every table observed (Purple 01/08/17/27/31) uses

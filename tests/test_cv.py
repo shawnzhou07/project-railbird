@@ -956,3 +956,53 @@ def test_a_board_sliding_up_at_showdown_is_not_the_top_seats_hand():
     board, hole = split_cards(pair, chairs)
     assert list(hole) == [4], (board, hole)
     print("showdown drift           ok (the board is not the top seats' hand)")
+
+
+def test_the_dealer_button_is_read_on_a_small_capture():
+    """The D's own score moves with the capture; the impostors' does not.
+
+    `DEALER_ACCEPT` was put at 0.15 from 2x footage, where a D scored
+    0.000-0.084 and everything else 0.214-0.299. A 1x window draws the disc
+    7-21px across, so the match upscales it to the 24px template instead of
+    shrinking it and the fit loosens by a fixed amount -- the same mis-fit that
+    made every hero card rank score 0.222 against cards.MATCH_ACCEPT.
+
+    Re-measured over two 1x recordings and ~3,100 windows: the D scores
+    0.11-0.18 and nothing else gets under 0.23, so 0.15 sat inside the D's own
+    spread. Every miss was a real button, on screen and through the shape
+    gates, scoring 0.16, 0.17 or 0.18.
+
+    This draws the template's own D at both scales on a yellow disc and asks
+    for it at each. The 2x case must keep working; the 1x case is the fix.
+    """
+    import cv2
+    import numpy as np
+    from railbird.seats import DEALER_YELLOW, dealer_template, find_dealer
+
+    tpl = (dealer_template() * 255).astype(np.uint8)
+    lo = DEALER_YELLOW[0][0]
+    yellow = cv2.cvtColor(np.uint8([[[(lo[0] + 35) // 2, 200, 220]]]),
+                          cv2.COLOR_HSV2BGR)[0, 0]
+
+    def window(ww, wh, disc):
+        win = np.full((wh, ww, 3), (40, 70, 40), np.uint8)
+        d = cv2.resize(tpl, (disc, disc), interpolation=cv2.INTER_AREA)
+        x, y = int(0.3 * ww), int(0.4 * wh)
+        patch = np.full((disc, disc, 3), yellow, np.uint8)
+        patch[d > 110] = (20, 20, 20)                    # the dark D
+        # The capture is not lossless, and that is the whole point: the same
+        # softening costs a 26px disc almost nothing (0.079) and a 14px one
+        # enough to cross 0.15 (0.168), because the small disc has fewer
+        # pixels to carry the shape.
+        win[y:y + disc, x:x + disc] = cv2.GaussianBlur(patch, (3, 3), 1.2)
+        return win
+
+    # 2x: a 1166px window draws the disc about 26px across.
+    got = find_dealer(window(1166, 860, 26))
+    assert got is not None, "the 2x button must still read"
+    # 1x: a 612px window draws it about 14px across, which upscales to the
+    # template and fits less well for no reason but its size.
+    got = find_dealer(window(612, 461, 14))
+    assert got is not None, "the 1x button is the one that was being lost"
+    assert 0.25 < got[0][0] < 0.35, got
+    print("dealer button at 1x      ok (read at both capture scales)")
