@@ -5544,3 +5544,81 @@ The one already visible from the code: `evidence.collect` re-decodes the
 recording from the start, single process, and decoding a 2346×1736 file at
 8 fps measured here at 8.7x realtime — about seven minutes per hour of
 footage, spent on crops.
+
+## 59. The evidence pass decoded the whole recording whatever it wanted (2027-01-01)
+
+The second pass that saves cropped source regions re-opened the video and
+read it from the start to the last frame anyone asked for, in one process,
+piping every sampled frame to Python and discarding most of them. Measured
+in a container on a 2346x1736 H.264 file: decoding at 8 fps runs at 8.7x
+realtime, 11.15 of those 13.78 seconds being the decode itself. That is
+about seven minutes per hour of footage, spent again, for crops.
+
+The old docstring defended it: "seeking repeatedly into a long recording
+costs more than reading through it once". MEASURED, on a file with an 8s
+keyframe interval: reading through costs 99ms per second of footage and a
+seek costs 430ms. So the claim is true and the conclusion does not follow --
+the break-even is about four seconds of footage, and whether the wanted
+frames are closer together than that depends on the recording, not on the
+argument.
+
+They are usually not. `plan` takes at most `PER_HAND = 8` crops per hand and
+prefers the EARLIEST frame that shows the problem, so a hand whose seat
+reads badly all the way through contributes ONE frame out of its forty.
+
+### What it does now
+
+`video.keyframe_interval` reads the median gap between keyframes from packet
+flags over the first two minutes -- headers only, nothing decoded, so it
+costs the same on a three-hour file. `evidence._plan_reads` groups the wanted
+frames into spans, joins any two less than one keyframe interval apart, and
+then compares the two plans by how many frames each decodes. The single pass
+wins ties and wins outright whenever the wants are dense, which is the case
+the old code was right about. An unreadable keyframe spacing falls back to
+the single pass.
+
+Whatever plan is chosen, the spans are then cut across the same worker count
+the frame pass uses, because one ffmpeg threads its own decode but not the
+whole machine -- 3.4 threads of it on the container measured here, which is
+why no parallel gain is visible on four cores and why one is expected on ten.
+
+### Identical pixels, and that is the whole safety of it
+
+A frame reached by a seek is the frame a single pass gives: verified by
+digest at four offsets, and pinned by a test that cuts the same boxes out of
+a sequential read and compares the written PNGs byte for byte. An
+end-to-end comparison against the code this replaces, over a synthetic
+recording at four want densities with three workers, matched every crop and
+every `Evidence` row, in the same order:
+
+        wants   spans     before      after
+            8       4     11.80s      3.98s    3.0x
+           40       1     14.18s     14.51s    1.0x
+          150       1     15.93s     15.10s    1.1x
+          400       1     14.75s     14.91s    1.0x
+
+Uniformly scattered wants are the worst case for this: real ones cluster,
+up to eight to a hand, which makes the spans fewer and longer. What the
+table shows is that the planner does not lose when it cannot win.
+
+### A broken pipe is this side hanging up
+
+Every span stops as soon as it has its crops, which leaves ffmpeg writing
+into a pipe nobody is reading. It reports a broken pipe and a failed
+trailer, and `iter_frames` raised that out of its `finally` -- so it
+surfaced during garbage collection as a page of "Exception ignored in:
+<generator object iter_frames>" over a parse that was perfectly fine. The
+error is now only raised when the caller read to the end.
+
+### What is still open, and what it would take
+
+The principled fix is to cut the candidate crops during the FIRST pass and
+never decode twice: `_seat_wants`' test (name unread, stack unread) is known
+at frame-read time, and only the per-hand filter needs the tracker. Not
+built, for two reasons. Holding the candidates costs about 1 GB an hour of
+footage, so they would have to go to a temp directory -- ~200,000 small
+PNGs a recording -- and a RESUMED parse has no pixels for the frames it took
+from the notes, so the decode pass has to stay as a fallback anyway.
+
+To price any of this, run one recording with the phase clock from 58 and
+read the `timing` block, then run it again with `--no-evidence`.

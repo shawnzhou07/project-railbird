@@ -379,6 +379,7 @@ def parse(path: str | Path, *, out: str | Path | None = None,
         phase("saving evidence crops")
         kept = collect_evidence(
             path, hands, states, evidence_dir, fps=fps, start=start, info=info,
+            workers=workers,
             on_progress=lambda d, t: phase(f"saving evidence crops ({d}/{t})"))
     if out is not None:
         phase("writing artifact")

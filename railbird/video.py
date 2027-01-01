@@ -308,6 +308,47 @@ def check_complete(path: str | Path, info: "VideoInfo | None" = None,
         f"is there.")
 
 
+def keyframe_interval(path: str | Path, info: "VideoInfo | None" = None,
+                      *, window_s: float = 120.0) -> float | None:
+    """Median seconds between keyframes, or None when it cannot be read.
+
+    What it is FOR: deciding whether to seek. Seeking into H.264 is not free
+    -- ffmpeg lands on the keyframe at or before the target and decodes
+    forward from there -- so a seek costs about as much as reading through a
+    keyframe interval of footage, and skipping a gap SHORTER than that costs
+    more than reading it. `evidence.capture` uses this as its break-even.
+
+    One ffprobe over the first `window_s`, packet headers only, nothing
+    decoded, so it costs the same on a three-hour recording as on a short
+    one. Screen recordings are encoded at a constant interval, so the first
+    window speaks for the file.
+    """
+    p = _safe_path(path)
+    info = info or probe(p)
+    out = subprocess.run(
+        [_require("ffprobe"), "-v", "error", "-select_streams", "v:0",
+         "-read_intervals", f"%+{window_s:.3f}",
+         "-show_entries", "packet=pts_time,flags", "-of", "csv=p=0", str(p)],
+        capture_output=True, check=False,
+    )
+    if out.returncode != 0:
+        return None
+    keys = []
+    for line in out.stdout.decode("utf-8", "replace").splitlines():
+        t, _, flags = line.partition(",")
+        if "K" not in flags:
+            continue
+        try:
+            keys.append(float(t))
+        except ValueError:
+            continue
+    if len(keys) < 2:
+        return None
+    keys.sort()
+    gaps = sorted(b - a for a, b in zip(keys, keys[1:]))
+    return gaps[len(gaps) // 2] or None
+
+
 def iter_frames(path: str | Path, *, fps: float = INGEST_FPS, start: float = 0.0,
                 duration: float | None = None,
                 info: VideoInfo | None = None,
@@ -339,11 +380,21 @@ def iter_frames(path: str | Path, *, fps: float = INGEST_FPS, start: float = 0.0
     frame_bytes = info.width * info.height * 3
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     assert proc.stdout is not None
+    # Whether the caller read to the end. A caller that stops early -- which
+    # `evidence.capture` does on every span, once it has the crops it came
+    # for -- leaves ffmpeg writing into a pipe nobody is reading, and ffmpeg
+    # then reports a broken pipe and a failed trailer. That is this side
+    # hanging up, not a bad file, and raising it from the generator's
+    # `finally` meant it surfaced during garbage collection as a page of
+    # "Exception ignored in: <generator object iter_frames>" with a real
+    # parse carrying on underneath it.
+    drained = False
     try:
         i = 0
         while True:
             buf = proc.stdout.read(frame_bytes)
             if not buf:
+                drained = True
                 break
             if len(buf) < frame_bytes:
                 raise VideoError(
@@ -357,6 +408,8 @@ def iter_frames(path: str | Path, *, fps: float = INGEST_FPS, start: float = 0.0
         err = proc.stderr.read().decode("utf-8", "replace").strip() if proc.stderr else ""
         if proc.stderr:
             proc.stderr.close()
+        if not drained:
+            proc.terminate()
         code = proc.wait()
-        if code not in (0, 255) and err:
+        if drained and code not in (0, 255) and err:
             raise VideoError(err)
