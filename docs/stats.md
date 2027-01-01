@@ -5844,3 +5844,41 @@ The top five sole reasons a hand counts in no statistic, over the same
 Three of those five have measured fixes that can only land on the corpus by
 parsing the footage again. Nothing else in the list is larger than what a
 rebuild can already reach.
+
+## 63. The button audit's big steps are not a gap (2027-01-01)
+
+`button read as seat N, which is not one seat on` is the top of the
+sole-reason ranking after 62, at 2,327 hands. Re-censused over all 112
+artifacts (`scripts/button_census.py`), 5,961 hands of 26,223 are refused:
+
+    all neutral     3,546 (59.5%)
+    contradict      1,805 (30.3%)
+    incomparable      610 (10.2%)
+
+    steps over the union, 4 means 4 or more
+    step 0  1,968   step 1  753   step 2  1,554   step 3  752   step 4+ 3,282
+
+3,282 pair-steps of four or more is the striking number. No player shortage
+moves a disc four occupied seats, so either the read is wrong or the two
+records are not consecutive hands -- hands the tracker never built would sit
+between them, and over one hand of absence the disc advances twice.
+
+### 63.1 Measured and REFUTED: there are no missing hands
+`ab-fixes/probes/button_gap.py` measures, for every all-neutral refusal, the
+frame gap between the earlier record's end and the later one's start against
+that session's own median hand length. Over a 25-artifact subset, 3,788
+hands, 748 refused, 690 comparable pairs with a step of two or more:
+
+    step 2   219 pairs      step 3    89      step 4    92      step 5+  290
+    hands that would fit in the gap: median 0, p90 0, MAX 0, at every step
+
+Every pair is contiguous. Not one gap in 690 is as long as a hand. The
+records are adjacent in play, not merely adjacent in the list, so the
+absence theory is dead -- do not build a gap-aware audit.
+
+What that leaves is the read: between two contiguous records, a disc that
+moved five occupied seats means one of the two button seats was misread.
+290 of 690 are that shape, which is close to a uniform draw over a nine-seat
+ring. So the largest remaining flag is mostly a READ fault after all, and it
+needs the footage -- which is where 59 already moved `button seat never
+read` from 13 hands to 1 on the A/B clips.
