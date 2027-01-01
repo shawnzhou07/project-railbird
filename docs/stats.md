@@ -5781,3 +5781,66 @@ not a lever, and `seats present but unreadable` is still not explained:
 2.5% of hand-seats never give a name and 19 of 21 of those sat on a plate
 that was never lit, which is an empty chair being counted as a seat, not an
 OCR failure. That is where to look next -- `plate_lit`, not the name gate.
+
+## 62. A chair that declined the deal was voiding whole hands (2027-01-01)
+
+Section 61 could not explain `seats present but unreadable`, third on the
+corpus ranking at 835 sole-reason hands, and ruled out both the brightness
+gate (61.1) and the hero mask (61.4). The answer was not in the reading at
+all. Characterised over the four A/B clips, of the 11 hand-seats with no
+name:
+
+    dealt_in   has_cards   stack read   seats
+      False      False        yes          8
+      None       False        yes/no       2
+      True       True         yes          1
+
+Ten of eleven were never dealt a card, and eight of those were WATCHED
+declining the deal -- a player waiting for the blinds, or sitting out,
+whose plate read its stack cleanly and was simply never lit. Such a seat
+puts no money in, takes no action, wins no pot and appears in no
+denominator of any statistic. Whether its name read is not a fact about the
+hand, and the rule was voiding the whole hand -- every other player's money
+and position with it -- over a name nothing needed.
+
+`dealt_in is False` is knowledge, not a gap. That is the same distinction
+the "plate never read" fault beside it already draws, and only the watched
+decline is dropped: a plate nothing ever judged still flags, because then
+we do not know whether they were in.
+
+### 62.1 Measured, by replaying the stored notes
+Four clips, 101 hands:
+
+                                        parent      gated
+    clean                                  24         26
+    seats present but unreadable           10          6
+      ... where it is the SOLE reason       2          0
+
+And the whole corpus, 112 artifacts replayed from `out/*.notes.jsonl.gz`:
+
+                                        parent      gated
+    hands                               25,361     25,361
+    clean                                4,703      5,284
+    clean rate                            18.5%      20.8%
+    unreadable seats, SOLE reason           835        254
+
+581 hands, and no video: this is a tracker rule, so a `pipeline.rebuild`
+lands it. It is the first of the read-fault ranking's top five that did not
+need a re-parse, and the reason is that it was never a read fault.
+
+The residue of 254 is the other two shapes in the table above -- a plate
+nothing judged, and the one seat that really was dealt in and never read.
+
+### 62.2 The ranking after it
+The top five sole reasons a hand counts in no statistic, over the same
+25,361 hands, now read:
+
+    button not one seat on from its neighbours     2,327   needs a re-parse, partly
+    only one of two hole cards read                1,765   FIXED (57), needs a re-parse
+    button seat never read                         1,140   FIXED (59), needs a re-parse
+    board shows N cards, which no street deals       608   FIXED (57), needs a re-parse
+    hand begins before the observed span              583   rebuildable
+
+Three of those five have measured fixes that can only land on the corpus by
+parsing the footage again. Nothing else in the list is larger than what a
+rebuild can already reach.
