@@ -5685,3 +5685,99 @@ from the notes, so the decode pass has to stay as a fallback anyway.
 
 To price any of this, run one recording with the phase clock from 58 and
 read the `timing` block, then run it again with `--no-evidence`.
+
+## 61. A seat wrongly called hero loses its name (2027-01-01)
+
+Third on the corpus ranking of sole reasons a hand is flagged, behind the
+button and the half-read hole cards, is `seats present but unreadable` --
+835 hands where fixing nothing else would make the hand clean, 4,808 hands
+carrying it at all.
+
+### 61.1 It is not a brightness gate
+The obvious reading is that the opponent name gate (`NAME_V_MIN = 90`) is
+set too bright for a 1x capture, exactly as the white card and chip gates
+were (57). Swept on the four A/B clips, it is not:
+
+    NAME_V_MIN    lit plates read    dim plates read
+      90 (now)         97.4%              83.3%
+      70               88.9%              79.9%
+      55               88.6%              75.9%
+      45               78.8%              70.7%
+
+Every lower floor is strictly worse, on dim plates as much as lit ones:
+below 90 the plate's own background joins the mask and the connected
+components stop being glyphs. Do not sweep this again.
+
+A census of the same arm says the fault is rarer per seat than it looks:
+21 of 844 hand-seats (2.5%) never give a name in any frame, and 19 of the
+21 sat on a plate that was never lit -- an empty chair, not a read failure.
+What flags the hand is the OTHER half, a seat that reads on most frames and
+not on the ones that matter.
+
+### 61.2 The hero vote is wrong about 1 read in 12
+Measured over 20,219 window reads of the 1x recordings:
+
+    reads reporting exactly one hero    16,240
+    reads reporting TWO hero seats       1,744
+    reads reporting none                 2,235
+
+`tracker._hero_seat` votes across every frame of a hand, so the hand's hero
+is safe. The name is not. A seat called hero has its name read with the
+orange ink mask (`HERO_INK_LO`), and on a seat that is merely ringed or
+glowing that mask returns the glow and not the glyphs: one component the
+full width of the plate, which the chrome filter drops, so `_name_ink`
+returns None and no crop ever reaches tesseract. That failure mode was
+already written down beside `HERO_CENTRE` for the acting seat; what was not
+known is how often it fires. Over 152,999 seat readings:
+
+    plain seat read      132,885      named  124,821   93.9%
+    true hero read        17,708      named   17,580   99.3%
+    FALSE hero read        2,414      named    1,704   70.6%
+
+The 29.4% gap is about 710 name readings thrown away on this slice alone.
+
+### 61.3 The fix reads the crop twice, and does not touch the vote
+Tightening the 1x hero thresholds was the obvious move and is the wrong
+one: the same sweep that set them (the table beside `HERO_LO_SMALL`) says
+1x already finds no hero at all in 4 windows of 20, so tightening trades
+1,744 double reads for more of the 2,235 blind ones, and a true hero read
+is named 99.3% of the time -- there is nothing to win on that side and a
+hero seat to lose.
+
+So `plan_seats` now falls back: when the orange mask finds nothing
+name-shaped, the crop is read again with the ordinary desaturated gate. A
+real hero never reaches that line, because the orange mask works on a real
+hero, so the fallback costs nothing where the vote was right. `is_hero` is
+not changed by it, deliberately -- the hero vote is a separate question and
+this is only about which mask reads the glyphs.
+
+`tests/test_cv.py::test_a_seat_wrongly_called_hero_still_gives_up_its_name`
+paints a white name under a gold glow at 1x geometry: the hero test fires
+at 0.77 against a floor of 0.03, the orange mask returns None, and the
+parent sends zero crops to OCR where the fix sends one and reads the name
+back.
+
+### 61.4 Measured on footage: right, and nearly worthless
+Four clips, parsed from video against the same parent as 57-60:
+
+                                        parent (59/60)   + fallback
+    hand records                               101            101
+    clean                                       24             24
+    hand-seats with a name                  787/799        788/799
+    distinct names read                         255            256
+    mean name confidence                      0.794          0.792
+    seats present but unreadable (hands)         11             10
+
+One seat. The frame-level gap is real -- 710 readings -- but it is
+REDUNDANT: `registry`'s per-seat consensus votes a name across every frame
+the seat is held, so losing the reads on the frames where the hero vote
+misfired costs the hand nothing as long as one frame got it. The fault it
+was meant to attack is a seat that reads on MOST frames and not the ones
+that matter, and this was not it.
+
+Kept anyway, because it is free, it cannot lose a name it would otherwise
+have read, and it removes a known wrong-mask path from the code. But it is
+not a lever, and `seats present but unreadable` is still not explained:
+2.5% of hand-seats never give a name and 19 of 21 of those sat on a plate
+that was never lit, which is an empty chair being counted as a seat, not an
+OCR failure. That is where to look next -- `plate_lit`, not the name gate.
