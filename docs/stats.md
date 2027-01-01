@@ -5448,3 +5448,67 @@ yet -- `split_cards` gives a run of more than two cards to the board wherever
 it sits, so a seat's own pair plus one stray grouped with it puts a player's
 card on the board. It is 74 of 32,247 board readings, and it was 86 before
 any of this work.
+
+## 58. The dealer button was being refused at 0.16 (2027-01-01)
+
+Ranked over the WHOLE corpus rather than the four test clips -- `clean_census`
+replaying all 112 stored notes through current code, 25,361 hands, 4,703 clean
+(18.5%) -- the top fault by sole reason is the button:
+
+```
+  button not one seat on            5957 hands   sole 2079   [position]
+  only one of two hole cards read   5402        sole 1671   [cards]
+  seats present but unreadable      4808        sole  835   [identity]
+  hand begins before the span       4429        sole  583   [actions]
+  button seat never read            3960        sole  884   [actions]
+  board shows N cards               3783        sole  541   [actions]
+```
+
+**The four clips rank differently and should not be trusted for this.** They
+hold 44 table SESSIONS for 107 hands -- 2.4 hands a session -- so 69 of 107
+hands are first or last in their session and the two session-edge flags top
+that ranking by an artefact of clip length (docs/stats.md 40). The corpus
+ranking above is the one to work from; the clips are for A/B only.
+
+### 58.1 Every miss was a button, on screen, scoring 0.16
+`find_dealer` masks the yellow disc, gates it on size and shape, and matches
+the dark 'D' against a 24px template at `DEALER_ACCEPT = 0.15`. That number
+came with its own measurement: "over 240 window-frames, 465 candidate blobs, a
+D scores 0.000-0.084 and everything else 0.214-0.299" -- a wide empty gap.
+
+It was measured on 2x footage, and only one side of the gap moves with the
+capture. A 1x window draws the disc 7-21px across, so `_disc_ink` UPSCALES it
+to the 24px template instead of shrinking it and the fit loosens by a fixed
+amount, exactly as a board-harvested card template under-fits a hero corner
+(docs/stats.md, cards.py). Over two 1x recordings and ~3,100 windows, best
+candidate in each:
+
+```
+  the D            0.11 (919)  0.12 (711)  0.13 (527)  0.14 (199)
+                   0.16 (299)  0.17   (9)  0.18 (121)
+  everything else  nothing under 0.23; the mass is at 0.28-0.29
+```
+
+So 0.15 was not in the gap, it was inside the D's own spread. Every single
+miss on those clips -- 514 of 514 -- was a real button, visible on screen and
+through the shape gates, scoring 0.16, 0.17 or 0.18. `DEALER_ACCEPT` is 0.20,
+which is in the gap that now exists, 0.20 to 0.23.
+
+### 58.2 A/B, the same four recordings
+```
+                                    radius   + dealer
+  dealer button seen            86.3%        97.3%  of 20,510 table reads
+  button seat never read (hands)    13            1
+  button not one seat on            13           13   sole 5 -> 4
+  the button settles in TWO places   6            8
+  clean                             21           24   of 101
+```
+
+**No false buttons.** `button not one seat on` is the check that would catch
+them -- a button invented on the wrong seat cannot advance by one -- and it
+did not move. The two extra `settles in two places` are the same evidence
+working: a record that really holds two hands now shows two button positions
+where before it showed one and nothing.
+
+Cumulative over this thread's work, same four recordings, same frames: clean
+hands 11 of 105 -> 24 of 101.
