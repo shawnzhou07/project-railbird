@@ -11,12 +11,14 @@ export default function Settings() {
   const [failed, setFailed] = useState(null)
   const [busy, setBusy] = useState(false)
 
-  if (loading && !data) return <Loading what="Loading settings" />
-  if (error) return <Failed error={error} onRetry={reload} />
-
   // Rebuild from the stored notes. Polled only while one is running: it is
   // seconds a recording, so a permanent timer would be a permanent request
   // loop for a page that is idle nearly all the time.
+  //
+  // Declared ABOVE the early returns. Below them, the first render (loading)
+  // ran three hooks and the second ran five, and React refuses a component
+  // whose hook count moves -- so the page crashed the moment its data
+  // arrived, every time.
   const [rebuild, setRebuild] = useState(null)
   const [rebuildError, setRebuildError] = useState(null)
   const rebuilding = rebuild?.state === 'running'
@@ -41,6 +43,9 @@ export default function Settings() {
       setRebuildError(err)
     }
   }
+
+  if (loading && !data) return <Loading what="Loading settings" />
+  if (error) return <Failed error={error} onRetry={reload} />
 
   async function reset(e) {
     e.preventDefault()

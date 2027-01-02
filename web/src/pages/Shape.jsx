@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { api } from '../lib/api.js'
 import { useAsync } from '../lib/useAsync.js'
-import { sessionName } from '../lib/format.js'
+import { sessionLabel } from '../lib/format.js'
 import { Failed, Loading, Stat, StatCell } from '../components.jsx'
 
 // Pot shape: the only statistics in this project that are about the HAND
@@ -41,7 +41,7 @@ export default function Shape() {
             {sessions.map((v) => (
               <button key={v.video_id} type="button"
                 className={`chip ${video === v.video_id ? 'on' : ''}`}
-                onClick={() => setVideo(v.video_id)}>{sessionName(v)}</button>
+                onClick={() => setVideo(v.video_id)}>{sessionLabel(v)}</button>
             ))}
           </div>
         )}

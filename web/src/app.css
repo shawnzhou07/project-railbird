@@ -361,3 +361,13 @@ button.pt4-v:hover b { text-decoration:underline }
   border-bottom:1px solid var(--line);
 }
 .behind h4 { margin:0; font-size:.95rem }
+
+.sizes { margin-bottom:.9rem }
+.sizes .filters { margin-bottom:.3rem }
+.sizes .chip i { font-style:normal; margin-left:.25rem }
+
+.pairs { display:flex; gap:.4rem; align-items:center; flex-wrap:wrap }
+.pairs select, .pairs input {
+  font:inherit; font-size:.82rem; padding:.22rem .4rem; color:var(--ink);
+  background:#15171c; border:1px solid var(--line); border-radius:6px;
+}

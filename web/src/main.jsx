@@ -6,6 +6,7 @@ import Sessions from './pages/Sessions.jsx'
 import Session from './pages/Session.jsx'
 import Opponents from './pages/Opponents.jsx'
 import Opponent from './pages/Opponent.jsx'
+import Identity from './pages/Identity.jsx'
 import Hand from './pages/Hand.jsx'
 import Verify from './pages/Verify.jsx'
 import Hero from './pages/Hero.jsx'
@@ -24,6 +25,7 @@ createRoot(document.getElementById('root')).render(
           <Route path="/me" element={<Hero />} />
           <Route path="/opponents" element={<Opponents />} />
           <Route path="/opponent/:id" element={<Opponent />} />
+          <Route path="/identity" element={<Identity />} />
           <Route path="/hand/:id" element={<Hand />} />
           <Route path="/session/:id/verify" element={<Verify />} />
           <Route path="/shape" element={<Shape />} />

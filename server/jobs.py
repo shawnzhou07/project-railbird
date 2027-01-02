@@ -19,6 +19,7 @@ import traceback
 from dataclasses import dataclass
 from pathlib import Path
 
+from railbird.db import identity
 from railbird.db.queries import STALL_AFTER_S
 from railbird.db.load import (HAND_TABLES, connect, load_hands,
                              load_players, purge_orphan_players,
@@ -321,7 +322,7 @@ def reload_whole_corpus(paths: Paths, conn, on_phase=None) -> int:
             on_phase(name)
 
     phase("reloading the corpus")
-    hands, players = relink(paths.out)
+    hands, players = relink(paths.out, identity.decisions(conn))
     phase("writing hands to the database")
     rebuild(conn, HAND_TABLES)
     load_hands(conn, hands)

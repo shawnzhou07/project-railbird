@@ -529,8 +529,14 @@ def rebuild_capture(recordings: list[stitch.Recording], *,
     return results, stitched, drift
 
 
-def relink(out_dir: str | Path) -> tuple[list[Hand], list[Player]]:
+def relink(out_dir: str | Path,
+           decisions=None) -> tuple[list[Hand], list[Player]]:
     """Re-resolve identity across EVERY artifact in `out_dir`, as one corpus.
+
+    `decisions` is the person's manual verdicts on pairs of names
+    (`registry.Decisions`). They live in the database rather than in the
+    artifacts, so they are passed in: this module knows nothing about a
+    connection, and the artifacts stay the canonical parse.
 
     `parse` resolves within the video it is parsing, because that is all it has
     in front of it. An opponent met in two recordings therefore comes out of
@@ -553,7 +559,7 @@ def relink(out_dir: str | Path) -> tuple[list[Hand], list[Player]]:
     hands: list[Hand] = []
     for artifact in sorted(Path(out_dir).glob("*.jsonl")):
         hands.extend(read_hands(artifact))
-    players = resolve(observe(hands))
+    players = resolve(observe(hands), decisions=decisions)
     apply(hands, players)
     return hands, players
 

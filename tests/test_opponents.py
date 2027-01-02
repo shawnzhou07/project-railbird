@@ -632,3 +632,39 @@ def test_the_3bet_split_by_the_openers_position(tmp_path):
     i = [s["key"] for s in by["stats"]].index("p_3bet")
     assert (sum(b["stats"][0]["n"] for b in vs["buckets"])
             == sum(b["stats"][i]["n"] for b in by["buckets"])), (vs, by)
+
+
+def test_the_list_columns_agree_with_the_profile(tmp_path):
+    """One query for many players must say what the per-player battery says.
+
+    The opponent list is scannable only if its rates are the same rates, so
+    the gate has to be the same gate: clean hands, dealt and asked to act, at
+    one table size. A second, looser query here would make the list disagree
+    with every page it links to.
+    """
+    from railbird.db.battery import LIST_KEYS, player_battery, summaries
+    from railbird.db.queries import search_players
+
+    conn, _ = _db(tmp_path)
+    pid, hid, seat = conn.execute(
+        """SELECT hp.player_id, hp.hand_id, hp.seat
+             FROM hand_players hp JOIN hands h ON h.hand_id = hp.hand_id
+            WHERE hp.player_id IS NOT NULL AND hp.is_hero = 0
+              AND h.validity = 'ok' AND hp.dealt_in = 1 LIMIT 1""").fetchone()
+    _raised_preflop(conn, hid, seat)
+
+    mine = summaries(conn, [pid], 9)[pid]
+    full = _flat(player_battery(conn, pid, 9))
+    assert mine["dealt"] == player_battery(conn, pid, 9)["dealt"]
+    assert [s["key"] for s in mine["stats"]] == list(LIST_KEYS)
+    for s in mine["stats"]:
+        assert (s["k"], s["n"]) == (full[s["key"]]["k"], full[s["key"]]["n"])
+    assert next(s for s in mine["stats"] if s["key"] == "vpip")["k"] >= 1
+
+    # And the same thing through the query the page actually calls.
+    row = next(r for r in search_players(conn) if r["player_id"] == pid)
+    assert row["stats"] == mine["stats"]
+
+    # A size this player never sat at scores nothing, rather than zero.
+    assert summaries(conn, [pid], 6) == {}
+    assert all(r["stats"] == [] for r in search_players(conn, max_seats=6))

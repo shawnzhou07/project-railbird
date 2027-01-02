@@ -5685,3 +5685,85 @@ from the notes, so the decode pass has to stay as a fallback anyway.
 
 To price any of this, run one recording with the phase clock from 58 and
 read the `timing` block, then run it again with `--no-evidence`.
+
+## 64. Three things the pages could not do (2027-01-02)
+
+Not a measurement. Three gaps in the web app, from the 2027-01-01 scope
+(sections 4 and 5 of `status/improvement-scope-0101.md`), and what each one
+turned out to rest on.
+
+### 64.1 Every 6-max hand was invisible
+
+`/api/opponents/{id}`, `/api/hero` and `/api/stat-hands` have taken
+`max_seats` since the battery was written; `queries.table_sizes` has returned
+the per-size counts for just as long. Nothing in `web/src` ever sent the
+parameter, so every page asked for 9 and nothing else could be reached. The
+selector is `components.TableSize`, drawn from those counts and placed above
+the battery on `/me`, on the opponent page and over the opponent list.
+
+The control carries the one caveat that matters: `seats.KNOWN_LAYOUTS` is
+`{9: NINE_MAX}`, so a size that is not 9 came from counting the chairs the
+classifier could see. A "7-max" row is usually a 9-max table with two empty
+chairs, not a 7-max game. The sizes are shown with their counts rather than
+hidden, because the hands are real either way and the exclusion count on the
+page is the thing that was lying by omission.
+
+### 64.2 The opponent list had no rates
+
+`/opponents` showed hands, clean and flagged: nothing to scan for who is
+worth opening. It now carries PT4's own list columns -- VPIP, PFR, 3Bet, AF,
+WTSD, W$SD -- from `battery.summaries`, one grouped query over
+`hand_player_stats` for every row on the page rather than a battery each.
+
+The gate is copied from `_battery` verbatim (clean hand, `vpip_opp = 1`, one
+`ts.max_seats`) and a test pins the list against the profile key by key,
+because a list column that disagrees with the page it links to is worse than
+no column. A player with no hands at the selected size gets an empty summary
+rather than a row of zeros: nobody watched is not the same as never did.
+
+### 64.3 `identity_decisions` was schema-only
+
+The table has been in `schema.sql` since v1 and nothing read it. Identity is
+the one subsystem built on OCR of 30px text with no ground truth to check
+against, so it is also the one where the person has to be able to overrule
+the machine -- and could not.
+
+- `railbird/db/identity.py` is the store. Verdicts are keyed on NAMES, not on
+  player ids: an id is derived from the cluster it came out of, so the next
+  resolution mints a new one and a verdict keyed on it would expire exactly
+  when it mattered.
+- `registry.Decisions` is how resolution reads them. A not-same pair vetoes a
+  merge in the greedy pass and again in `_reconcile`; a same pair is joined
+  after `_reconcile`, on whole groups, so one verdict carries every hand
+  behind both names. The no-verdicts path is the clustering exactly as it
+  was, and `_reconcile`'s output is still pinned against the naive pass.
+- **One thing a verdict cannot overrule: two seats filled in the same hand.**
+  Both chairs were occupied at one instant, so that is two people whatever
+  the names say. `_join_pinned` leaves such a pair unmerged.
+- The page is `/identity`. It leads with what the records can PROVE is wrong
+  -- a player holding two seats in one table session -- then the pairs the
+  clustering refused but nearly joined, sorted by hands faced, because
+  resolving the handful of regulars who make up the volume is the job
+  (railbird/CLAUDE.md, manual review).
+- A verdict changes nothing until the corpus is resolved again, so the page
+  ends with the rebuild button. `relink` now takes the verdicts; the database
+  is still derived, and `rebuild()` does not touch this table.
+
+Where one name is read at two seats in one session there is no pair to
+separate, and no verdict fixes it: the seat ring was renumbered and only a
+re-parse moves it. The page says so on the row rather than offering a
+control that would do nothing.
+
+### Two crashes found while checking the pages
+
+Both predate this work and both were found by loading every page with a
+console listener attached, which is worth doing again.
+
+- `/settings` crashed every time its data arrived. Two `useState` calls sat
+  BELOW the early returns, so the loading render ran three hooks and the
+  loaded render ran five, and React refuses a component whose hook count
+  moves. The rebuild button was unreachable.
+- `/shape` crashed on load: `sessionName` returns `{date, time}` and the chip
+  rendered the object. The same call on `/me` returned null instead -- its
+  query never selected `started_at` -- so every recording chip there was
+  blank and unclickable. Both now go through `format.sessionLabel`.

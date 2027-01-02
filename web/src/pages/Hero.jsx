@@ -1,8 +1,8 @@
 import { useState } from 'react'
 import { api } from '../lib/api.js'
 import { useAsync } from '../lib/useAsync.js'
-import { sessionName } from '../lib/format.js'
-import { Battery, Failed, Loading, Stat } from '../components.jsx'
+import { sessionLabel } from '../lib/format.js'
+import { Battery, Failed, Loading, Stat, TableSize } from '../components.jsx'
 
 // The user's own statistics, keyed on the hero's SEAT rather than on a
 // resolved identity (railbird/db/hero.py).
@@ -17,7 +17,9 @@ import { Battery, Failed, Loading, Stat } from '../components.jsx'
 export default function Hero() {
   const [tab, setTab] = useState('tools')
   const [video, setVideo] = useState('')
-  const { data, loading, error, reload } = useAsync(() => api.hero(video), [video])
+  const [seats, setSeats] = useState(9)
+  const { data, loading, error, reload } = useAsync(
+    () => api.hero(video, seats), [video, seats])
   if (loading && !data) return <Loading what="Loading your statistics" />
   if (error) return <Failed error={error} onRetry={reload} />
   const { stats, sessions } = data
@@ -36,7 +38,7 @@ export default function Hero() {
             {sessions.map((v) => (
               <button key={v.video_id} type="button"
                 className={`chip ${video === v.video_id ? 'on' : ''}`}
-                onClick={() => setVideo(v.video_id)}>{sessionName(v)}</button>
+                onClick={() => setVideo(v.video_id)}>{sessionLabel(v)}</button>
             ))}
           </div>
         )}
@@ -56,13 +58,16 @@ export default function Hero() {
           <span className="dim"> ({stats.dealt} hand{stats.dealt === 1 ? '' : 's'})</span>
         </h2>
 
+        <TableSize sizes={stats.table_sizes} value={stats.table_size}
+          onChange={setSeats} />
+
         {!stats.dealt ? (
           <p className="dim">No clean {stats.table_size_label} hands with your
           seat found{stats.excluded.other_table_size
             ? `, though ${stats.excluded.other_table_size} were at other table sizes`
             : ''}.</p>
         ) : <Battery stats={stats} tab={tab} onTab={setTab} subject="me"
-            source={{ videoId: video }} />}
+            source={{ videoId: video, maxSeats: seats }} />}
 
         {/* In a disclosure: read once. Not dropped -- a rate quoted
             without its exclusions is biased where occlusion clusters. */}

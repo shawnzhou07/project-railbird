@@ -26,21 +26,31 @@ export const api = {
   session: (id, validity = 'all', fault = '') =>
     request(`/api/sessions/${id}?validity=${encodeURIComponent(validity)}`
       + (fault ? `&fault=${encodeURIComponent(fault)}` : '')),
-  opponents: (q = '') =>
-    request(`/api/opponents?q=${encodeURIComponent(q)}`),
-  opponent: (id) => request(`/api/opponents/${id}`),
+  opponents: (q = '', maxSeats) =>
+    request(`/api/opponents?q=${encodeURIComponent(q)}`
+      + (maxSeats ? `&max_seats=${maxSeats}` : '')),
+  // `maxSeats` is the table size every rate is over. One size at a time:
+  // see railbird/db/queries.DEFAULT_TABLE_SIZE.
+  opponent: (id, maxSeats) => request(
+    `/api/opponents/${id}${maxSeats ? `?max_seats=${maxSeats}` : ''}`),
   // The hero's own battery. Not an opponent call: it is keyed on the seat,
   // so it needs no player_id and works with identity resolution off.
-  hero: (videoId) => request(
-    `/api/hero${videoId ? `?video_id=${encodeURIComponent(videoId)}` : ''}`),
+  hero: (videoId, maxSeats) => {
+    const q = new URLSearchParams()
+    if (videoId) q.set('video_id', videoId)
+    if (maxSeats) q.set('max_seats', maxSeats)
+    const s = q.toString()
+    return request(`/api/hero${s ? `?${s}` : ''}`)
+  },
   hand: (id) => request(`/api/hands/${id}`),
   // The seat-hands one number on the stats page counted. `playerId` for an
   // opponent, nothing for the hero; `position` is the raw buckets behind one
   // PT4 column.
-  statHands: (key, { playerId, videoId, position } = {}) => {
+  statHands: (key, { playerId, videoId, position, maxSeats } = {}) => {
     const q = new URLSearchParams()
     if (playerId) q.set('player_id', playerId)
     if (videoId) q.set('video_id', videoId)
+    if (maxSeats) q.set('max_seats', maxSeats)
     if (position && position.length) q.set('position', position.join(','))
     const s = q.toString()
     return request(`/api/stat-hands/${encodeURIComponent(key)}${s ? `?${s}` : ''}`)
@@ -57,6 +67,19 @@ export const api = {
   verifyClear: (videoId, handId) => request(
     `/api/verify/${encodeURIComponent(videoId)}/${encodeURIComponent(handId)}`,
     { method: 'DELETE' }),
+  // Identity review. [REGISTRY SEAM.] A verdict is keyed on NAMES, not on a
+  // player id, because an id does not survive the next resolution.
+  identity: () => request('/api/identity'),
+  identityRecord: (nameA, nameB, same) => {
+    const body = new FormData()
+    body.append('name_a', nameA)
+    body.append('name_b', nameB)
+    body.append('same', same ? '1' : '0')
+    return request('/api/identity', { method: 'POST', body })
+  },
+  identityForget: (nameA, nameB) => request(
+    `/api/identity?name_a=${encodeURIComponent(nameA)}`
+    + `&name_b=${encodeURIComponent(nameB)}`, { method: 'DELETE' }),
   shape: (videoId) => request(
     `/api/shape${videoId ? `?video_id=${encodeURIComponent(videoId)}` : ''}`),
   settings: () => request('/api/settings'),

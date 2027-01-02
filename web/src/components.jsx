@@ -88,6 +88,37 @@ export function Stat({ value, label, bad }) {
   )
 }
 
+// Which table size the statistics cover. One size at a time, never pooled:
+// position is defined against the blinds and the seats still to act behind
+// you change with the ring, so one number over two sizes describes neither
+// (railbird/db/queries.DEFAULT_TABLE_SIZE).
+//
+// Drawn from the size counts the API returns, which are over every size the
+// subject was dealt at, so a size with hands but no rates is still offered
+// and the page says so itself by showing nothing.
+export function TableSize({ sizes, value, onChange }) {
+  const seen = (sizes || []).filter((s) => s.max_seats)
+  const known = seen.some((s) => s.max_seats === value)
+  const opts = known ? seen : [...seen, { max_seats: value, dealt: 0 }]
+  if (opts.length < 2) return null
+  return (
+    <div className="sizes">
+      <div className="filters">
+        {opts.sort((a, b) => b.max_seats - a.max_seats).map((s) => (
+          <button key={s.max_seats} type="button"
+            className={`chip ${s.max_seats === value ? 'on' : ''}`}
+            onClick={() => onChange(s.max_seats)}>
+            {s.max_seats}-max <i className="dim">{s.dealt}</i>
+          </button>
+        ))}
+      </div>
+      <p className="note">Only the 9-max ring is calibrated; another size is
+      counted from the chairs in view, so it may be a 9-max table with empty
+      seats.</p>
+    </div>
+  )
+}
+
 export function Bar({ value }) {
   return <span className="bar"><i style={{ width: `${Math.round(100 * (value || 0))}%` }} /></span>
 }
@@ -539,7 +570,7 @@ function HandsBehind({ source, picked, onClose }) {
   const pos = (picked.position || []).join(',')
   const { data, loading, error, reload } = useAsync(
     () => api.statHands(picked.key, { ...source, position: picked.position }),
-    [picked.key, pos, source.playerId, source.videoId])
+    [picked.key, pos, source.playerId, source.videoId, source.maxSeats])
 
   return (
     <aside className="behind">

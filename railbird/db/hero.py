@@ -126,7 +126,7 @@ def sessions(conn: sqlite3.Connection) -> list[dict]:
     hero's seat was never found.
     """
     return [dict(r) for r in conn.execute(f"""
-        SELECT h.video_id, v.created_at, v.path,
+        SELECT h.video_id, v.created_at, v.started_at, v.path,
                COUNT(*)                                         AS hands,
                SUM(CASE WHEN {OK} AND h.hero_seat IS NOT NULL
                         THEN 1 ELSE 0 END)                      AS hero_hands

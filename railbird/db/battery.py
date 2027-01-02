@@ -1238,6 +1238,43 @@ def hero_battery(conn: sqlite3.Connection, max_seats: int = 9,
     return _battery(conn, subject, args, max_seats)
 
 
+# The columns PT4 puts on a player LIST, as against its popup: enough to
+# decide who is worth opening, and no more. Same keys as the battery, so a
+# number in the list and the same number on the profile cannot disagree.
+LIST_KEYS = ("vpip", "pfr", "p_3bet", "af_all", "wtsd", "won_sd")
+
+
+def summaries(conn: sqlite3.Connection, player_ids: list[str],
+              max_seats: int) -> dict[str, dict]:
+    """LIST_KEYS for many opponents at once, keyed by player_id.
+
+    One grouped query rather than a battery each: the list draws up to 200
+    rows and the battery is ~150 aggregates wide.
+
+    Gated exactly as `_battery` gates the profile -- clean hands, dealt and
+    asked to act, at this table size -- because a list column that does not
+    agree with the page it links to is worse than no column.
+    """
+    if not player_ids:
+        return {}
+    items = [it for t in tabs() for it in t["stats"] if it.key in LIST_KEYS]
+    select = ",".join(it.select() for it in items)
+    marks = ",".join("?" * len(player_ids))
+    rows = conn.execute(f"""
+        SELECT s.player_id AS player_id, COUNT(*) AS dealt, {select}
+          FROM hand_player_stats s
+          JOIN hands h ON h.hand_id = s.hand_id
+          JOIN table_sessions ts ON ts.table_session_id = h.table_session_id
+         WHERE s.player_id IN ({marks}) AND h.validity = 'ok'
+           AND s.vpip_opp = 1 AND ts.max_seats = ?
+      GROUP BY s.player_id""", (*player_ids, max_seats)).fetchall()
+    return {r["player_id"]: {
+        "dealt": r["dealt"] or 0,
+        "stats": [_served(it.read(r))
+                  for it in sorted(items, key=lambda i: LIST_KEYS.index(i.key))],
+    } for r in rows}
+
+
 def _battery(conn: sqlite3.Connection, subject: str, args: list,
              max_seats: int) -> dict:
     """The battery over whichever seat-hands `subject` selects.

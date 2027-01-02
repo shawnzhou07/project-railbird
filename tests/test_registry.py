@@ -239,7 +239,7 @@ def test_reconcile_merges_the_same_clusters_as_the_naive_pass():
     """
     import railbird.registry as R
 
-    def naive(groups, threshold):
+    def naive(groups, threshold, decisions=None):
         merged = True
         while merged:
             merged = False

@@ -3,12 +3,14 @@ import { Link, useParams } from 'react-router-dom'
 import { api } from '../lib/api.js'
 import { useAsync } from '../lib/useAsync.js'
 import { hms, pct, stake } from '../lib/format.js'
-import { Battery, Failed, Loading, Pill, Stat } from '../components.jsx'
+import { Battery, Failed, Loading, Pill, Stat, TableSize } from '../components.jsx'
 
 export default function Opponent() {
   const { id } = useParams()
   const [tab, setTab] = useState('tools')
-  const { data, loading, error, reload } = useAsync(() => api.opponent(id), [id])
+  const [seats, setSeats] = useState(9)
+  const { data, loading, error, reload } = useAsync(
+    () => api.opponent(id, seats), [id, seats])
   if (loading && !data) return <Loading what="Loading opponent" />
   if (error) return <Failed error={error} onRetry={reload} />
   const { player: p, stats, sessions, hands } = data
@@ -71,13 +73,17 @@ export default function Opponent() {
           <span className="dim"> ({stats.dealt} hand{stats.dealt === 1 ? '' : 's'})</span>
         </h2>
 
+        <TableSize sizes={stats.table_sizes} value={stats.table_size}
+          onChange={setSeats} />
+
         {!stats.dealt ? (
           <p className="dim">No clean {stats.table_size_label} hands with this
           player dealt in{stats.excluded.other_table_size
             ? `, though ${stats.excluded.other_table_size} were dealt at other table sizes`
             : ''}.</p>
         ) : <Battery stats={stats} tab={tab} onTab={setTab}
-            subject={p.display_name || '(unnamed)'} source={{ playerId: id }} />}
+            subject={p.display_name || '(unnamed)'}
+            source={{ playerId: id, maxSeats: seats }} />}
 
         {(!!stats.excluded.flagged || !!stats.excluded.not_dealt
           || !!stats.excluded.other_table_size) && (
@@ -138,8 +144,8 @@ export default function Opponent() {
           </tbody>
         </table>
         <p className="note">These raw reads were clustered into one person.
-        If two names here are not the same player, every number above is
-        wrong.</p>
+        If two of them are not the same player, correct it in{' '}
+        <Link to="/identity">identity review</Link>.</p>
       </section>
 
       <section className="card">

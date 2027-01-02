@@ -32,7 +32,7 @@ from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse,
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from railbird.db import battery, hero, queries
+from railbird.db import battery, hero, identity, queries
 from railbird.db.load import connect
 from railbird.export import read_hands
 from railbird.render import render
@@ -173,10 +173,15 @@ def api_session(video_id: str, validity: str = "all", fault: str = ""):
 # ---------------------------------------------------------------------
 
 @app.get("/api/opponents")
-def api_opponents(q: str = ""):
+def api_opponents(q: str = "", max_seats: int = queries.DEFAULT_TABLE_SIZE):
+    if not 2 <= max_seats <= 10:
+        raise HTTPException(400, "max_seats must be between 2 and 10")
     conn = db()
     try:
-        return {"players": queries.search_players(conn, q),
+        return {"players": queries.search_players(conn, q,
+                                                  max_seats=max_seats),
+                "table_sizes": queries.corpus_table_sizes(conn),
+                "table_size": max_seats,
                 "linked": conn.execute(
                     "SELECT COUNT(*) AS n FROM players").fetchone()["n"]}
     finally:
@@ -257,6 +262,48 @@ def api_stat_hands(key: str, player_id: str | None = None,
         if out is None:
             raise HTTPException(404, "no such statistic")
         return out
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------------
+# Identity review. [REGISTRY SEAM.] The only write in this app that the
+# rebuild does not erase: a verdict is user data, keyed on names so it
+# outlives the player ids a re-resolution mints.
+# ---------------------------------------------------------------------
+
+@app.get("/api/identity")
+def api_identity():
+    conn = db()
+    try:
+        return {"decisions": identity.rows(conn),
+                "suspects": identity.suspect_merges(conn),
+                "candidates": identity.near_misses(conn),
+                "names": identity.alias_names(conn)}
+    finally:
+        conn.close()
+
+
+@app.post("/api/identity")
+def api_identity_record(name_a: str = Form(...), name_b: str = Form(...),
+                        same: str = Form(...)):
+    """Pin two names together, or apart. Takes effect at the next rebuild."""
+    conn = db()
+    try:
+        identity.record(conn, name_a, name_b,
+                        same=same in ("1", "true", "same"))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    finally:
+        conn.close()
+    return {"ok": True}
+
+
+@app.delete("/api/identity")
+def api_identity_forget(name_a: str, name_b: str):
+    conn = db()
+    try:
+        return {"removed": identity.forget(conn, name_a, name_b)}
     finally:
         conn.close()
 

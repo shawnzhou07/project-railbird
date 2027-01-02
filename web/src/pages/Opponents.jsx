@@ -2,7 +2,18 @@ import { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { api } from '../lib/api.js'
 import { useAsync } from '../lib/useAsync.js'
-import { Failed, Loading, Pill } from '../components.jsx'
+import { Failed, Loading, Pill, TableSize, value } from '../components.jsx'
+
+// PT4's player-list columns. The keys are the battery's own, so a number
+// here and the same number on the profile come from one query.
+const COLS = [
+  { key: 'vpip', label: 'vpip' },
+  { key: 'pfr', label: 'pfr' },
+  { key: 'p_3bet', label: '3bet' },
+  { key: 'af_all', label: 'af' },
+  { key: 'wtsd', label: 'wtsd' },
+  { key: 'won_sd', label: 'w$sd' },
+]
 
 export default function Opponents() {
   const [params, setParams] = useSearchParams()
@@ -19,11 +30,15 @@ export default function Opponents() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draft])
 
-  const { data, loading, error, reload } = useAsync(() => api.opponents(q), [q])
+  const [seats, setSeats] = useState(9)
+  const { data, loading, error, reload } = useAsync(
+    () => api.opponents(q, seats), [q, seats])
 
   return (
     <>
-      <section className="head"><h1>Opponents</h1></section>
+      <section className="head"><h1>Opponents</h1>
+        <Link className="btn ghost" to="/identity">identity review</Link>
+      </section>
 
       <section className="card">
         <div className="search">
@@ -33,7 +48,9 @@ export default function Opponents() {
           {draft && <button className="btn ghost" onClick={() => setDraft('')}>clear</button>}
         </div>
         <p className="note">Matches the resolved name and every raw read
-        behind it. One row is one person across every recording.</p>
+        behind it.</p>
+        <TableSize sizes={data?.table_sizes} value={data?.table_size || seats}
+          onChange={setSeats} />
       </section>
 
       {error ? <Failed error={error} onRetry={reload} />
@@ -54,6 +71,8 @@ export default function Opponents() {
                   <th className="num">clean</th><th className="num">flagged</th>
                   <th className="num">sessions</th>
                   <th className="num">recordings</th>
+                  <th className="num">scored</th>
+                  {COLS.map((c) => <th key={c.key} className="num">{c.label}</th>)}
                 </tr></thead>
                 <tbody>
                   {data.players.map((p) => (
@@ -68,11 +87,22 @@ export default function Opponents() {
                       <td className={`num ${p.flagged ? 'err' : ''}`}>{p.flagged}</td>
                       <td className="num">{p.sessions}</td>
                       <td className="num">{p.videos}</td>
+                      <td className="num">{p.dealt}</td>
+                      {COLS.map((c) => {
+                        const st = (p.stats || []).find((x) => x.key === c.key)
+                        const v = value(st)
+                        return (
+                          <td key={c.key} className="num">
+                            <span className={v.dim ? 'dim' : undefined}>{v.main}</span>
+                          </td>
+                        )
+                      })}
                     </tr>
                   ))}
                 </tbody>
               </table>
-              <p className="note">Sorted by hands faced.</p>
+              <p className="note">Rates are over the scored hands: clean,
+              dealt in, at {data.table_size}-max.</p>
             </section>
           )}
     </>

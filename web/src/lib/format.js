@@ -13,6 +13,16 @@ export function sessionName(s) {
   }
 }
 
+// `sessionName` as one string, for a chip or a cell with no room for the
+// two-line component. A recording carrying no start time has no name to
+// show, and an unlabelled chip is unclickable in practice, so it falls back
+// to the ingest date and then to the id.
+export function sessionLabel(s) {
+  const n = sessionName(s)
+  if (n) return `${n.date}, ${n.time}`
+  return s.created_at || (s.video_id || '').slice(0, 8) || 'undated'
+}
+
 // Duration of the recording, in words rather than raw seconds.
 export function duration(seconds) {
   if (!seconds) return '?'

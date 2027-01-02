@@ -40,8 +40,9 @@ def _rows(cur) -> list[dict]:
 
 
 def search_players(conn: sqlite3.Connection, q: str = "",
-                   limit: int = 200) -> list[dict]:
-    """Opponents matching `q`, most-faced first.
+                   limit: int = 200,
+                   max_seats: int | None = None) -> list[dict]:
+    """Opponents matching `q`, most-faced first, with the list battery.
 
     The query is matched against the RESOLVED name and against every raw
     alias, which is the whole point of having aliases: an opponent whose plate
@@ -49,6 +50,9 @@ def search_players(conn: sqlite3.Connection, q: str = "",
     use. Matching only the display name would hide them behind their own OCR
     errors.
     """
+    # Defaulted here rather than in the signature: DEFAULT_TABLE_SIZE is
+    # declared further down this file, beside the reasoning for it.
+    max_seats = DEFAULT_TABLE_SIZE if max_seats is None else max_seats
     like = f"%{q.strip()}%"
     sql = f"""
         SELECT p.player_id,
@@ -71,8 +75,16 @@ def search_players(conn: sqlite3.Connection, q: str = "",
          LIMIT :limit"""
     rows = _rows(conn.execute(sql, {"q": q.strip(), "like": like,
                                     "limit": limit}))
+    summaries = battery.summaries(conn, [r["player_id"] for r in rows],
+                                  max_seats)
     for r in rows:
         r["flagged"] = (r["hands"] or 0) - (r["hands_ok"] or 0)
+        # The list columns, at ONE table size like every other rate here.
+        # A player with no hands at this size gets an empty summary rather
+        # than a row of zeros: nobody watched is not the same as never did.
+        s = summaries.get(r["player_id"])
+        r["dealt"] = s["dealt"] if s else 0
+        r["stats"] = s["stats"] if s else []
     return rows
 
 
@@ -189,6 +201,22 @@ def table_sizes(conn: sqlite3.Connection, player_id: str) -> list[dict]:
          WHERE hp.player_id = ? AND {OK} AND hp.dealt_in = 1
          GROUP BY ts.max_seats
          ORDER BY dealt DESC""", (player_id,)))
+
+
+def corpus_table_sizes(conn: sqlite3.Connection) -> list[dict]:
+    """`table_sizes`, over every clean hand rather than one player's.
+
+    What the opponent LIST needs: its columns are at one size, and the size
+    picker has to be drawable before any player is chosen.
+    """
+    return _rows(conn.execute(f"""
+        SELECT ts.max_seats AS max_seats, COUNT(*) AS dealt
+          FROM hands h
+          JOIN table_sessions ts
+            ON ts.table_session_id = h.table_session_id
+         WHERE {OK}
+         GROUP BY ts.max_seats
+         ORDER BY dealt DESC"""))
 
 
 def player_stats(conn: sqlite3.Connection, player_id: str,

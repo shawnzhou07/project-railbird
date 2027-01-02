@@ -13,6 +13,7 @@ import sys
 import time
 from pathlib import Path
 
+from .db import identity
 from .db.load import (HAND_TABLES, connect, load_hands, load_players,
                       load_video, purge_orphan_players, rebuild)
 from .export import read_hands
@@ -178,7 +179,8 @@ def cmd_parse(args) -> int:
             # player. This used to rebuild from the single artifact just
             # parsed, which silently deleted every other video in the
             # database -- the CLI could only ever hold one.
-            hands, players = relink(out.parent)
+            hands, players = relink(out.parent,
+                                    identity.decisions(conn))
             rebuild(conn, HAND_TABLES)
             n = load_hands(conn, hands)
             load_players(conn, players)
@@ -530,11 +532,12 @@ def cmd_load(args) -> int:
     # loads only that video, but then an opponent in it cannot be joined to
     # one in any other.
     target = Path(args.jsonl)
+    decisions = identity.decisions(conn)
     if target.is_dir():
-        hands, players = relink(target)
+        hands, players = relink(target, decisions)
     else:
         hands = list(read_hands(target))
-        players = resolve(observe(hands))
+        players = resolve(observe(hands), decisions=decisions)
         apply(hands, players)
     rebuild(conn, HAND_TABLES if target.is_dir() else None)
     n = load_hands(conn, hands)

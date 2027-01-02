@@ -1346,3 +1346,72 @@ def test_one_session_is_not_the_whole_list(tmp_path):
     assert queries.session(conn, "zzz") is None
     assert len(queries.sessions(conn)) == 2
     assert len(queries.sessions(conn, "bbb")) == 1
+
+
+def test_identity_review_routes():
+    """[REGISTRY SEAM.] A verdict is recorded, listed and taken back.
+
+    The one write in this app that a rebuild does not erase, so the route
+    has to store it under a stable key: names, in one order whichever way
+    round they are sent.
+    """
+    _seed()
+    client = TestClient(appmod.app)
+
+    body = client.get("/api/identity").json()
+    assert body["decisions"] == []
+    assert "G Stepanyan" in body["names"]
+
+    r = client.post("/api/identity", data={"name_a": "G Stepanyan",
+                                           "name_b": "6 Stepanyan",
+                                           "same": "1"})
+    assert r.status_code == 200
+    rows = client.get("/api/identity").json()["decisions"]
+    assert len(rows) == 1 and rows[0]["same"] == 1
+    assert rows[0]["source"] == "manual"
+
+    # The same pair the other way round is the same verdict, not a second.
+    client.post("/api/identity", data={"name_a": "6 Stepanyan",
+                                       "name_b": "G Stepanyan", "same": "0"})
+    rows = client.get("/api/identity").json()["decisions"]
+    assert len(rows) == 1 and rows[0]["same"] == 0
+
+    assert client.post("/api/identity",
+                       data={"name_a": "x", "name_b": "x",
+                             "same": "1"}).status_code == 400
+
+    gone = client.delete("/api/identity",
+                         params={"name_a": "G Stepanyan",
+                                 "name_b": "6 Stepanyan"}).json()
+    assert gone["removed"] == 1
+    assert client.get("/api/identity").json()["decisions"] == []
+    print("identity review          ok (verdict stored once, both ways)")
+
+
+def test_the_opponent_list_carries_the_pt4_columns():
+    """A list with no rates cannot be scanned for who is worth opening.
+
+    The columns are gated exactly as the profile is -- clean, dealt in, at
+    one table size -- so what the list says and what the page it links to
+    says cannot disagree. That is the invariant here, not any one number:
+    this seed has no read actions, so every rate is honestly empty.
+    """
+    _seed()
+    client = TestClient(appmod.app)
+    from railbird.db.battery import LIST_KEYS
+
+    body = client.get("/api/opponents").json()
+    assert body["table_size"] == 9
+    assert {t["max_seats"] for t in body["table_sizes"]} == {9}
+    row = next(p for p in body["players"] if p["display_name"] == "G Stepanyan")
+
+    profile = client.get(f"/api/opponents/{row['player_id']}").json()["stats"]
+    assert row["dealt"] == profile["dealt"]
+    by_key = {s["key"]: s for t in profile["tabs"] for s in t["stats"]}
+    for s in row["stats"]:
+        assert (s["k"], s["n"]) == (by_key[s["key"]]["k"], by_key[s["key"]]["n"])
+    assert [s["key"] for s in row["stats"]] in ([], list(LIST_KEYS))
+
+    assert client.get("/api/opponents?max_seats=6").json()["table_size"] == 6
+    assert client.get("/api/opponents?max_seats=99").status_code == 400
+    print("opponent list columns    ok (same gate as the profile)")

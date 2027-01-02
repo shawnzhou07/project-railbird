@@ -373,6 +373,60 @@ class _NameIndex:
         return (live[keep] + lo).tolist()
 
 
+class Decisions:
+    """A person's verdicts on pairs of names, as resolution reads them.
+
+    Two things the clustering cannot work out for itself. `apart` is a pair
+    of names that read alike and are two people; `together` is a pair that
+    read differently and are one -- a rename, or an OCR error no edit
+    distance recovers.
+
+    Held folded, because every name inside resolution is folded
+    (`_Facts.names`), and empty by default so the no-verdicts path is the
+    one that was always there. The store is `railbird/db/identity.py`.
+    """
+
+    def __init__(self, pairs=()) -> None:
+        self.apart: dict[str, set[str]] = {}
+        self.together: list[tuple[str, str]] = []
+        for name_a, name_b, same in pairs:
+            a, b = _fold(name_a), _fold(name_b)
+            if not a or not b or a == b:
+                continue
+            if same:
+                self.together.append((a, b))
+            else:
+                self.apart.setdefault(a, set()).add(b)
+                self.apart.setdefault(b, set()).add(a)
+
+    def __bool__(self) -> bool:
+        return bool(self.apart or self.together)
+
+    def kept_apart(self, names_a, names_b) -> bool:
+        """Is any name on one side pinned apart from any on the other?
+
+        One pinned pair vetoes the whole merge. The alternative -- merging
+        anyway because the other names agree -- would put the two names the
+        person separated back in one cluster, which is the thing they said
+        not to do.
+        """
+        if not self.apart:
+            return False
+        for a in names_a:
+            against = self.apart.get(a)
+            if against and any(b in against for b in names_b):
+                return True
+        return False
+
+    def joined(self, names_a, names_b) -> bool:
+        """Is any name on one side pinned to any on the other?"""
+        for a, b in self.together:
+            if (a in names_a and b in names_b) or (b in names_a
+                                                   and a in names_b):
+                return True
+        return False
+
+
 def _at_least(a: str, b: str, threshold: float) -> bool:
     """Is `similarity(a, b)` at least `threshold`? Two cheap bounds first.
 
@@ -510,7 +564,8 @@ def _merge_facts(fa: _Facts, fb: _Facts) -> _Facts:
                   session_seats=fa.session_seats)
 
 
-def _reconcile(groups: list[list], threshold: float) -> list[list]:
+def _reconcile(groups: list[list], threshold: float,
+               decisions: Decisions | None = None) -> list[list]:
     """Second pass: merge groups the greedy pass could not have merged.
 
     Clustering is greedy and single-pass, so it decides a conflict at the
@@ -568,6 +623,10 @@ def _reconcile(groups: list[list], threshold: float) -> list[list]:
                 pair = (min(tokens[i], tokens[j]), max(tokens[i], tokens[j]))
                 if pair in ruled_out:
                     continue
+                if decisions is not None and decisions.kept_apart(
+                        facts[i].names, facts[j].names):
+                    ruled_out.add(pair)
+                    continue
                 if not _compatible_facts(facts[i], facts[j], threshold):
                     ruled_out.add(pair)
                     continue
@@ -591,9 +650,58 @@ def _reconcile(groups: list[list], threshold: float) -> list[list]:
     return [g for g in live if g is not None]
 
 
+def _join_pinned(groups: list[list], decisions: Decisions) -> list[list]:
+    """Merge the groups a person pinned together.
+
+    Runs after `_reconcile`, on whole groups rather than on observations, so
+    one verdict carries every hand behind both names -- the unit of review is
+    the cluster (railbird/CLAUDE.md).
+
+    The one thing a verdict cannot overrule is two seats filled in the SAME
+    hand: both chairs were occupied at one instant, so that is two people
+    whatever the names say. Such a pair is left unmerged rather than
+    refused loudly; the page can see it still split and the records say why.
+    """
+    live: list[list | None] = [list(g) for g in groups]
+    facts: list[_Facts | None] = [_facts(g) for g in live]
+    changed = True
+    while changed:
+        changed = False
+        for i in range(len(live)):
+            if live[i] is None:
+                continue
+            for j in range(i + 1, len(live)):
+                if live[j] is None:
+                    continue
+                if not decisions.joined(facts[i].names, facts[j].names):
+                    continue
+                if _same_hand_clash(facts[i], facts[j]):
+                    continue
+                live[i].extend(live[j])
+                facts[i] = _merge_facts(facts[i], facts[j])
+                live[j] = facts[j] = None
+                changed = True
+    return [g for g in live if g is not None]
+
+
+def _same_hand_clash(fa: _Facts, fb: _Facts) -> bool:
+    """Do these two groups hold different seats of one hand?"""
+    ha, hb = fa.seats_by_hand, fb.seats_by_hand
+    for hand in (ha if len(ha) <= len(hb) else hb):
+        seats, mine = hb.get(hand), ha.get(hand)
+        if seats is not None and mine is not None and not seats <= mine:
+            return True
+    return False
+
+
 def resolve(observations: list[Observation], *,
-            threshold: float = MERGE_THRESHOLD) -> list[Player]:
+            threshold: float = MERGE_THRESHOLD,
+            decisions: Decisions | None = None) -> list[Player]:
     """Cluster observations into players.
+
+    `decisions` is the person's own verdicts on pairs of names, which
+    overrule the name matching in both directions -- see `Decisions`. None
+    means none, and that path is the clustering exactly as it was.
 
     Two constraints keep this honest:
 
@@ -613,6 +721,7 @@ def resolve(observations: list[Observation], *,
     # pairs made the veto a SEARCH whose cost grew with the group's own
     # size, and a group is every hand a regular was ever seen in.
     names: list[dict[str, None]] = []
+    folded: list[set[str]] = []
     blocked: list[dict[str, set]] = []
     # One array of every group name (see _NameIndex), plus, per distinct
     # consensus string, the groups it could join and how well it reads like
@@ -644,7 +753,13 @@ def resolve(observations: list[Observation], *,
             hero_group.append(obs)
             continue
         best_score, best_i = threshold, None
+        mine = (_fold(obs.consensus),)
         for i, score in _scored(obs.consensus).items():
+            # A name the person separated from this one. Checked before the
+            # seat veto because it is the stronger statement of the two.
+            if decisions is not None and decisions.kept_apart(mine,
+                                                              folded[i]):
+                continue
             # Someone else at that table at that time: the group holds the
             # same session at a DIFFERENT seat.
             seats = blocked[i].get(obs.table_session_id)
@@ -660,11 +775,13 @@ def resolve(observations: list[Observation], *,
             index.add(_fold(obs.consensus), len(groups))
             groups.append([obs])
             names.append({obs.consensus: None})
+            folded.append({_fold(obs.consensus)})
             blocked.append({obs.table_session_id: {obs.seat}})
         else:
             groups[best_i].append(obs)
             if obs.consensus not in names[best_i]:
                 names[best_i][obs.consensus] = None
+                folded[best_i].add(_fold(obs.consensus))
                 index.add(_fold(obs.consensus), best_i)
             blocked[best_i].setdefault(obs.table_session_id,
                                        set()).add(obs.seat)
@@ -672,7 +789,9 @@ def resolve(observations: list[Observation], *,
     if hero_group:
         groups.insert(0, hero_group)
 
-    groups = _reconcile(groups, threshold)
+    groups = _reconcile(groups, threshold, decisions)
+    if decisions is not None and decisions.together:
+        groups = _join_pinned(groups, decisions)
 
     players = []
     for group in groups:
@@ -717,8 +836,10 @@ def apply(hands: list[Hand], players: list[Player]) -> int:
     return filled
 
 
-def link(hands: list[Hand], *, threshold: float = MERGE_THRESHOLD) -> list[Player]:
+def link(hands: list[Hand], *, threshold: float = MERGE_THRESHOLD,
+         decisions: Decisions | None = None) -> list[Player]:
     """observe -> resolve -> apply, the whole seam in one call."""
-    players = resolve(observe(hands), threshold=threshold)
+    players = resolve(observe(hands), threshold=threshold,
+                      decisions=decisions)
     apply(hands, players)
     return players
