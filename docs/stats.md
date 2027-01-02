@@ -5883,13 +5883,84 @@ ring. So the largest remaining flag is mostly a READ fault after all, and it
 needs the footage -- which is where 59 already moved `button seat never
 read` from 13 hands to 1 on the A/B clips.
 
-## 64. Three things the pages could not do (2027-01-02)
+## 64. Identity checkpoints are a budget, not a count (2027-01-02)
+
+`railbird ingest` ran the corpus-wide identity pass every ten recordings and
+again at the end. The pass reads EVERY artifact in `out/` and resolves them
+together, so what it costs depends on the corpus, not on the recording that
+triggered it -- and a fixed count ignores exactly that.
+
+Measured on synthetic artifacts at corpus scale in a container: 112
+recordings, 27,328 hands, 2,081 players resolved. Artifacts here carry seats
+but no actions or commitments, so these are a floor.
+
+        files  hands   players   read  resolve  apply  database    total
+           10   2440       993  0.13s    2.87s  0.01s     1.0s     4.0s
+           20   4880      1552  0.35s    8.06s  0.02s     2.1s    10.5s
+           40   9760      2066  0.75s   30.50s  0.03s     4.1s    35.4s
+           60  14640      2180  0.89s   48.97s  0.19s     6.2s    56.2s
+           80  19520      2161  1.19s  102.54s  0.17s     8.2s   112.1s
+          112  27328      2081  1.90s  163.28s  0.17s    11.5s   176.8s
+
+A pass is 4 seconds at ten recordings and nearly three minutes at a hundred
+and twelve. Eleven checkpoints over a growing corpus is **16.8 minutes** of
+a 112-recording batch, against **3.0 minutes** if the pass ran once.
+
+Note what the middle column says about 58's fix: with the player count flat
+from 40 files on, resolution still goes 30s to 163s. Whatever is left in
+there now scales with OBSERVATIONS, not with players, which is not where
+either 51 or 58 was looking.
+
+### Dropping them outright is wrong, and it is worth saying why
+
+Only the LAST pass does lasting work; every one before it is insurance
+against the batch dying. That insurance is not nominal. Resolved one
+recording at a time -- which is what a recording carries when the pass has
+not run since it was parsed -- the same 112 artifacts give **14,716 player
+records where there should be 2,081**, 7.1x. A dead batch with no checkpoint
+does not leave a slightly stale opponents page, it leaves a wrong one. This
+project's batches do die: five of the first fifteen recordings died
+mid-parse, and the 12-29 ingest was killed by an idle pause.
+
+A crash at recording 97 under the old rule left 2,139 joined players plus
+1,055 unjoined rows from recordings 91-97.
+
+Recovery either way is one command -- `railbird load <out dir>`, about three
+minutes -- and re-running the ingest does it too, because the final pass
+runs even when the re-run parses nothing.
+
+### What replaced the count
+
+A checkpoint is taken while the checkpoints so far have cost less than
+`RELINK_BUDGET` (0.5%) of the parsing they protect, and never after the last
+recording, where the unconditional final pass is moments away. Cheap passes
+are taken freely and dear ones rarely, which is the right way round, and
+there is no constant to re-tune as the corpus grows.
+
+Simulated over the measured curve, 112 recordings at seven minutes each
+(a 13.1 hour batch):
+
+        rule        checkpoints   cost    share of the batch
+        every 10             11   16.8 min          2.14%
+        budget               19    8.9 min          1.14%
+
+MORE checkpoints for about half the time, because it front-loads them while
+they are cheap: 1..11, then 13, 16, 20, 25, 33, 46, 65, 99. The honest cost
+is the tail -- the widest gap goes from 10 recordings to 34, so a batch that
+dies at 98 leaves 33 recordings unjoined instead of 7. Three minutes of
+`railbird load` either way.
+
+8 minutes of a 13-hour batch is 1%, and that is not the reason to do it. The
+reason is that a count has to be re-guessed every time the corpus doubles
+and a budget does not.
+
+## 65. Three things the pages could not do (2027-01-02)
 
 Not a measurement. Three gaps in the web app, from the 2027-01-01 scope
 (sections 4 and 5 of `status/improvement-scope-0101.md`), and what each one
 turned out to rest on.
 
-### 64.1 Every 6-max hand was invisible
+### 65.1 Every 6-max hand was invisible
 
 `/api/opponents/{id}`, `/api/hero` and `/api/stat-hands` have taken
 `max_seats` since the battery was written; `queries.table_sizes` has returned
@@ -5905,7 +5976,7 @@ chairs, not a 7-max game. The sizes are shown with their counts rather than
 hidden, because the hands are real either way and the exclusion count on the
 page is the thing that was lying by omission.
 
-### 64.2 The opponent list had no rates
+### 65.2 The opponent list had no rates
 
 `/opponents` showed hands, clean and flagged: nothing to scan for who is
 worth opening. It now carries PT4's own list columns -- VPIP, PFR, 3Bet, AF,
@@ -5918,7 +5989,7 @@ because a list column that disagrees with the page it links to is worse than
 no column. A player with no hands at the selected size gets an empty summary
 rather than a row of zeros: nobody watched is not the same as never did.
 
-### 64.3 `identity_decisions` was schema-only
+### 65.3 `identity_decisions` was schema-only
 
 The table has been in `schema.sql` since v1 and nothing read it. Identity is
 the one subsystem built on OCR of 30px text with no ground truth to check
