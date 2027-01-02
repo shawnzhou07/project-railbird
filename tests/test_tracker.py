@@ -2015,3 +2015,53 @@ def test_the_pot_landing_after_the_deal_does_not_cut_the_new_hand():
     assert any("seats dealt in" in r for r in bounds[0].reasons)
     assert any("stack grew" in r and "own deal" in r
                for r in bounds[0].reasons), bounds[0].reasons
+
+
+def test_a_chair_that_declined_the_deal_is_not_an_unreadable_seat():
+    """A nameless seat only flags the hand if it was IN the hand.
+
+    "seats present but unreadable" was third on the corpus ranking of sole
+    reasons a hand counts in no statistic -- 835 hands where nothing else was
+    wrong. Characterised on the four A/B clips, 10 of the 11 such seats were
+    never dealt in at all, and 8 of those were watched declining the deal:
+    `dealt_in` False, `has_cards` False, a stack read cleanly off the plate.
+    A chair waiting for the blinds puts no money in, takes no action and
+    appears in no denominator, so whether its name read is not a fact about
+    this hand, and voiding the whole hand over it threw away the other
+    players' money for nothing.
+
+    `dealt_in is False` is knowledge, the same distinction the "plate never
+    read" fault above already draws: a plate we never judged still flags,
+    because then we do not know. Only the watched decline is dropped.
+    """
+    from railbird.tracker import IDENTITY, build_hands, table_sessions
+
+    # Opens on empty felt and then watches the cards go out, so the record
+    # holds its own beginning and `dealt_in` can be False rather than unknown.
+    def session(five_lit):
+        dark = [_table(T1, dealer=2, pot=0.0,
+                       seats=[_seat(1, "Ann", 100.0, lit=False),
+                              _seat(2, "Bob", 100.0, lit=False),
+                              _seat(5, None, 83.9, lit=False)])
+                for _ in range(2)]
+        dealt = [_table(T1, dealer=2, pot=1.0,
+                        seats=[_seat(1, "Ann", 100.0, lit=True),
+                               _seat(2, "Bob", 100.0, lit=True),
+                               _seat(5, None, 83.9, lit=five_lit)])
+                 for _ in range(7)]
+        return build_hands(table_sessions(_states(dark + dealt), "vid")[0])
+
+    hands = session(False)
+    hand = hands[-1]
+
+    five = next(s for s in hand.seats if s.seat == 5)
+    assert (five.dealt_in, five.has_cards, five.name_raw) == (False, False, None), five
+    assert not [o for o in hand.occlusions if "unreadable" in o.cost], hand.occlusions
+
+    # The same seat dealt in, and still nameless, must still flag.
+    hand = session(True)[-1]
+    unread = [o for o in hand.occlusions if "unreadable" in o.cost]
+    assert len(unread) == 1, hand.occlusions
+    assert unread[0].breaks == IDENTITY, unread[0]
+    assert "5" in unread[0].cost, unread[0].cost
+    print("declined chair           ok (not counted as a seat that failed to read)")

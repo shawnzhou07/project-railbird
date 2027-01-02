@@ -2339,7 +2339,15 @@ def _validity(hand: Hand, truncated_start: bool, truncated_end: bool,
     # that cannot tell "absent" from "unread" within a single hand.
     if hand.hero_seat is None and hero_seated:
         faults.append((INCOMPLETE, "hero seat never read", HERO))
-    unread = [s.seat for s in hand.seats if s.name_raw is None]
+    # Only a seat that was IN the hand. `dealt_in is False` is a chair we
+    # watched decline the deal -- a player waiting for the blinds, or sitting
+    # out -- and such a seat puts no money in, takes no action and appears in
+    # no denominator, so whether its name read is not a fact about this hand.
+    # Measured on the four A/B clips: 10 of the 11 unreadable seats were never
+    # dealt in, 8 of them watched declining, so the fault was mostly voiding
+    # whole hands over a name nothing needed (docs/stats.md 62).
+    unread = [s.seat for s in hand.seats
+              if s.name_raw is None and s.dealt_in is not False]
     if unread:
         faults.append((INCOMPLETE, "seats present but unreadable: "
                        + ", ".join(str(i) for i in unread), IDENTITY))

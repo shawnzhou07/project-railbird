@@ -810,6 +810,23 @@ def plan_seats(frame: np.ndarray, window: TableWindow):
         crop = None
         if nc.size:
             ink = _name_ink(nc, bh, is_hero)
+            if ink is None and is_hero:
+                # The hero test is a pixel vote and it is WRONG sometimes: on a
+                # 1x capture 1,744 of 20,219 table reads called two seats hero
+                # at once. `tracker._hero_seat` votes across frames so the
+                # HAND's hero survives that, but the name does not -- a seat
+                # wrongly called hero has its name read with the orange ink
+                # mask, which returns the plate ring instead of the white
+                # glyphs, and the chrome filter then drops the lot. Measured
+                # over 152,999 table reads: a plain seat came back named 93.9%
+                # of the time, a true hero 99.3%, a FALSE hero only 70.6%.
+                # So when the orange mask finds nothing name-shaped, read the
+                # crop again as an ordinary seat. A real hero never reaches
+                # this line (the orange mask works on a real hero), so the
+                # fallback costs nothing where the vote was right, and it does
+                # not touch `is_hero` -- the hero vote is left exactly as it
+                # was (docs/stats.md 61).
+                ink = _name_ink(nc, bh, False)
             if ink is not None and ink.size:
                 crop = cv2.resize(255 - ink, None, fx=4, fy=4,
                                   interpolation=cv2.INTER_CUBIC)

@@ -5686,6 +5686,203 @@ from the notes, so the decode pass has to stay as a fallback anyway.
 To price any of this, run one recording with the phase clock from 58 and
 read the `timing` block, then run it again with `--no-evidence`.
 
+## 61. A seat wrongly called hero loses its name (2027-01-01)
+
+Third on the corpus ranking of sole reasons a hand is flagged, behind the
+button and the half-read hole cards, is `seats present but unreadable` --
+835 hands where fixing nothing else would make the hand clean, 4,808 hands
+carrying it at all.
+
+### 61.1 It is not a brightness gate
+The obvious reading is that the opponent name gate (`NAME_V_MIN = 90`) is
+set too bright for a 1x capture, exactly as the white card and chip gates
+were (57). Swept on the four A/B clips, it is not:
+
+    NAME_V_MIN    lit plates read    dim plates read
+      90 (now)         97.4%              83.3%
+      70               88.9%              79.9%
+      55               88.6%              75.9%
+      45               78.8%              70.7%
+
+Every lower floor is strictly worse, on dim plates as much as lit ones:
+below 90 the plate's own background joins the mask and the connected
+components stop being glyphs. Do not sweep this again.
+
+A census of the same arm says the fault is rarer per seat than it looks:
+21 of 844 hand-seats (2.5%) never give a name in any frame, and 19 of the
+21 sat on a plate that was never lit -- an empty chair, not a read failure.
+What flags the hand is the OTHER half, a seat that reads on most frames and
+not on the ones that matter.
+
+### 61.2 The hero vote is wrong about 1 read in 12
+Measured over 20,219 window reads of the 1x recordings:
+
+    reads reporting exactly one hero    16,240
+    reads reporting TWO hero seats       1,744
+    reads reporting none                 2,235
+
+`tracker._hero_seat` votes across every frame of a hand, so the hand's hero
+is safe. The name is not. A seat called hero has its name read with the
+orange ink mask (`HERO_INK_LO`), and on a seat that is merely ringed or
+glowing that mask returns the glow and not the glyphs: one component the
+full width of the plate, which the chrome filter drops, so `_name_ink`
+returns None and no crop ever reaches tesseract. That failure mode was
+already written down beside `HERO_CENTRE` for the acting seat; what was not
+known is how often it fires. Over 152,999 seat readings:
+
+    plain seat read      132,885      named  124,821   93.9%
+    true hero read        17,708      named   17,580   99.3%
+    FALSE hero read        2,414      named    1,704   70.6%
+
+The 29.4% gap is about 710 name readings thrown away on this slice alone.
+
+### 61.3 The fix reads the crop twice, and does not touch the vote
+Tightening the 1x hero thresholds was the obvious move and is the wrong
+one: the same sweep that set them (the table beside `HERO_LO_SMALL`) says
+1x already finds no hero at all in 4 windows of 20, so tightening trades
+1,744 double reads for more of the 2,235 blind ones, and a true hero read
+is named 99.3% of the time -- there is nothing to win on that side and a
+hero seat to lose.
+
+So `plan_seats` now falls back: when the orange mask finds nothing
+name-shaped, the crop is read again with the ordinary desaturated gate. A
+real hero never reaches that line, because the orange mask works on a real
+hero, so the fallback costs nothing where the vote was right. `is_hero` is
+not changed by it, deliberately -- the hero vote is a separate question and
+this is only about which mask reads the glyphs.
+
+`tests/test_cv.py::test_a_seat_wrongly_called_hero_still_gives_up_its_name`
+paints a white name under a gold glow at 1x geometry: the hero test fires
+at 0.77 against a floor of 0.03, the orange mask returns None, and the
+parent sends zero crops to OCR where the fix sends one and reads the name
+back.
+
+### 61.4 Measured on footage: right, and nearly worthless
+Four clips, parsed from video against the same parent as 57-60:
+
+                                        parent (59/60)   + fallback
+    hand records                               101            101
+    clean                                       24             24
+    hand-seats with a name                  787/799        788/799
+    distinct names read                         255            256
+    mean name confidence                      0.794          0.792
+    seats present but unreadable (hands)         11             10
+
+One seat. The frame-level gap is real -- 710 readings -- but it is
+REDUNDANT: `registry`'s per-seat consensus votes a name across every frame
+the seat is held, so losing the reads on the frames where the hero vote
+misfired costs the hand nothing as long as one frame got it. The fault it
+was meant to attack is a seat that reads on MOST frames and not the ones
+that matter, and this was not it.
+
+Kept anyway, because it is free, it cannot lose a name it would otherwise
+have read, and it removes a known wrong-mask path from the code. But it is
+not a lever, and `seats present but unreadable` is still not explained:
+2.5% of hand-seats never give a name and 19 of 21 of those sat on a plate
+that was never lit, which is an empty chair being counted as a seat, not an
+OCR failure. That is where to look next -- `plate_lit`, not the name gate.
+
+## 62. A chair that declined the deal was voiding whole hands (2027-01-01)
+
+Section 61 could not explain `seats present but unreadable`, third on the
+corpus ranking at 835 sole-reason hands, and ruled out both the brightness
+gate (61.1) and the hero mask (61.4). The answer was not in the reading at
+all. Characterised over the four A/B clips, of the 11 hand-seats with no
+name:
+
+    dealt_in   has_cards   stack read   seats
+      False      False        yes          8
+      None       False        yes/no       2
+      True       True         yes          1
+
+Ten of eleven were never dealt a card, and eight of those were WATCHED
+declining the deal -- a player waiting for the blinds, or sitting out,
+whose plate read its stack cleanly and was simply never lit. Such a seat
+puts no money in, takes no action, wins no pot and appears in no
+denominator of any statistic. Whether its name read is not a fact about the
+hand, and the rule was voiding the whole hand -- every other player's money
+and position with it -- over a name nothing needed.
+
+`dealt_in is False` is knowledge, not a gap. That is the same distinction
+the "plate never read" fault beside it already draws, and only the watched
+decline is dropped: a plate nothing ever judged still flags, because then
+we do not know whether they were in.
+
+### 62.1 Measured, by replaying the stored notes
+Four clips, 101 hands:
+
+                                        parent      gated
+    clean                                  24         26
+    seats present but unreadable           10          6
+      ... where it is the SOLE reason       2          0
+
+And the whole corpus, 112 artifacts replayed from `out/*.notes.jsonl.gz`:
+
+                                        parent      gated
+    hands                               25,361     25,361
+    clean                                4,703      5,284
+    clean rate                            18.5%      20.8%
+    unreadable seats, SOLE reason           835        254
+
+581 hands, and no video: this is a tracker rule, so a `pipeline.rebuild`
+lands it. It is the first of the read-fault ranking's top five that did not
+need a re-parse, and the reason is that it was never a read fault.
+
+The residue of 254 is the other two shapes in the table above -- a plate
+nothing judged, and the one seat that really was dealt in and never read.
+
+### 62.2 The ranking after it
+The top five sole reasons a hand counts in no statistic, over the same
+25,361 hands, now read:
+
+    button not one seat on from its neighbours     2,327   needs a re-parse, partly
+    only one of two hole cards read                1,765   FIXED (57), needs a re-parse
+    button seat never read                         1,140   FIXED (59), needs a re-parse
+    board shows N cards, which no street deals       608   FIXED (57), needs a re-parse
+    hand begins before the observed span              583   rebuildable
+
+Three of those five have measured fixes that can only land on the corpus by
+parsing the footage again. Nothing else in the list is larger than what a
+rebuild can already reach.
+
+## 63. The button audit's big steps are not a gap (2027-01-01)
+
+`button read as seat N, which is not one seat on` is the top of the
+sole-reason ranking after 62, at 2,327 hands. Re-censused over all 112
+artifacts (`scripts/button_census.py`), 5,961 hands of 26,223 are refused:
+
+    all neutral     3,546 (59.5%)
+    contradict      1,805 (30.3%)
+    incomparable      610 (10.2%)
+
+    steps over the union, 4 means 4 or more
+    step 0  1,968   step 1  753   step 2  1,554   step 3  752   step 4+ 3,282
+
+3,282 pair-steps of four or more is the striking number. No player shortage
+moves a disc four occupied seats, so either the read is wrong or the two
+records are not consecutive hands -- hands the tracker never built would sit
+between them, and over one hand of absence the disc advances twice.
+
+### 63.1 Measured and REFUTED: there are no missing hands
+`ab-fixes/probes/button_gap.py` measures, for every all-neutral refusal, the
+frame gap between the earlier record's end and the later one's start against
+that session's own median hand length. Over a 25-artifact subset, 3,788
+hands, 748 refused, 690 comparable pairs with a step of two or more:
+
+    step 2   219 pairs      step 3    89      step 4    92      step 5+  290
+    hands that would fit in the gap: median 0, p90 0, MAX 0, at every step
+
+Every pair is contiguous. Not one gap in 690 is as long as a hand. The
+records are adjacent in play, not merely adjacent in the list, so the
+absence theory is dead -- do not build a gap-aware audit.
+
+What that leaves is the read: between two contiguous records, a disc that
+moved five occupied seats means one of the two button seats was misread.
+290 of 690 are that shape, which is close to a uniform draw over a nine-seat
+ring. So the largest remaining flag is mostly a READ fault after all, and it
+needs the footage -- which is where 59 already moved `button seat never
+read` from 13 hands to 1 on the A/B clips.
+
 ## 64. Three things the pages could not do (2027-01-02)
 
 Not a measurement. Three gaps in the web app, from the 2027-01-01 scope

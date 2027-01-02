@@ -1006,3 +1006,73 @@ def test_the_dealer_button_is_read_on_a_small_capture():
     assert got is not None, "the 1x button is the one that was being lost"
     assert 0.25 < got[0][0] < 0.35, got
     print("dealer button at 1x      ok (read at both capture scales)")
+
+
+def test_a_seat_wrongly_called_hero_still_gives_up_its_name():
+    """The hero test is a pixel vote, and when it is wrong it eats a name.
+
+    Over 20,219 window reads of the 1x recordings, 1,744 reported TWO hero
+    seats and 2,235 reported none. The hand's own hero survives that --
+    `tracker._hero_seat` votes across every frame of the hand -- but the NAME
+    does not. A seat called hero has its name read with the orange ink mask,
+    and on a seat that is merely ringed or glowing that mask returns the glow
+    rather than the glyphs: one component the full width of the plate, which
+    the chrome filter then drops, so no crop ever reaches tesseract. Measured
+    over 152,999 readings:
+
+        plain seat read      132,885      named  93.9%
+        true hero read        17,708      named  99.3%
+        FALSE hero read        2,414      named  70.6%
+
+    The missing 29% is about 710 name readings thrown away on this corpus
+    slice, and seats-present-but-unreadable is the third largest sole reason a
+    hand is flagged (835 hands).
+
+    So when the orange mask finds nothing name-shaped, the crop is read again
+    with the ordinary desaturated gate. A real hero never gets that far, so
+    nothing changes where the vote was right, and `is_hero` itself is left
+    alone -- this buys back the name without touching the hero vote.
+    """
+    import cv2
+    import numpy as np
+    from railbird import seats as seats_mod
+    from railbird.windows import TableWindow
+
+    wh, ww = 461, 612
+    win = np.full((wh, ww, 3), (44, 74, 44), np.uint8)
+    win[388:432, 215:405] = (32, 32, 32)                      # the seat plate
+
+    def text(s, x, y, colour, th=1, sig=0.7):
+        layer = np.zeros((wh, ww), np.uint8)
+        cv2.putText(layer, s, (x, y), cv2.FONT_HERSHEY_SIMPLEX, 0.42, 255, th,
+                    cv2.LINE_AA)
+        a = (cv2.GaussianBlur(layer, (3, 3), sig).astype(np.float32) / 255)[..., None]
+        win[:] = (win * (1 - a) + np.array(colour, np.float32) * a).astype(np.uint8)
+
+    cyan = cv2.cvtColor(np.uint8([[[100, 210, 245]]]), cv2.COLOR_HSV2BGR)[0, 0]
+    glow = cv2.cvtColor(np.uint8([[[14, 210, 150]]]), cv2.COLOR_HSV2BGR)[0, 0]
+    win[391:409, 207:318] = glow                              # it is this seat's turn
+    text("Lady1103", 214, 404, (255, 255, 255), sig=0.5)      # but the name is WHITE
+    text("99.5 BB", 240, 418, cyan, th=2)
+    text("99.5 BB", 240, 418, (255, 255, 255))
+
+    frame = np.zeros((900, 900, 3), np.uint8)
+    frame[100:561, 100:712] = win
+    window = TableWindow(lights=((0, 0), (0, 0), (0, 0)), title_strip=(0, 0, 1, 1),
+                         bbox=(100, 100, ww, wh), clipped=False, title=None,
+                         scale=0.5)
+
+    plan = seats_mod.plan_seats(frame, window)
+    stack_crops, _ = plan.send(None)
+    assert len(stack_crops) == 1, "the stack line should be the one candidate"
+    name_crops, _ = plan.send(["99.5 BB"])
+    assert len(name_crops) == 1, "the glow swallowed the name and nothing was sent to OCR"
+
+    badge_crops, _ = plan.send(["Lady1103"])
+    try:
+        plan.send([""] * len(badge_crops))
+    except StopIteration as done:
+        got = done.value
+    assert [s.name for s in got] == ["Lady1103"], [s.name for s in got]
+    assert got[0].is_hero is True, "the hero vote itself must be left exactly as it was"
+    print("false hero name          ok (read back as an ordinary seat)")
