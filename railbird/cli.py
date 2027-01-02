@@ -345,6 +345,9 @@ def cmd_ingest(args) -> int:
 
     print(f"{len(videos)} recording(s) -> {root}")
     failed = skipped = parsed = 0
+    # Seconds spent parsing, and seconds spent on identity checkpoints. The
+    # second is held under RELINK_BUDGET of the first.
+    parse_s = relink_s = 0.0
     link = not args.no_link
     for n, video in enumerate(videos, 1):
         print(f"\n[{n}/{len(videos)}] {video.name}")
@@ -366,7 +369,7 @@ def cmd_ingest(args) -> int:
         # working ingest and a hung one looked identical from the terminal.
         #
         # The corpus-wide identity pass is NOT run per recording: see
-        # RELINK_EVERY. A failure in one recording still leaves the batch
+        # RELINK_BUDGET. A failure in one recording still leaves the batch
         # running -- jobs.run writes the reason on the row and returns -- so
         # fifty recordings do not come down with one unreadable file.
         started = time.monotonic()
@@ -390,11 +393,24 @@ def cmd_ingest(args) -> int:
             parsed += 1
         else:
             failed += 1
-        if link and parsed and (parsed % RELINK_EVERY == 0):
+        parse_s += time.monotonic() - started
+        # A checkpoint is taken while the checkpoints so far have cost less
+        # than their share of the parsing they protect. Measured, not
+        # counted: a pass gets dearer as the corpus grows, so this takes
+        # them often while they are cheap and rarely once they are not. It
+        # can overshoot by one pass, which by the test it just passed was
+        # affordable.
+        # Not after the LAST recording: the unconditional pass below is
+        # moments away and would repeat it over the same artifacts.
+        if (link and parsed and n < len(videos)
+                and relink_s <= RELINK_BUDGET * parse_s):
+            mark = time.monotonic()
             _relink(paths)
+            relink_s += time.monotonic() - mark
 
-    # Once at the end, and every RELINK_EVERY recordings above. Skipped
-    # recordings count too: a batch rerun that parses nothing still has to
+    # Once at the end, whatever the budget said: this is the pass the batch
+    # exists to end with, and every one before it was only insurance. Skipped
+    # recordings count too -- a batch rerun that parses nothing still has to
     # join the identities, because the last batch may have died before its
     # own final pass.
     if link and (parsed or skipped):
@@ -406,13 +422,39 @@ def cmd_ingest(args) -> int:
     return 1 if failed else 0
 
 
-# How many recordings a batch parses between corpus-wide identity passes.
-# The pass reads EVERY artifact in out/ and resolves them together, so running
-# it after each recording costs 1+2+...+n artifact loads rather than n -- 140s
-# a pass at 13 artifacts, and growing. Deferring it costs nothing visible:
-# each recording's own hands and opponents are loaded as it finishes, and what
-# waits is only the join of one recording's opponents to another's.
-RELINK_EVERY = 10
+# What a batch may spend on corpus-wide identity CHECKPOINTS, as a share of
+# what it spends parsing.
+#
+# The pass reads EVERY artifact in out/ and resolves them together, so its
+# cost grows with the corpus and not with the recording that triggered it.
+# It used to run every ten recordings, and on a 112-recording batch that is
+# eleven passes over an average of sixty artifacts each. MEASURED on
+# synthetic artifacts at corpus scale (112 recordings, 27,328 hands, 2,081
+# players; docs/stats.md 61): 16.8 minutes of relinking, against 3.0 minutes
+# if it ran once at the end.
+#
+# Only the LAST pass does any lasting work -- the batch ends with one
+# whatever happens. Every pass before it is insurance against the batch
+# dying, and what it insures is real: with no checkpoint at all a dead batch
+# leaves every recording resolved only against itself, which is 14,716
+# player records where there should be 2,081. That is not a stale opponents
+# page, it is a wrong one, and this project's batches do die.
+#
+# So the checkpoints stay and the COUNT goes. A fixed count ignores what a
+# pass costs, which is the thing that grows: at ten recordings a pass is 3
+# seconds and at a hundred it is nearly three minutes, and the fixed count
+# pays the late ones at the same rate as the early ones. A budget buys the
+# cheap ones freely and the dear ones rarely, which is the right way round,
+# and it needs no re-tuning as the corpus grows.
+#
+# At 0.5%, on the batch measured above, this takes MORE checkpoints than the
+# count did and spends about a quarter of the time doing it -- better on
+# both axes -- because it front-loads them while they are cheap.
+#
+# Recovery when a batch does die is one command, `railbird load <out dir>`,
+# and re-running the ingest does it too: the final pass runs even when the
+# re-run parses nothing.
+RELINK_BUDGET = 0.005
 
 
 def _relink(paths) -> None:

@@ -174,12 +174,17 @@ def test_a_recording_this_parser_already_finished_is_not_parsed_again(
 def test_the_corpus_identity_pass_runs_once_for_the_batch(monkeypatch, capsys):
     """Not once per recording, which is what made it quadratic.
 
-    `relink` reads EVERY artifact in out/ and resolves them together -- 140
-    seconds at 13 artifacts and growing with the corpus. Run after each
-    recording, a fifty-recording batch pays it fifty times over a corpus that
-    is on average half its final size. It is deferred instead, and each
-    recording's own hands are loaded as it finishes so nothing is invisible in
-    the browser while it waits.
+    `relink` reads EVERY artifact in out/ and resolves them together, and
+    its cost grows with the corpus rather than with the recording that
+    triggered it. Run after each recording, a fifty-recording batch pays it
+    fifty times over a corpus that is on average half its final size. It is
+    deferred instead, and each recording's own hands are loaded as it
+    finishes so nothing is invisible in the browser while it waits.
+
+    Here the fake pass costs nothing, so the budget in RELINK_BUDGET can
+    afford a checkpoint every time and the count is not the thing to assert.
+    What must hold is that the batch ends with exactly one pass it did not
+    have to afford -- see the budget test below for the cost rule.
     """
     root, paths, vids = _root(3)
     run, calls = _fake_run()
@@ -200,12 +205,71 @@ def test_the_corpus_identity_pass_runs_once_for_the_batch(monkeypatch, capsys):
     cli.cmd_ingest(_args(root, vids))
     capsys.readouterr()
 
-    assert len(passes) == 1, f"{len(passes)} corpus passes for 3 recordings"
+    assert passes, "the batch must end with a corpus pass"
     assert all(kw["reload_corpus"] is False for _v, kw in calls), calls
-    # And it is still asked for once when identity is on but nothing parsed:
-    # the previous batch may have died before its own final pass.
-    assert cli.RELINK_EVERY >= 2, "a checkpoint every recording is the old cost"
-    print("corpus pass per batch    ok (once, not once per recording)")
+    assert 0 < cli.RELINK_BUDGET < 0.1, "checkpoints must stay a rounding error"
+    print("corpus pass per batch    ok (the batch ends with one)")
+
+
+def test_identity_checkpoints_stay_inside_their_budget(monkeypatch, capsys):
+    """A checkpoint may not cost more than its share of the parsing.
+
+    The rule used to be a fixed count -- one pass every ten recordings --
+    which ignores the thing that grows. Measured on synthetic artifacts at
+    corpus scale (docs/stats.md 61): a pass is 3 seconds at ten recordings
+    and 177 at a hundred and twelve, so a fixed count pays the dear ones at
+    the same rate as the cheap ones, 16.8 minutes of a 112-recording batch
+    against 3.0 if it ran once.
+
+    Dropping them outright was the other option and is wrong: a batch that
+    dies with no checkpoint leaves every recording resolved against itself
+    alone, 14,716 player records where there should be 2,081.
+    """
+    root, paths, vids = _root(12)
+    inner, calls = _fake_run()
+    passes = []
+    # A fake clock. Every parse takes 100 ticks and every checkpoint 2, so
+    # one checkpoint is affordable early and the next is not until enough
+    # parsing has been done to pay for it: 2 ticks is 0.5% of 400.
+    now = [0.0]
+
+    def run(paths_, video_id, video_path, **kw):
+        now[0] += 100.0
+        return inner(paths_, video_id, video_path, **kw)
+
+    def register(paths_, video, **kw):
+        vid = video.stem + "0" * 10
+        conn = connect(paths_.db)
+        conn.execute("INSERT OR REPLACE INTO videos (video_id, path, status,"
+                     " progress, parser_version) VALUES (?,?,'pending',0.0,?)",
+                     (vid, str(video), PARSER_VERSION))
+        conn.commit()
+        conn.close()
+        return vid
+
+    def reload_corpus(*a, **kw):
+        passes.append(now[0])
+        now[0] += 2.0
+        return 0
+
+    monkeypatch.setattr(cli.time, "monotonic", lambda: now[0])
+    _patch(monkeypatch, run=run, register=register,
+           reload_corpus=reload_corpus)
+    cli.cmd_ingest(_args(root, vids))
+    capsys.readouterr()
+
+    # Checkpoints after recordings 1, 4 and 8 -- the first free, each one
+    # after it once enough parsing has paid for the 2 ticks the last one
+    # cost -- none after recording 12, and then the final pass the batch
+    # always ends with.
+    assert passes == [100.0, 402.0, 804.0, 1206.0], passes
+    checkpoints = len(passes) - 1
+    spent = 2.0 * checkpoints
+    parsed_s = 100.0 * 12
+    # Within one pass of the budget: the rule can only overshoot by the one
+    # it had just judged affordable.
+    assert spent <= cli.RELINK_BUDGET * parsed_s + 2.0, (spent, parsed_s)
+    print("checkpoint budget        ok (2 checkpoints + the final pass)")
 
 
 def test_identity_off_skips_the_corpus_pass_entirely(monkeypatch, capsys):
